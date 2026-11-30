@@ -327,14 +327,24 @@ function checkedCdpSocket(base,value){
 /** Build isolated-world same-origin fetch runner on an already-open Seller Center tab.
  * Never accesses cookies, localStorage, sessionStorage or auth tokens; browser handles same-origin credentials.
  */
-async function createIsolatedWorldSameOriginRequester(tab,timeoutMs,worldName='omihub-catalog-read'){
-  const tree=await tab.send('Page.getFrameTree');
-  const frame=tree.frameTree?.frame;
+export async function createIsolatedWorldSameOriginRequester(tab,timeoutMs,worldName='omihub-catalog-read'){
+  const originWaitMs=Math.min(8000,Math.max(50,Math.floor(Number(timeoutMs||15000)/3)));
+  const pollIntervalMs=Math.min(250,Math.max(25,Math.floor(originWaitMs/4)));
+  const deadline=Date.now()+originWaitMs;
+  let tree=await tab.send('Page.getFrameTree');
+  let frame=tree.frameTree?.frame;
+  let rawUrl=String(frame?.url||'').trim();
+  while((!frame?.id||!rawUrl||rawUrl==='about:blank'||rawUrl.startsWith('chrome://'))&&Date.now()<deadline){
+    await pause(pollIntervalMs);
+    tree=await tab.send('Page.getFrameTree');
+    frame=tree.frameTree?.frame;
+    rawUrl=String(frame?.url||'').trim();
+  }
   if(!frame?.id)throw Error('CATALOG_SESSION_ORIGIN_MISMATCH');
   let frameOrigin='';
-  try{frameOrigin=new URL(frame.url).origin;}catch{throw Error('CATALOG_SESSION_ORIGIN_MISMATCH');}
+  try{frameOrigin=new URL(rawUrl).origin;}catch{throw Error('CATALOG_SESSION_ORIGIN_MISMATCH');}
   if(frameOrigin!=='https://seller-vn.tiktok.com')throw Error('CATALOG_SESSION_ORIGIN_MISMATCH');
-  if(detectSellerChallengeOrLoginRedirect({currentUrl:frame.url}))throw Error('CATALOG_SESSION_REAUTH_REQUIRED');
+  if(detectSellerChallengeOrLoginRedirect({currentUrl:rawUrl}))throw Error('CATALOG_SESSION_REAUTH_REQUIRED');
   const world=await tab.send('Page.createIsolatedWorld',{frameId:frame.id,worldName});
   if(!Number.isInteger(world.executionContextId))throw Error('CATALOG_SESSION_CONTEXT_REQUIRED');
   return async({path,method='GET',headers,body})=>{

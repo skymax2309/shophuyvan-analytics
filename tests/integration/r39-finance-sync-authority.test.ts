@@ -2551,5 +2551,236 @@ describe('R39 Finance Authority & Channel Sync Integration Suite', () => {
         no0007Db.close();
       }
     });
+
+    it('Finance Slice 2 (DH-3B): records pre-settlement 14-field breakdown without 0017 trigger collisions, computes catalog COGS + ops + combined breakdown, upgrades on settlement, and backfills existing unsettled estimates', async () => {
+      const rawDb = buildTestDb();
+      try {
+        const now = Date.now();
+        const encKey = await encryptSecret('sp_s2_key_secret_123', MASTER_KEY);
+        const encTok = await encryptSecret('sp_s2_tok_secret_456', MASTER_KEY);
+        const encRef = await encryptSecret('sp_s2_ref_secret_789', MASTER_KEY);
+        const opCfgJson = JSON.stringify({
+          packagingPerOrderVnd: 3000,
+          handlingPerOrderVnd: 2000,
+          monthlyFixedCostVnd: 0,
+          monthlyAdsBudgetVnd: 0,
+          otherDailyCostVnd: 0,
+        }).replace(/'/g, "''");
+
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, environment, partner_id, partner_key, access_token, refresh_token, token_expire_at, created_at, updated_at) VALUES
+            ('shop_sp_s2', 'shop_sp_s2', 'shopee', 'Shopee Slice 2', 'ACTIVE', 'live', '123456', '${encKey}', '${encTok}', '${encRef}', ${now + 86400000}, ${now}, ${now});
+          INSERT INTO inventory (id, sku, barcode, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, cost_price, selling_price, updated_at) VALUES
+            ('inv_s2_a', 'SKU_S2_A', NULL, 'San pham S2 A', 'A1', 50, 0, 5, 40000, 90000, ${now}),
+            ('inv_s2_b', 'SKU_S2_B', NULL, 'San pham S2 B', 'A2', 50, 0, 5, 15000, 60000, ${now});
+          INSERT INTO sku_channel_mappings (id, tenant_id, master_sku, shop_id, channel, external_item_id, external_sku, auto_sync_stock, ratio, updated_at) VALUES
+            ('map_s2_b', 'default', 'SKU_S2_B', 'shop_sp_s2', 'shopee', 'item_s2_b', 'EXT_S2_B_2X', 1, 2, ${now});
+          INSERT INTO system_auth_settings (key, value, updated_at) VALUES
+            ('finance_operating_costs_config_v1', '${opCfgJson}', ${now});
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_s2_1', 'shop_sp_s2', 'SP_S2_EST_1', 'shopee', 'IN_TRANSIT', 'DA_GUI_HANG', 180000, 'VND', ${now - 60_000}, ${now - 60_000}),
+            ('ord_s2_2', 'shop_sp_s2', 'SP_S2_BACKFILL', 'shopee', 'READY_TO_SHIP', 'CHO_DONG_GOI', 120000, 'VND', ${now - 50_000}, ${now - 50_000});
+          INSERT INTO order_items (id, order_id, order_sn, sku, item_name, quantity, price, created_at) VALUES
+            ('oi_s2_1', 'ord_s2_1', 'SP_S2_EST_1', 'SKU_S2_A', 'San pham S2 A', 2, 90000, ${now - 60_000}),
+            ('oi_s2_2', 'ord_s2_2', 'SP_S2_BACKFILL', 'EXT_S2_B_2X', 'Combo 2x S2 B', 1, 120000, ${now - 50_000});
+        `);
+        const d1 = createD1(rawDb);
+        const analyticsSvc = new AnalyticsService();
+
+        // Pre-seed legacy SELLER_ESTIMATE observation WITHOUT est_breakdown_v1: in order_financials to test backfill
+        await analyticsSvc.recordSourceFinanceObservation(d1, {
+          channel: 'shopee',
+          shopId: 'shop_sp_s2',
+          orderSn: 'SP_S2_BACKFILL',
+          observationKind: 'SELLER_ESTIMATE',
+          sourceEventId: 'shopee_est_SP_S2_BACKFILL_r0',
+          sourceDigest: 'e'.repeat(64),
+          sourceRef: 'shopee_estimate:SP_S2_BACKFILL',
+          amountVnd: 102000,
+          observedAt: now - 5_000,
+          expectedRevision: 0,
+          scopeShopIds: ['shop_sp_s2'],
+        });
+
+        const mockFetcher: typeof fetch = async (url) => {
+          const u = new URL(url.toString());
+          if (u.pathname.includes('/api/v2/payment/get_escrow_list')) {
+            return new Response(JSON.stringify({ error: '', response: { more: false, escrow_list: [] } }), { status: 200 });
+          }
+          if (u.pathname.includes('/api/v2/payment/get_escrow_detail')) {
+            const sn = u.searchParams.get('order_sn') || '';
+            if (sn === 'SP_S2_EST_1') {
+              return new Response(JSON.stringify({
+                error: '',
+                response: {
+                  order_income: {
+                    escrow_amount: 145000,
+                    buyer_total_amount: 165000,
+                    commission_fee: 8000,
+                    service_fee: 7000,
+                    seller_transaction_fee: 5000,
+                    order_ams_commission_fee: 2000,
+                    withholding_vat_tax: 1500,
+                    withholding_pit_tax: 750,
+                    final_shipping_fee: -1000,
+                    voucher_from_seller: 5000,
+                    voucher_from_shopee: 10000,
+                    seller_discount: 4000,
+                    reverse_shipping_fee: 500,
+                    seller_coin_cash_back: 250,
+                  },
+                },
+              }), { status: 200 });
+            }
+            if (sn === 'SP_S2_BACKFILL') {
+              return new Response(JSON.stringify({
+                error: '',
+                response: {
+                  order_income: {
+                    escrow_amount: 102000,
+                    buyer_total_amount: 120000,
+                    commission_fee: 6000,
+                    service_fee: 4000,
+                    seller_transaction_fee: 2000,
+                  },
+                },
+              }), { status: 200 });
+            }
+          }
+          return new Response(JSON.stringify({ error: '', response: {} }), { status: 200 });
+        };
+
+        const finSvc = new FinanceSyncService({
+          analyticsService: analyticsSvc,
+          shopeeConnector: new ShopeeConnector(mockFetcher),
+          credentialsService: new ShopCredentialsService(MASTER_KEY),
+        });
+
+        const syncRes = await finSvc.syncShopFinance(d1, {
+          shopId: 'shop_sp_s2',
+          channel: 'shopee',
+          preset: '7d',
+          limit: 20,
+          skipExistingSettled: true,
+          skipPermissionProbe: true,
+          includePendingEstimates: true,
+          scopeShopIds: ['shop_sp_s2'],
+        });
+        assert.equal(syncRes.syncedCount, 0);
+        assert.equal(syncRes.estimatedSyncedCount, 2, 'Both new estimate & legacy SELLER_ESTIMATE row missing est_breakdown_v1 must be populated');
+
+        const rawEstRow = rawDb
+          .prepare('SELECT finance_revision, actual_income_vnd, fixed_fee, source_ref FROM order_financials WHERE shop_id = ? AND order_sn = ?')
+          .get('shop_sp_s2', 'SP_S2_EST_1') as any;
+        assert.equal(rawEstRow.finance_revision, 0);
+        assert.equal(rawEstRow.actual_income_vnd, null);
+        assert.equal(rawEstRow.fixed_fee, -8000);
+        assert.ok(String(rawEstRow.source_ref || '').startsWith('est_breakdown_v1:'));
+
+        const reUpdate = await analyticsSvc.recordEstimatedOrderBreakdown(d1, {
+          channel: 'shopee',
+          shopId: 'shop_sp_s2',
+          orderSn: 'SP_S2_EST_1',
+          estimatedIncomeVnd: 145000,
+          details: { fixedFee: -8000, serviceFee: -7000, paymentFee: -5000, affiliateFee: -2000, vat: -1500, pit: -750, taxWithheld: -2250, shipping: -1000, shopVoucher: -5000, platformVoucher: 10000, productDiscount: -4000, otherFees: -750, totalFees: -26000 },
+          observedAt: now + 1000,
+          scopeShopIds: ['shop_sp_s2'],
+        });
+        assert.equal(reUpdate.updated, true, 'Updating unsettled row at finance_revision=0 must succeed without 0017 trigger abort');
+
+        const adminToken = await issueToken('ADMIN', ['*'], 'adm_s2');
+        const env = { DB: d1, OMIHUB_JWT_SECRET: JWT_SECRET, OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY };
+
+        const cfAllRes = await app.request('/api/v1/analytics/cashflow-breakdown?preset=7d&shopId=shop_sp_s2&tab=ALL', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(cfAllRes.status, 200);
+        const cfAll = ((await cfAllRes.json()) as any).data;
+        assert.equal(cfAll.sourceBreakdown.fixedFee.subtotal, null);
+        assert.equal(cfAll.sourceBreakdown.fixedFee.knownOrders, 0);
+        assert.equal(cfAll.estimatedBreakdown.fixedFee.subtotal, -14000);
+        assert.equal(cfAll.estimatedBreakdown.fixedFee.knownOrders, 2);
+        assert.equal(cfAll.combinedBreakdown.fixedFee.subtotal, -14000);
+        assert.equal(cfAll.combinedBreakdown.fixedFee.settledOrders, 0);
+        assert.equal(cfAll.combinedBreakdown.fixedFee.estimatedOrders, 2);
+
+        const cfSettledRes = await app.request('/api/v1/analytics/cashflow-breakdown?preset=7d&shopId=shop_sp_s2&tab=SETTLED', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(cfSettledRes.status, 200);
+        const cfSettled = ((await cfSettledRes.json()) as any).data;
+        assert.equal(cfSettled.totalOrders, 0);
+        assert.equal(cfSettled.combinedBreakdown.fixedFee.subtotal, null);
+
+        const detRes = await app.request('/api/v1/analytics/order-finance-detail?channel=shopee&shopId=shop_sp_s2&orderSn=SP_S2_EST_1', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(detRes.status, 200);
+        const det = ((await detRes.json()) as any).data;
+        assert.equal(det.actualIncome, null);
+        assert.equal(det.cogsSnapshot, null);
+        assert.equal(det.netProfit, null);
+        assert.equal(det.estimatedIncome, 145000);
+        assert.equal(det.estimatedDetails.fixedFee, -8000);
+        assert.equal(det.estimatedDetails.serviceFee, -7000);
+        assert.equal(det.estimatedDetails.totalFees, -26000);
+        assert.equal(det.estimatedDetails.platformVoucher, 10000);
+        assert.equal(det.catalogCogs.source, 'CATALOG');
+        assert.equal(det.catalogCogs.amountVnd, 80000);
+        assert.equal(det.catalogCogs.components.length, 1);
+        assert.equal(det.configuredOperatingCost.totalPerOrderVnd, 5000);
+        assert.equal(det.effectiveCogs, 80000);
+        assert.equal(det.effectiveOperatingCost, 5000);
+        assert.equal(det.effectiveEstimatedProfit, 60000);
+
+        // Upgrade SP_S2_EST_1 cleanly via INITIAL_SETTLEMENT
+        const settleRes = await analyticsSvc.recordSourceSettlementEvent(d1, {
+          channel: 'shopee',
+          shopId: 'shop_sp_s2',
+          orderSn: 'SP_S2_EST_1',
+          sourceEventId: 'ev_s2_init_1',
+          sourceDigest: 'f'.repeat(64),
+          sourceRef: 'shopee_payout:SP_S2_EST_1',
+          eventKind: 'INITIAL_SETTLEMENT',
+          amountVnd: 145000,
+          occurredAt: now + 2000,
+          expectedRevision: 0,
+          scopeShopIds: ['shop_sp_s2'],
+          details: { fixedFee: -8000, serviceFee: -7000, totalFees: -15000 },
+        });
+        assert.equal(settleRes.applied, true);
+
+        const afterSettleSkip = await analyticsSvc.recordEstimatedOrderBreakdown(d1, {
+          channel: 'shopee',
+          shopId: 'shop_sp_s2',
+          orderSn: 'SP_S2_EST_1',
+          estimatedIncomeVnd: 145000,
+          details: { fixedFee: -8000 },
+          observedAt: now + 3000,
+          scopeShopIds: ['shop_sp_s2'],
+        });
+        assert.equal(afterSettleSkip.updated, false, 'Settled order (finance_revision>0) must skip before INSERT without trigger abort');
+
+        const detSettled = ((await (await app.request('/api/v1/analytics/order-finance-detail?channel=shopee&shopId=shop_sp_s2&orderSn=SP_S2_EST_1', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env)).json()) as any).data;
+        assert.equal(detSettled.actualIncome, 145000);
+        assert.equal(detSettled.details.fixedFee, -8000);
+        assert.equal(detSettled.estimatedDetails, null);
+
+        const cfMixed = ((await (await app.request('/api/v1/analytics/cashflow-breakdown?preset=7d&shopId=shop_sp_s2&tab=ALL', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env)).json()) as any).data;
+        assert.equal(cfMixed.sourceBreakdown.fixedFee.subtotal, -8000);
+        assert.equal(cfMixed.sourceBreakdown.fixedFee.knownOrders, 1);
+        assert.equal(cfMixed.estimatedBreakdown.fixedFee.subtotal, -6000);
+        assert.equal(cfMixed.estimatedBreakdown.fixedFee.knownOrders, 1);
+        assert.equal(cfMixed.combinedBreakdown.fixedFee.subtotal, -14000);
+        assert.equal(cfMixed.combinedBreakdown.fixedFee.settledOrders, 1);
+        assert.equal(cfMixed.combinedBreakdown.fixedFee.estimatedOrders, 1);
+      } finally {
+        rawDb.close();
+      }
+    });
   });
 });

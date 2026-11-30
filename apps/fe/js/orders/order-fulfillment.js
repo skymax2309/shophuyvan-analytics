@@ -964,11 +964,28 @@
   function renderOrderFinanceContent(orderSn, shopId, channel, d, container) {
     const buyerObs = d.buyerObservation;
     const estObs = d.estimateObservation;
-    const details = d.details || {};
+    const settledDetails = d.details || {};
+    const estDetails = d.estimatedDetails || {};
+    const isSettled = d.actualIncome !== null && d.actualIncome !== undefined;
+    const hasEstDetails = Object.values(estDetails).some((val) => val !== null && val !== undefined);
+    const activeDetails = isSettled ? settledDetails : (hasEstDetails ? estDetails : settledDetails);
     const events = Array.isArray(d.events) ? d.events : [];
-    const cogsComponents = d.fulfillmentCostSnapshot?.components || [];
+    const cogsComponents =
+      Array.isArray(d.fulfillmentCostSnapshot?.components) && d.fulfillmentCostSnapshot.components.length > 0
+        ? d.fulfillmentCostSnapshot.components
+        : (Array.isArray(d.catalogCogs?.components) ? d.catalogCogs.components : []);
+    const effectiveCogsVal = d.cogsSnapshot ?? d.effectiveCogs ?? d.catalogCogs?.amountVnd ?? null;
+    const effectiveOpsVal = d.operatingCosts ?? d.effectiveOperatingCost ?? d.configuredOperatingCost?.totalPerOrderVnd ?? null;
+    const effectiveEstProfitVal = d.estimatedProfit ?? d.effectiveEstimatedProfit ?? null;
+    const cogsBadge = d.costProvenance === 'FULFILLMENT_COST_EVIDENCE'
+      ? { cls: 'r35-badge-verified', style: '', label: '✓ Xuất kho thực tế' }
+      : (d.costProvenance === 'RETURN_COST_RECONCILIATION_REQUIRED'
+          ? { cls: 'r35-badge-missing', style: '', label: '⏳ Chờ đối soát hoàn vốn' }
+          : (effectiveCogsVal !== null
+              ? { cls: '', style: 'background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;', label: '📦 Theo giá vốn SKU' }
+              : { cls: 'r35-badge-missing', style: '', label: 'Chưa có giá vốn SKU' }));
 
-    const detailEntries = Object.entries(details).filter(([, val]) => val !== null && val !== undefined);
+    const detailEntries = Object.entries(activeDetails).filter(([, val]) => val !== null && val !== undefined);
 
     const feeLabels = {
       productDiscount: '% Giảm giá sản phẩm',
@@ -1010,9 +1027,9 @@
               <td style="overflow-wrap:break-word; word-break:break-word;"><span class="r35-badge" style="background:#e0f2fe;color:#0369a1;">${escapeHtml(d.orderStatus || 'N/A')}</span></td>
             </tr>
             <tr>
-              <td style="font-weight:600; overflow-wrap:break-word; word-break:break-word;">Khách thanh toán (Observation)</td>
+              <td style="font-weight:600; overflow-wrap:break-word; word-break:break-word;">Khách thanh toán (từ sàn)</td>
               <td style="font-weight:700; color:#0284c7; overflow-wrap:break-word; word-break:break-word;">
-                ${buyerObs ? formatFinanceVnd(buyerObs.amountVnd) : (d.buyerPaid !== null && d.buyerPaid !== undefined ? formatFinanceVnd(d.buyerPaid) : 'Chưa có quan sát')}
+                ${buyerObs ? formatFinanceVnd(buyerObs.amountVnd) : (d.buyerPaid !== null && d.buyerPaid !== undefined ? formatFinanceVnd(d.buyerPaid) : 'Chờ dữ liệu sàn')}
               </td>
             </tr>
             ${buyerObs ? `
@@ -1052,17 +1069,18 @@
             <div style="min-width:0; overflow-wrap:break-word; word-break:break-word; box-sizing:border-box;">
               <div style="color:#64748b; font-size:11px;">Giá vốn hàng bán (COGS)</div>
               <div style="font-size:12.5px; font-weight:700; color:#dc2626;">
-                ${formatFinanceVnd(d.cogsSnapshot)}
+                ${formatFinanceVnd(effectiveCogsVal)}
               </div>
-              <span class="r35-badge ${d.costProvenance === 'FULFILLMENT_COST_EVIDENCE' ? 'r35-badge-verified' : 'r35-badge-missing'}" style="font-size:9.5px; margin-top:2px; display:inline-block;">
-                ${escapeHtml(d.costProvenance || 'N/A')}
+              <span class="r35-badge ${cogsBadge.cls}" style="${cogsBadge.style} font-size:9.5px; margin-top:2px; display:inline-block;">
+                ${escapeHtml(cogsBadge.label)}
               </span>
             </div>
             <div style="min-width:0; overflow-wrap:break-word; word-break:break-word; box-sizing:border-box;">
               <div style="color:#64748b; font-size:11px;">Chi phí vận hành</div>
               <div style="font-size:12.5px; font-weight:700; color:#475569;">
-                ${formatFinanceVnd(d.operatingCosts)}
+                ${formatFinanceVnd(effectiveOpsVal)}
               </div>
+              ${d.operatingCosts === null && effectiveOpsVal !== null ? '<div style="font-size:10px; color:#64748b;">Cấu hình/đơn</div>' : ''}
             </div>
             <div style="min-width:0; overflow-wrap:break-word; word-break:break-word; box-sizing:border-box;">
               <div style="color:#64748b; font-size:11px;">Lợi nhuận ròng thực</div>
@@ -1072,8 +1090,8 @@
             </div>
             <div style="min-width:0; overflow-wrap:break-word; word-break:break-word; box-sizing:border-box;">
               <div style="color:#64748b; font-size:11px;">Lợi nhuận ước tính</div>
-              <div style="font-size:12.5px; font-weight:700; color:#475569;">
-                ${formatFinanceSignedVnd(d.estimatedProfit)}
+              <div style="font-size:12.5px; font-weight:700; color:${effectiveEstProfitVal !== null && effectiveEstProfitVal < 0 ? '#dc2626' : '#475569'};">
+                ${formatFinanceSignedVnd(effectiveEstProfitVal)}
               </div>
             </div>
           </div>
@@ -1099,7 +1117,7 @@
 
         ${detailEntries.length > 0 ? `
           <div style="margin-bottom:12px; width:100%; max-width:100%; min-width:0; box-sizing:border-box; overflow-x:hidden;">
-            <div style="font-size:11.5px; font-weight:700; color:#475569; margin-bottom:4px;">📋 Các khoản khấu trừ sàn (14 chỉ số nguồn):</div>
+            <div style="font-size:11.5px; font-weight:700; color:#475569; margin-bottom:4px;">${isSettled ? '📋 Các khoản khấu trừ sàn (14 chỉ số nguồn):' : '📋 Chi tiết phí & trợ giá ước tính từ sàn (14 chỉ số):'}</div>
             <table class="r35-table" style="font-size:11px; width:100%; max-width:100%; min-width:0; box-sizing:border-box; table-layout:fixed;">
               <tbody>
                 ${detailEntries.map(([k, v]) => `

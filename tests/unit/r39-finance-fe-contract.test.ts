@@ -1252,4 +1252,117 @@ describe('R39 Finance Frontend Contract & Elimination of Obsolete Manual Settlem
     const htmlWith0 = await runMissingBadgeCheck(0);
     assert.equal(htmlWith0.includes('id="r35-missing-cogs-badge"'), false, 'Badge must be omitted when missingCatalogCogsCount is 0 even if coverage.missingCogsCount is 95');
   });
+
+  it('TC-FE-13: renders 14-field combinedBreakdown with (ƯT) on ALL/PENDING_SETTLEMENT and strictly sourceBreakdown on SETTLED across mobile (0 tables) and desktop', async () => {
+    const fourteenFields = [
+      'productDiscount', 'shopVoucher', 'platformVoucher', 'fixedFee', 'serviceFee',
+      'paymentFee', 'affiliateFee', 'otherFees', 'totalFees', 'vat', 'pit', 'taxWithheld', 'shipping', 'refund',
+    ];
+    const runS2CashflowHarness = async (viewportWidth: number) => {
+      const rootEl = { id: 'sales-report-dynamic-root', className: '', innerHTML: '' };
+      const win: any = {
+        innerWidth: viewportWidth,
+        localStorage: { getItem: () => 'fake-token' },
+        showToast() {},
+        __OMIHUB_LIVE_STATE__: { shops: [{ shop_id: 'sp_1', channel: 'shopee', shop_name: 'Shopee 1' }] },
+        omihubLiveApi: {
+          async request(_m: string, p: string, opts?: any) {
+            const tab = opts?.query?.tab || 'ALL';
+            if (String(p).includes('/overview')) {
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: {
+                    totalOrders: tab === 'SETTLED' ? 1 : 4,
+                    totalGmv: tab === 'SETTLED' ? 200000 : 800000,
+                    actualIncomeSubtotal: 170000,
+                    estimatedIncomeSubtotal: tab === 'SETTLED' ? null : 420000,
+                    combinedIncomeSubtotal: tab === 'SETTLED' ? 170000 : 590000,
+                    combinedIncomeCount: tab === 'SETTLED' ? 1 : 4,
+                    catalogCogsSubtotal: 250000,
+                    catalogCogsCount: 4,
+                    activeNonCancelledOrdersCount: 4,
+                    missingCatalogCogsCount: 0,
+                    estimatedNetProfitSubtotal: tab === 'SETTLED' ? 100000 : 340000,
+                    settledOrdersCount: 1,
+                    coverage: { totalOrders: tab === 'SETTLED' ? 1 : 4, actualIncomeCount: 1, estimatedIncomeCount: tab === 'SETTLED' ? 0 : 3, missingActualIncomeCount: tab === 'SETTLED' ? 0 : 3, missingCogsCount: 0 },
+                  },
+                },
+              };
+            }
+            if (String(p).includes('/cashflow-breakdown')) {
+              const sb = Object.fromEntries(fourteenFields.map((f, i) => [f, { subtotal: -1000 * (i + 1), knownOrders: 1, missingOrders: tab === 'SETTLED' ? 0 : 3 }]));
+              const eb = Object.fromEntries(fourteenFields.map((f, i) => [f, { subtotal: tab === 'SETTLED' ? null : -2000 * (i + 1), knownOrders: tab === 'SETTLED' ? 0 : 3, missingOrders: 1 }]));
+              const cb = Object.fromEntries(fourteenFields.map((f, i) => [
+                f,
+                tab === 'SETTLED'
+                  ? { subtotal: -1000 * (i + 1), knownOrders: 1, settledOrders: 1, estimatedOrders: 0, missingOrders: 0 }
+                  : { subtotal: -3000 * (i + 1), knownOrders: 4, settledOrders: 1, estimatedOrders: 3, missingOrders: 0 },
+              ]));
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: {
+                    totalOrders: tab === 'SETTLED' ? 1 : 4,
+                    gmvAmount: tab === 'SETTLED' ? 200000 : 800000,
+                    actualIncomeSubtotal: 170000,
+                    estimatedIncomeSubtotal: tab === 'SETTLED' ? null : 420000,
+                    combinedIncomeSubtotal: tab === 'SETTLED' ? 170000 : 590000,
+                    combinedIncomeCount: tab === 'SETTLED' ? 1 : 4,
+                    catalogCogsSubtotal: 250000,
+                    catalogCogsCount: 4,
+                    activeNonCancelledOrdersCount: 4,
+                    sourceBreakdown: sb,
+                    estimatedBreakdown: eb,
+                    combinedBreakdown: cb,
+                    coverage: { totalOrders: tab === 'SETTLED' ? 1 : 4, actualIncomeCount: 1, estimatedIncomeCount: tab === 'SETTLED' ? 0 : 3, missingActualIncomeCount: tab === 'SETTLED' ? 0 : 3, missingCogsCount: 0 },
+                  },
+                },
+              };
+            }
+            return { ok: true, status: 200, json: { success: true, data: { total: 0, limit: 15, offset: 0, hasMore: false, items: [] } } };
+          },
+        },
+      };
+      win.window = win;
+      vm.runInNewContext(salesJs, {
+        window: win,
+        globalThis: win,
+        document: {
+          readyState: 'complete',
+          getElementById: (id: string) => (id === 'sales-report-dynamic-root' ? rootEl : null),
+          createElement: () => ({ id: '', className: '', innerHTML: '', style: {}, setAttribute() {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {} }),
+          querySelectorAll: () => [],
+          body: { appendChild() {} },
+          addEventListener: () => {},
+        },
+        URL,
+        URLSearchParams,
+        setTimeout,
+        clearTimeout,
+      });
+      await win.OmiHubSalesReport.refresh();
+      return { win, rootEl };
+    };
+
+    const mob = await runS2CashflowHarness(390);
+    await mob.win.OmiHubSalesReport.setMobileSection('cashflow');
+    assert.equal(/<table\b/i.test(mob.rootEl.innerHTML), false, 'Mobile cashflow must keep 0 <table> elements');
+    assert.ok(mob.rootEl.innerHTML.includes('-27.000') && mob.rootEl.innerHTML.includes('(ƯT)'), 'ALL tab must show combined totalFees (-27.000) with (ƯT)');
+    await mob.win.OmiHubSalesReport.setSettlementTab('SETTLED');
+    assert.ok(mob.rootEl.innerHTML.includes('-9.000'), 'SETTLED tab must switch strictly to sourceBreakdown (-9.000)');
+    assert.equal(mob.rootEl.innerHTML.includes('id="cf-totalFees"">-9.000 ₫ <span'), false, 'SETTLED tab must NOT include (ƯT) tag');
+
+    const desk = await runS2CashflowHarness(1366);
+    assert.ok(desk.rootEl.innerHTML.includes('-27.000') && desk.rootEl.innerHTML.includes('(ƯT)'));
+    await desk.win.OmiHubSalesReport.setSettlementTab('PENDING_SETTLEMENT');
+    assert.ok(desk.rootEl.innerHTML.includes('-27.000') && desk.rootEl.innerHTML.includes('(ƯT)'));
+    await desk.win.OmiHubSalesReport.setSettlementTab('SETTLED');
+    assert.ok(desk.rootEl.innerHTML.includes('-9.000'));
+    assert.equal(desk.rootEl.innerHTML.includes('đơn ước tính'), false, 'SETTLED desktop subtitle must stay strictly settled-only');
+  });
 });

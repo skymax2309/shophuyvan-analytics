@@ -287,6 +287,23 @@
     return escapeHtml(formatSignedVnd(item.subtotal));
   }
 
+  function getCashflowBreakdownEntry(vm, fieldKey) {
+    if (!vm) return null;
+    if (state.settlementTab === 'SETTLED') {
+      return (vm.sb && vm.sb[fieldKey]) || null;
+    }
+    return (vm.cb && vm.cb[fieldKey]) || (vm.sb && vm.sb[fieldKey]) || null;
+  }
+
+  function formatCashflowBreakdownVal(vm, fieldKey) {
+    const item = getCashflowBreakdownEntry(vm, fieldKey);
+    if (!item || item.subtotal === null || item.subtotal === undefined) {
+      return '<span class="shv-fin-muted-val">—</span>';
+    }
+    const isEst = state.settlementTab !== 'SETTLED' && Number(item.estimatedOrders || 0) > 0;
+    return escapeHtml(formatSignedVnd(item.subtotal)) + (isEst ? ' <span class="shv-fin-muted-val" style="font-size:10px;">(ƯT)</span>' : '');
+  }
+
   function formatNum(n) {
     if (n === null || n === undefined || Number.isNaN(Number(n))) return '0';
     return Number(n).toLocaleString('vi-VN');
@@ -583,6 +600,8 @@
           : (cov.missingCogsCount ?? 0));
     const migrationWarning = ov.migrationWarning || cf.migrationWarning;
     const sb = cf.sourceBreakdown || {};
+    const eb = cf.estimatedBreakdown || {};
+    const cb = cf.combinedBreakdown || {};
 
     return {
       ov, cf, totalOrders, missingPriceCount, unverifiedDateCount, dataQualityStatus,
@@ -590,7 +609,7 @@
       cogsVal, sourceOpsVal, configuredOpsVal, configuredOpsMeta, opsVal, actualProfitVal, estimatedProfitVal,
       catalogCogsVal, catalogCogsCount, activeOrdersCount, combinedIncomeVal, combinedIncomeCount,
       lastAutoSyncAt, cov, actualIncomeCount, estimatedIncomeCount,
-      missingActualIncomeCount, missingCogsCount, migrationWarning, sb
+      missingActualIncomeCount, missingCogsCount, migrationWarning, sb, eb, cb
     };
   }
 
@@ -741,19 +760,31 @@
   }
 
   function renderMobileCashflowSectionHtml(vm) {
-    const sb = vm.sb;
     const row = (icon, label, id, htmlVal, extraCls) => `
       <div class="shv-fin-row ${extraCls || ''}">
         <div class="shv-fin-row-label">${icon} ${escapeHtml(label)}</div>
         <div class="shv-fin-row-val r35-num" id="${id}">${htmlVal}</div>
       </div>
     `;
+    const isStrictSettledTab = state.settlementTab === 'SETTLED';
+    const estFeeOrders = Number(vm.cb?.totalFees?.estimatedOrders || 0);
+    const settledFeeOrders = Number(vm.cb?.totalFees?.settledOrders ?? vm.sb?.totalFees?.knownOrders ?? vm.actualIncomeCount ?? 0);
+    const hasCombinedEst = !isStrictSettledTab && (vm.estimatedIncomeCount > 0 || estFeeOrders > 0);
+    const coverageStripHtml = hasCombinedEst
+      ? `Dữ liệu: <strong>${formatNum(Math.max(vm.actualIncomeCount, settledFeeOrders))}</strong> đơn đã QT + <strong>${formatNum(Math.max(vm.estimatedIncomeCount, estFeeOrders))}</strong> đơn ước tính (${formatNum(vm.totalOrders)} đơn)`
+      : `Dữ liệu nguồn sàn từ <strong>${formatNum(vm.actualIncomeCount)}/${formatNum(vm.totalOrders)}</strong> đơn đã quyết toán`;
     const cogsDisplay = vm.cogsVal !== null
       ? formatVnd(vm.cogsVal)
-      : (vm.catalogCogsVal !== null ? `${formatVnd(vm.catalogCogsVal)} (SKU)` : 'Chưa có dữ liệu');
+      : (!isStrictSettledTab && vm.catalogCogsVal !== null ? `${formatVnd(vm.catalogCogsVal)} (SKU)` : 'Chưa có dữ liệu');
+    const payoutLabel = hasCombinedEst ? 'Thu về sàn (QT + ƯT)' : 'Thực nhận sàn (Net Payout)';
+    const payoutDisplay = hasCombinedEst && vm.combinedIncomeVal !== null
+      ? `${formatVnd(vm.combinedIncomeVal)}${vm.actualIncomeVal === null ? ' (ƯT)' : ' (QT+ƯT)'}`
+      : (vm.actualIncomeVal !== null
+          ? formatVnd(vm.actualIncomeVal)
+          : (!isStrictSettledTab && vm.estimatedIncomeVal !== null ? `${formatVnd(vm.estimatedIncomeVal)} (ƯT)` : 'Chờ quyết toán'));
     const netProfitDisplay = vm.actualProfitVal !== null
       ? formatSignedVnd(vm.actualProfitVal)
-      : (vm.estimatedProfitVal !== null ? `${formatSignedVnd(vm.estimatedProfitVal)} (ƯT)` : 'Chưa đủ căn cứ đối soát');
+      : (!isStrictSettledTab && vm.estimatedProfitVal !== null ? `${formatSignedVnd(vm.estimatedProfitVal)} (ƯT)` : 'Chưa đủ căn cứ đối soát');
 
     return `
       <div class="shv-fin-pill-row" role="tablist" aria-label="Trạng thái quyết toán">
@@ -764,37 +795,37 @@
       </div>
 
       <div class="shv-fin-cov-strip">
-        Dữ liệu nguồn sàn từ <strong>${formatNum(vm.actualIncomeCount)}/${formatNum(vm.totalOrders)}</strong> đơn đã quyết toán
+        ${coverageStripHtml}
       </div>
 
       <div class="shv-fin-group-card">
         <div class="shv-fin-group-title">Doanh thu & Khuyến mãi</div>
         ${row('🛒', 'Tiền hàng (GMV)', 'profit-item-goods', escapeHtml(formatVnd(vm.gmvVal)), 'is-bold')}
-        ${row('🏷️', 'Giảm giá sản phẩm', 'cf-productDiscount', formatSignedVndClean(sb.productDiscount))}
-        ${row('🎟️', 'Voucher của shop', 'cf-shopVoucher', formatSignedVndClean(sb.shopVoucher))}
-        ${row('🎁', 'Voucher sàn trợ giá', 'cf-platformVoucher', formatSignedVndClean(sb.platformVoucher))}
+        ${row('🏷️', 'Giảm giá sản phẩm', 'cf-productDiscount', formatCashflowBreakdownVal(vm, 'productDiscount'))}
+        ${row('🎟️', 'Voucher của shop', 'cf-shopVoucher', formatCashflowBreakdownVal(vm, 'shopVoucher'))}
+        ${row('🎁', 'Voucher sàn trợ giá', 'cf-platformVoucher', formatCashflowBreakdownVal(vm, 'platformVoucher'))}
       </div>
 
       <div class="shv-fin-group-card">
         <div class="shv-fin-group-title">Phí sàn TMĐT</div>
-        ${row('🏛️', 'Phí cố định sàn', 'cf-fixedFee', formatSignedVndClean(sb.fixedFee))}
-        ${row('⚡', 'Phí dịch vụ sàn', 'cf-serviceFee', formatSignedVndClean(sb.serviceFee))}
-        ${row('💳', 'Phí thanh toán', 'cf-paymentFee', formatSignedVndClean(sb.paymentFee))}
-        ${row('🤝', 'Phí tiếp thị liên kết', 'cf-affiliateFee', formatSignedVndClean(sb.affiliateFee))}
-        ${row('📋', 'Phí khác của sàn', 'cf-otherFees', formatSignedVndClean(sb.otherFees))}
-        ${row('∑', 'Tổng các loại phí sàn', 'cf-totalFees', formatSignedVndClean(sb.totalFees), 'is-highlight-warn')}
+        ${row('🏛️', 'Phí cố định sàn', 'cf-fixedFee', formatCashflowBreakdownVal(vm, 'fixedFee'))}
+        ${row('⚡', 'Phí dịch vụ sàn', 'cf-serviceFee', formatCashflowBreakdownVal(vm, 'serviceFee'))}
+        ${row('💳', 'Phí thanh toán', 'cf-paymentFee', formatCashflowBreakdownVal(vm, 'paymentFee'))}
+        ${row('🤝', 'Phí tiếp thị liên kết', 'cf-affiliateFee', formatCashflowBreakdownVal(vm, 'affiliateFee'))}
+        ${row('📋', 'Phí khác của sàn', 'cf-otherFees', formatCashflowBreakdownVal(vm, 'otherFees'))}
+        ${row('∑', 'Tổng các loại phí sàn', 'cf-totalFees', formatCashflowBreakdownVal(vm, 'totalFees'), 'is-highlight-warn')}
       </div>
 
       <div class="shv-fin-group-card">
         <div class="shv-fin-group-title">Thuế, Vận chuyển & Kết quả</div>
-        ${row('🧾', 'Thuế GTGT (VAT)', 'cf-vat', formatSignedVndClean(sb.vat))}
-        ${row('👤', 'Thuế TNCN (PIT)', 'cf-pit', formatSignedVndClean(sb.pit))}
-        ${row('📑', 'Tổng thuế khấu trừ', 'cf-taxWithheld', formatSignedVndClean(sb.taxWithheld))}
-        ${row('🚚', 'Phí vận chuyển điều chỉnh', 'cf-shipping', formatSignedVndClean(sb.shipping))}
-        ${row('↩️', 'Hoàn tiền / Trả hàng', 'cf-refund', formatSignedVndClean(sb.refund))}
+        ${row('🧾', 'Thuế GTGT (VAT)', 'cf-vat', formatCashflowBreakdownVal(vm, 'vat'))}
+        ${row('👤', 'Thuế TNCN (PIT)', 'cf-pit', formatCashflowBreakdownVal(vm, 'pit'))}
+        ${row('📑', 'Tổng thuế khấu trừ', 'cf-taxWithheld', formatCashflowBreakdownVal(vm, 'taxWithheld'))}
+        ${row('🚚', 'Phí vận chuyển điều chỉnh', 'cf-shipping', formatCashflowBreakdownVal(vm, 'shipping'))}
+        ${row('↩️', 'Hoàn tiền / Trả hàng', 'cf-refund', formatCashflowBreakdownVal(vm, 'refund'))}
         ${row('📦', 'Giá vốn hàng bán (COGS)', 'profit-item-cogs', escapeHtml(cogsDisplay))}
         ${row('⚙️', 'Chi phí vận hành & Ads', 'cf-operating-costs', escapeHtml(vm.opsVal !== null ? formatVnd(vm.opsVal) : 'Chưa cấu hình'))}
-        ${row('💵', 'Thực nhận sàn (Net Payout)', 'profit-total-revenue', escapeHtml(vm.actualIncomeVal !== null ? formatVnd(vm.actualIncomeVal) : 'Chờ quyết toán'), 'is-highlight-blue')}
+        ${row('💵', payoutLabel, 'profit-total-revenue', escapeHtml(payoutDisplay), 'is-highlight-blue')}
         ${row('📈', 'Lợi nhuận ròng thực', 'profit-net-profit', escapeHtml(netProfitDisplay), 'is-highlight-green')}
       </div>
     `;
@@ -813,8 +844,10 @@
     const cogsSub = vm.cogsVal !== null
       ? 'Giá vốn xuất kho thực tế'
       : (vm.catalogCogsVal !== null ? `Giá vốn danh mục (${formatNum(vm.catalogCogsCount)}/${formatNum(vm.activeOrdersCount)} đơn)` : 'Chưa có giá vốn SKU');
-    const totalFeesSummary = vm.sb.totalFees && vm.sb.totalFees.subtotal !== null && vm.sb.totalFees.subtotal !== undefined
-      ? formatSignedVnd(vm.sb.totalFees.subtotal)
+    const feeEntry = getCashflowBreakdownEntry(vm, 'totalFees');
+    const hasEstFeeEntry = state.settlementTab !== 'SETTLED' && Number(feeEntry?.estimatedOrders || 0) > 0;
+    const totalFeesSummary = feeEntry && feeEntry.subtotal !== null && feeEntry.subtotal !== undefined
+      ? `${formatSignedVnd(feeEntry.subtotal)}${hasEstFeeEntry ? ' (ƯT)' : ''}`
       : 'Chờ quyết toán';
 
     return `
@@ -852,7 +885,7 @@
         <div class="shv-fin-kpi-card">
           <div class="shv-fin-kpi-title">Ước tính / Tổng phí</div>
           <div class="shv-fin-kpi-val r35-num is-amber" id="metric-estimated-income">${escapeHtml(vm.estimatedIncomeVal !== null ? formatVnd(vm.estimatedIncomeVal) : totalFeesSummary)}</div>
-          <div class="shv-fin-kpi-sub">Phí sàn đã QT: ${escapeHtml(totalFeesSummary)}</div>
+          <div class="shv-fin-kpi-sub">Phí sàn (${hasEstFeeEntry ? 'QT+ƯT' : 'đã QT'}): ${escapeHtml(totalFeesSummary)}</div>
         </div>
       </div>
 
@@ -1178,12 +1211,28 @@
     const { opsVal, estimatedProfitVal } = vm;
     const shopOptionsHtml = buildShopOptionsHtml();
     const syncFreshLabel = formatRelativeSyncLabel(vm.lastAutoSyncAt);
+    const isStrictSettledTab = state.settlementTab === 'SETTLED';
+    const estFeeOrders = Number(vm.cb?.totalFees?.estimatedOrders || 0);
+    const settledFeeOrders = Number(vm.cb?.totalFees?.settledOrders ?? vm.sb?.totalFees?.knownOrders ?? vm.actualIncomeCount ?? 0);
+    const hasCombinedEst = !isStrictSettledTab && (vm.estimatedIncomeCount > 0 || estFeeOrders > 0);
+    const desktopCashflowSubtitleHtml = hasCombinedEst
+      ? `Dữ liệu: <strong>${formatNum(Math.max(vm.actualIncomeCount, settledFeeOrders))}</strong> đơn đã QT + <strong>${formatNum(Math.max(vm.estimatedIncomeCount, estFeeOrders))}</strong> đơn ước tính (${formatNum(vm.totalOrders)} đơn)`
+      : `Nguồn sàn đã đối soát từ <strong>${formatNum(vm.actualIncomeCount)}/${formatNum(vm.totalOrders)}</strong> đơn`;
     const displayCogs = vm.cogsVal !== null
       ? formatVnd(vm.cogsVal)
-      : (vm.catalogCogsVal !== null ? formatVnd(vm.catalogCogsVal) : 'Chưa có dữ liệu');
+      : (!isStrictSettledTab && vm.catalogCogsVal !== null ? formatVnd(vm.catalogCogsVal) : 'Chưa có dữ liệu');
     const cogsSub = vm.cogsVal !== null
       ? 'Giá vốn xuất kho SKU thực tế'
       : (vm.catalogCogsVal !== null ? `Giá vốn danh mục (${formatNum(vm.catalogCogsCount)}/${formatNum(vm.activeOrdersCount)} đơn)` : 'Giá vốn xuất kho SKU thực tế');
+    const desktopPayoutLabel = hasCombinedEst ? 'THU VỀ SÀN (QT + ƯT)' : 'THỰC NHẬN SÀN (NET PAYOUT)';
+    const desktopPayoutDisplay = hasCombinedEst && vm.combinedIncomeVal !== null
+      ? `${formatVnd(vm.combinedIncomeVal)}${vm.actualIncomeVal === null ? ' (ƯT)' : ' (QT+ƯT)'}`
+      : (vm.actualIncomeVal !== null
+          ? formatVnd(vm.actualIncomeVal)
+          : (!isStrictSettledTab && vm.estimatedIncomeVal !== null ? `${formatVnd(vm.estimatedIncomeVal)} (ƯT)` : 'Chờ quyết toán'));
+    const desktopNetProfitDisplay = vm.actualProfitVal !== null
+      ? formatSignedVnd(vm.actualProfitVal)
+      : (!isStrictSettledTab && estimatedProfitVal !== null ? `${formatSignedVnd(estimatedProfitVal)} (ƯT)` : 'Chưa đủ căn cứ đối soát');
 
     return `
       <div class="r35-card" id="r35-sales-report-root" data-viewport-mode="desktop">
@@ -1297,7 +1346,7 @@
           <div class="r35-header-bar" style="margin-bottom:8px;">
             <div>
               <div style="font-weight:700;font-size:14.5px;">💰 Phân Tích Dòng Tiền & Quyết Toán (14 Khoản Nguồn Sàn)</div>
-              <div style="font-size:11.5px;color:#64748b;margin-top:2px;">Nguồn sàn đã đối soát từ <strong>${formatNum(vm.actualIncomeCount)}/${formatNum(vm.totalOrders)}</strong> đơn</div>
+              <div style="font-size:11.5px;color:#64748b;margin-top:2px;">${desktopCashflowSubtitleHtml}</div>
             </div>
             <div class="r35-tabs" role="tablist">
               <button type="button" class="r35-tab-btn ${state.settlementTab === 'ALL' ? 'active' : ''}" data-settlement-tab="ALL" onclick="window.OmiHubSalesReport.setSettlementTab('ALL')">Tất cả</button>
@@ -1310,24 +1359,24 @@
             <table class="r35-table" style="font-size:12.5px;">
               <tbody>
                 <tr><td>🛒 <strong>Tiền hàng (GMV)</strong></td><td style="text-align:right;font-weight:700;" id="profit-item-goods">${escapeHtml(formatVnd(vm.gmvVal))}</td></tr>
-                <tr><td>% Giảm giá sản phẩm (productDiscount)</td><td style="text-align:right;color:#d97706;" id="cf-productDiscount">${formatSignedVndClean(vm.sb.productDiscount)}</td></tr>
-                <tr><td>🏷️ Voucher của shop (shopVoucher)</td><td style="text-align:right;color:#d97706;" id="cf-shopVoucher">${formatSignedVndClean(vm.sb.shopVoucher)}</td></tr>
-                <tr><td>🎟️ Voucher sàn trợ giá (platformVoucher)</td><td style="text-align:right;" id="cf-platformVoucher">${formatSignedVndClean(vm.sb.platformVoucher)}</td></tr>
-                <tr><td>🏛️ Phí cố định sàn (fixedFee)</td><td style="text-align:right;" id="cf-fixedFee">${formatSignedVndClean(vm.sb.fixedFee)}</td></tr>
-                <tr><td>⚡ Phí dịch vụ sàn (serviceFee)</td><td style="text-align:right;" id="cf-serviceFee">${formatSignedVndClean(vm.sb.serviceFee)}</td></tr>
-                <tr><td>💳 Phí thanh toán (paymentFee)</td><td style="text-align:right;" id="cf-paymentFee">${formatSignedVndClean(vm.sb.paymentFee)}</td></tr>
-                <tr><td>🤝 Phí tiếp thị liên kết (affiliateFee)</td><td style="text-align:right;" id="cf-affiliateFee">${formatSignedVndClean(vm.sb.affiliateFee)}</td></tr>
-                <tr><td>📋 Phí khác của sàn (otherFees)</td><td style="text-align:right;" id="cf-otherFees">${formatSignedVndClean(vm.sb.otherFees)}</td></tr>
-                <tr style="background:#f8fafc;font-weight:600;"><td>∑ <strong>Tổng các loại phí sàn (totalFees)</strong></td><td style="text-align:right;color:#dc2626;" id="cf-totalFees">${formatSignedVndClean(vm.sb.totalFees)}</td></tr>
-                <tr><td>🧾 Thuế GTGT (VAT)</td><td style="text-align:right;" id="cf-vat">${formatSignedVndClean(vm.sb.vat)}</td></tr>
-                <tr><td>👤 Thuế TNCN (PIT)</td><td style="text-align:right;" id="cf-pit">${formatSignedVndClean(vm.sb.pit)}</td></tr>
-                <tr><td>📑 Tổng thuế khấu trừ (taxWithheld)</td><td style="text-align:right;" id="cf-taxWithheld">${formatSignedVndClean(vm.sb.taxWithheld)}</td></tr>
-                <tr><td>🚚 Phí vận chuyển điều chỉnh (shipping)</td><td style="text-align:right;" id="cf-shipping">${formatSignedVndClean(vm.sb.shipping)}</td></tr>
-                <tr><td>↩️ Hoàn tiền / Trả hàng (refund)</td><td style="text-align:right;" id="cf-refund">${formatSignedVndClean(vm.sb.refund)}</td></tr>
+                <tr><td>% Giảm giá sản phẩm (productDiscount)</td><td style="text-align:right;color:#d97706;" id="cf-productDiscount">${formatCashflowBreakdownVal(vm, 'productDiscount')}</td></tr>
+                <tr><td>🏷️ Voucher của shop (shopVoucher)</td><td style="text-align:right;color:#d97706;" id="cf-shopVoucher">${formatCashflowBreakdownVal(vm, 'shopVoucher')}</td></tr>
+                <tr><td>🎟️ Voucher sàn trợ giá (platformVoucher)</td><td style="text-align:right;" id="cf-platformVoucher">${formatCashflowBreakdownVal(vm, 'platformVoucher')}</td></tr>
+                <tr><td>🏛️ Phí cố định sàn (fixedFee)</td><td style="text-align:right;" id="cf-fixedFee">${formatCashflowBreakdownVal(vm, 'fixedFee')}</td></tr>
+                <tr><td>⚡ Phí dịch vụ sàn (serviceFee)</td><td style="text-align:right;" id="cf-serviceFee">${formatCashflowBreakdownVal(vm, 'serviceFee')}</td></tr>
+                <tr><td>💳 Phí thanh toán (paymentFee)</td><td style="text-align:right;" id="cf-paymentFee">${formatCashflowBreakdownVal(vm, 'paymentFee')}</td></tr>
+                <tr><td>🤝 Phí tiếp thị liên kết (affiliateFee)</td><td style="text-align:right;" id="cf-affiliateFee">${formatCashflowBreakdownVal(vm, 'affiliateFee')}</td></tr>
+                <tr><td>📋 Phí khác của sàn (otherFees)</td><td style="text-align:right;" id="cf-otherFees">${formatCashflowBreakdownVal(vm, 'otherFees')}</td></tr>
+                <tr style="background:#f8fafc;font-weight:600;"><td>∑ <strong>Tổng các loại phí sàn (totalFees)</strong></td><td style="text-align:right;color:#dc2626;" id="cf-totalFees">${formatCashflowBreakdownVal(vm, 'totalFees')}</td></tr>
+                <tr><td>🧾 Thuế GTGT (VAT)</td><td style="text-align:right;" id="cf-vat">${formatCashflowBreakdownVal(vm, 'vat')}</td></tr>
+                <tr><td>👤 Thuế TNCN (PIT)</td><td style="text-align:right;" id="cf-pit">${formatCashflowBreakdownVal(vm, 'pit')}</td></tr>
+                <tr><td>📑 Tổng thuế khấu trừ (taxWithheld)</td><td style="text-align:right;" id="cf-taxWithheld">${formatCashflowBreakdownVal(vm, 'taxWithheld')}</td></tr>
+                <tr><td>🚚 Phí vận chuyển điều chỉnh (shipping)</td><td style="text-align:right;" id="cf-shipping">${formatCashflowBreakdownVal(vm, 'shipping')}</td></tr>
+                <tr><td>↩️ Hoàn tiền / Trả hàng (refund)</td><td style="text-align:right;" id="cf-refund">${formatCashflowBreakdownVal(vm, 'refund')}</td></tr>
                 <tr><td>📦 Giá vốn hàng bán (COGS)</td><td style="text-align:right;" id="profit-item-cogs">${escapeHtml(displayCogs)}</td></tr>
                 <tr><td>⚙️ Chi phí vận hành & Ads</td><td style="text-align:right;" id="profit-item-ops">${escapeHtml(opsVal !== null ? formatVnd(opsVal) : 'Chưa cấu hình')}</td></tr>
-                <tr style="background:#eff6ff;border-top:2px solid #bfdbfe;"><td><strong>💵 THỰC NHẬN SÀN (NET PAYOUT)</strong></td><td style="text-align:right;font-weight:800;color:#2563eb;" id="profit-total-revenue">${escapeHtml(vm.actualIncomeVal !== null ? formatVnd(vm.actualIncomeVal) : 'Chờ quyết toán')}</td></tr>
-                <tr style="background:#f0fdf4;"><td><strong>📈 LỢI NHUẬN RÒNG THỰC</strong></td><td style="text-align:right;font-weight:800;color:#16a34a;" id="profit-net-profit">${escapeHtml(vm.actualProfitVal !== null ? formatSignedVnd(vm.actualProfitVal) : 'Chưa đủ căn cứ đối soát')}</td></tr>
+                <tr style="background:#eff6ff;border-top:2px solid #bfdbfe;"><td><strong>💵 ${escapeHtml(desktopPayoutLabel)}</strong></td><td style="text-align:right;font-weight:800;color:#2563eb;" id="profit-total-revenue">${escapeHtml(desktopPayoutDisplay)}</td></tr>
+                <tr style="background:#f0fdf4;"><td><strong>📈 LỢI NHUẬN RÒNG THỰC</strong></td><td style="text-align:right;font-weight:800;color:#16a34a;" id="profit-net-profit">${escapeHtml(desktopNetProfitDisplay)}</td></tr>
               </tbody>
             </table>
           </div>

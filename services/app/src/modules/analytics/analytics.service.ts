@@ -272,6 +272,65 @@ type SourceSettlementDetails = Partial<Record<SourceDetailField, number | null>>
 type SourceFeeNode = { id: string; parentId: string | null; sourceCode: string; amountVnd: number | null };
 const SOURCE_DETAIL_ENTRIES = Object.entries(SOURCE_DETAIL_FIELDS) as [SourceDetailField, string][];
 
+const EST_BREAKDOWN_PREFIX = 'est_breakdown_v1:';
+const MAX_EST_BREAKDOWN_REF_LEN = 1024;
+
+export interface CatalogCogsComponent {
+  readonly sku: string;
+  readonly masterSku: string;
+  readonly quantity: number;
+  readonly unitCostVnd: number;
+  readonly lineCostVnd: number;
+}
+
+export function parseEstimatedBreakdownRef(
+  sourceRef: unknown
+): Record<SourceDetailField, number | null> | null {
+  if (typeof sourceRef !== 'string' || !sourceRef.startsWith(EST_BREAKDOWN_PREFIX) || sourceRef.length > MAX_EST_BREAKDOWN_REF_LEN) {
+    return null;
+  }
+  try {
+    const raw = JSON.parse(sourceRef.slice(EST_BREAKDOWN_PREFIX.length));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const out = {} as Record<SourceDetailField, number | null>;
+    let hasNonNull = false;
+    for (const [key] of SOURCE_DETAIL_ENTRIES) {
+      const v = (raw as Record<string, unknown>)[key];
+      if (v === null || v === undefined) {
+        out[key] = null;
+      } else if (typeof v === 'number' && Number.isSafeInteger(v)) {
+        out[key] = v;
+        hasNonNull = true;
+      } else {
+        return null;
+      }
+    }
+    return hasNonNull ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+export function serializeEstimatedBreakdownRef(details: SourceSettlementDetails | undefined): string | null {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return null;
+  const canonical = {} as Record<SourceDetailField, number | null>;
+  let hasNonNull = false;
+  for (const [key] of SOURCE_DETAIL_ENTRIES) {
+    const v = details[key];
+    if (v === null || v === undefined) {
+      canonical[key] = null;
+    } else if (typeof v === 'number' && Number.isSafeInteger(v)) {
+      canonical[key] = v;
+      hasNonNull = true;
+    } else {
+      return null;
+    }
+  }
+  if (!hasNonNull) return null;
+  const encoded = EST_BREAKDOWN_PREFIX + JSON.stringify(canonical);
+  return encoded.length <= MAX_EST_BREAKDOWN_REF_LEN ? encoded : null;
+}
+
 function normalizeSourceDetails(details: SourceSettlementDetails | undefined, tree: readonly SourceFeeNode[] | undefined) {
   const invalid = () => new AnalyticsError('INVALID_FINANCE_DETAIL',400,'Invalid signed settlement breakdown.');
   if (details !== undefined && (!details || typeof details !== 'object' || Array.isArray(details))) throw invalid();
@@ -597,6 +656,7 @@ const MAX_OPERATING_COST_VND = 10_000_000_000;
 const MAX_SKU_COST_VND = 1_000_000_000;
 const OPERATING_COST_CACHE_TTL_MS = 60_000;
 let operatingCostCacheVersion = 0;
+let reportCacheVersion = 0;
 const operatingCostConfigCache = new WeakMap<
   object,
   { version: number; config: FinanceOperatingCostConfig; expiresAt: number }
@@ -710,6 +770,7 @@ export class AnalyticsService {
       this.memoryCache.delete(this.buildCacheKey(shopId));
     }
     this.reportCache.clear();
+    reportCacheVersion++;
     operatingCostCacheVersion++;
   }
 
@@ -832,7 +893,7 @@ export class AnalyticsService {
     const scopePart = scope.scopeShopIds ? scope.scopeShopIds.slice().sort().join(',') : 'all';
     const shopPart = (scope.shopId || 'all').trim();
     const channelPart = (scope.channel || 'all').trim();
-    return `${kind}:${range.preset}:${range.from}:${range.to}:${scopePart}:${shopPart}:${channelPart}:${extra || ''}`;
+    return `v${reportCacheVersion}:${kind}:${range.preset}:${range.from}:${range.to}:${scopePart}:${shopPart}:${channelPart}:${extra || ''}`;
   }
 
   /**
@@ -1338,7 +1399,7 @@ export class AnalyticsService {
       ops_vnd?: unknown;
     }>
   ): Promise<{
-    byOrderKey: Map<string, { cogsVnd: number | null; source: 'SNAPSHOT' | 'CATALOG' | 'MISSING' }>;
+    byOrderKey: Map<string, { cogsVnd: number | null; source: 'SNAPSHOT' | 'CATALOG' | 'MISSING'; components?: ReadonlyArray<CatalogCogsComponent> }>;
     catalogCogsSubtotal: number | null;
     catalogCogsCount: number;
     activeNonCancelledOrdersCount: number;
@@ -1359,7 +1420,7 @@ export class AnalyticsService {
       }
     >;
   }> {
-    const byOrderKey = new Map<string, { cogsVnd: number | null; source: 'SNAPSHOT' | 'CATALOG' | 'MISSING' }>();
+    const byOrderKey = new Map<string, { cogsVnd: number | null; source: 'SNAPSHOT' | 'CATALOG' | 'MISSING'; components?: ReadonlyArray<CatalogCogsComponent> }>();
     const channelStats: Record<
       string,
       {
@@ -1394,7 +1455,7 @@ export class AnalyticsService {
     if (activeOrdersNeedingCatalog.length > 0) {
       try {
         const orderIds = Array.from(new Set(activeOrdersNeedingCatalog.map((o) => o.id).filter(Boolean)));
-        const itemsByOrderId = new Map<string, Array<{ sku: string; qty: number }>>();
+        const itemsByOrderId = new Map<string, Array<{ rawSku: string; sku: string; qty: number }>>();
         const allNormSkus = new Set<string>();
 
         for (let i = 0; i < orderIds.length; i += 250) {
@@ -1415,7 +1476,7 @@ export class AnalyticsService {
             const normSku = rawSku.toUpperCase();
             allNormSkus.add(normSku);
             const list = itemsByOrderId.get(oid) ?? [];
-            list.push({ sku: normSku, qty: Math.max(1, Math.round(Number(it?.quantity) || 1)) });
+            list.push({ rawSku, sku: normSku, qty: Math.max(1, Math.round(Number(it?.quantity) || 1)) });
             itemsByOrderId.set(oid, list);
           }
         }
@@ -1469,16 +1530,34 @@ export class AnalyticsService {
           }
           let totalCogs = 0;
           let allResolved = true;
+          const components: CatalogCogsComponent[] = [];
           for (const it of items) {
             const mapped = mapByShopExt.get(`${ord.shopId}::${it.sku}`);
             const mappedCost = mapped ? invCostByNormSku.get(mapped.masterSku) : undefined;
             if (mapped && mappedCost && mappedCost > 0) {
-              totalCogs += it.qty * mapped.ratio * mappedCost;
+              const effQty = it.qty * mapped.ratio;
+              const lineCost = Math.round(effQty * mappedCost);
+              totalCogs += lineCost;
+              components.push({
+                sku: it.rawSku,
+                masterSku: mapped.masterSku,
+                quantity: effQty,
+                unitCostVnd: mappedCost,
+                lineCostVnd: lineCost,
+              });
               continue;
             }
             const directCost = invCostByNormSku.get(it.sku);
             if (directCost && directCost > 0) {
-              totalCogs += it.qty * directCost;
+              const lineCost = Math.round(it.qty * directCost);
+              totalCogs += lineCost;
+              components.push({
+                sku: it.rawSku,
+                masterSku: it.sku,
+                quantity: it.qty,
+                unitCostVnd: directCost,
+                lineCostVnd: lineCost,
+              });
               continue;
             }
             allResolved = false;
@@ -1487,7 +1566,7 @@ export class AnalyticsService {
           byOrderKey.set(
             ord.key,
             allResolved && Number.isSafeInteger(Math.round(totalCogs))
-              ? { cogsVnd: Math.round(totalCogs), source: 'CATALOG' }
+              ? { cogsVnd: Math.round(totalCogs), source: 'CATALOG', components }
               : { cogsVnd: null, source: 'MISSING' }
           );
         }
@@ -1808,8 +1887,8 @@ export class AnalyticsService {
       throw new AnalyticsError('MIGRATION_0017_REQUIRED',503,'Finance source events require migration 0017.');
     }
     const columns = SOURCE_DETAIL_ENTRIES.map(([,c])=>'source_'+c+'_vnd');
-    const row = await db.prepare(`SELECT o.channel,o.shop_id,o.order_sn,o.created_at,o.total_amount,o.status,
-      f.actual_income_vnd,f.finance_revision,f.finance_event_at,${columns.map(c=>'f.'+c).join(',')},
+    const row = await db.prepare(`SELECT o.id order_id,o.channel,o.shop_id,o.order_sn,o.created_at,o.total_amount,o.status,
+      f.actual_income_vnd,f.finance_revision,f.finance_event_at,f.source_ref est_breakdown_ref,${columns.map(c=>'f.'+c).join(',')},
       b.amount_vnd buyer_amount,b.source_ref buyer_ref,b.observed_at buyer_at,b.expected_revision buyer_revision,
       e.amount_vnd estimate_amount,e.source_ref estimate_ref,e.observed_at estimate_at,e.expected_revision estimate_revision,
       x.amount_vnd ops_amount,x.source_ref ops_ref,x.observed_at ops_at,x.expected_revision ops_revision,
@@ -1821,7 +1900,10 @@ export class AnalyticsService {
     if (!row) throw new AnalyticsError('ORDER_NOT_FOUND',404,'Order not found.');
     const revision = Number(row.finance_revision ?? 0);
     const sourceManaged = revision > 0 && row.actual_income_vnd !== null && row.actual_income_vnd !== undefined;
+    const statusUpper = String(row.status || '').toUpperCase();
+    const isCancelledOrReturned = NON_FULFILLMENT_STATUSES.has(statusUpper);
     const details = Object.fromEntries(SOURCE_DETAIL_ENTRIES.map(([key,c])=>[key,sourceManaged?numberOrNull(row['source_'+c+'_vnd']):null]));
+    const estimatedDetails = !sourceManaged && !isCancelledOrReturned ? parseEstimatedBreakdownRef(row.est_breakdown_ref) : null;
     // expected_revision is the zero-based immutable event sequence. Limit to
     // the captured projection revision even if a new event arrives mid-read.
     const cutoff = Math.min(revision, (input.beforeRevision ?? (revision+1))-1);
@@ -1842,16 +1924,76 @@ export class AnalyticsService {
     const actual=sourceManaged?numberOrNull(row.actual_income_vnd):null;
     const estimate=!sourceManaged&&!['CANCELLED','CANCELED','IN_CANCEL','RETURNED','REFUNDED'].includes(row.status)?numberOrNull(row.estimate_amount):null;
     const profit=(income:number|null)=>income!==null&&cogs!==null&&ops!==null&&Number.isSafeInteger(income-cogs-ops)?income-cogs-ops:null;
+    const parsedFulfillmentComponents = row.cost_ref && row.cost_components
+      ? (() => { try { const p = JSON.parse(row.cost_components); return Array.isArray(p) ? p : []; } catch { return []; } })()
+      : [];
+    let catalogCogs: {
+      amountVnd: number | null;
+      source: 'FULFILLMENT_SNAPSHOT' | 'CATALOG' | 'MISSING';
+      components: ReadonlyArray<CatalogCogsComponent | any>;
+    } = { amountVnd: null, source: 'MISSING', components: [] };
+    if (cogs !== null) {
+      catalogCogs = {
+        amountVnd: cogs,
+        source: 'FULFILLMENT_SNAPSHOT',
+        components: parsedFulfillmentComponents,
+      };
+    } else if (!isCancelledOrReturned && row.order_id) {
+      const singleSummary = await this.computeCatalogCogsSummary(db, [{
+        id: String(row.order_id),
+        channel: String(row.channel),
+        shop_id: String(row.shop_id),
+        order_sn: String(row.order_sn),
+        status: statusUpper,
+        actual_income_vnd: actual,
+        est_income_vnd: estimate,
+        snapshot_cogs_vnd: null,
+        ops_vnd: ops,
+      }]);
+      const entry = singleSummary.byOrderKey.get(`${row.channel}:${row.shop_id}:${row.order_sn}`);
+      if (entry && entry.cogsVnd !== null && entry.source === 'CATALOG') {
+        catalogCogs = {
+          amountVnd: entry.cogsVnd,
+          source: 'CATALOG',
+          components: entry.components ?? [],
+        };
+      }
+    }
+    let configuredOperatingCost: {
+      packagingPerOrderVnd: number;
+      handlingPerOrderVnd: number;
+      totalPerOrderVnd: number;
+    } | null = null;
+    if (!isCancelledOrReturned) {
+      const opCfg = await this.getOperatingCostConfig(db);
+      const totalPerOrderVnd = opCfg.packagingPerOrderVnd + opCfg.handlingPerOrderVnd;
+      if (totalPerOrderVnd > 0) {
+        configuredOperatingCost = {
+          packagingPerOrderVnd: opCfg.packagingPerOrderVnd,
+          handlingPerOrderVnd: opCfg.handlingPerOrderVnd,
+          totalPerOrderVnd,
+        };
+      }
+    }
+    const effectiveCogs = cogs ?? catalogCogs.amountVnd;
+    const effectiveOperatingCost = ops ?? configuredOperatingCost?.totalPerOrderVnd ?? null;
+    const effectiveIncome = actual ?? estimate;
+    const effectiveEstimatedProfit =
+      effectiveIncome !== null && effectiveCogs !== null &&
+      Number.isSafeInteger(effectiveIncome - effectiveCogs - (effectiveOperatingCost ?? 0))
+        ? effectiveIncome - effectiveCogs - (effectiveOperatingCost ?? 0)
+        : null;
     return {channel:input.channel,shopId:input.shopId,orderSn:input.orderSn,orderCreatedAt:Number(row.created_at),
       orderStatus:row.status,orderGmv:numberOrNull(row.total_amount),gmvSourceStatus:'ORDER_GMV_UNRECONCILED',
       actualIncome:sourceManaged?numberOrNull(row.actual_income_vnd):null,
       incomeProvenance:sourceManaged?'SOURCE_EVENT':'MISSING_SOURCE',revision,
       lastSettlementEventAt:sourceManaged?Number(row.finance_event_at):null,
-      details,feeSignConvention:'SIGNED_SELLER_VND',buyerPaid:numberOrNull(row.buyer_amount),
+      details,estimatedDetails,feeSignConvention:'SIGNED_SELLER_VND',buyerPaid:numberOrNull(row.buyer_amount),
       estimatedIncome:!sourceManaged && !['CANCELLED','CANCELED','IN_CANCEL','RETURNED','REFUNDED'].includes(row.status)?numberOrNull(row.estimate_amount):null,
       buyerObservation:row.buyer_ref?{amountVnd:numberOrNull(row.buyer_amount),sourceRef:row.buyer_ref,observedAt:Number(row.buyer_at),revision:Number(row.buyer_revision)+1}:null,
       estimateObservation:row.estimate_ref?{amountVnd:numberOrNull(row.estimate_amount),sourceRef:row.estimate_ref,observedAt:Number(row.estimate_at),revision:Number(row.estimate_revision)+1}:null,
       cogsSnapshot:cogs,operatingCosts:ops,netProfit:profit(actual),estimatedProfit:profit(estimate),
+      catalogCogs,configuredOperatingCost,effectiveCogs,effectiveOperatingCost,effectiveEstimatedProfit,
       costProvenance:row.cost_ref?(cogs===null?'RETURN_COST_RECONCILIATION_REQUIRED':'FULFILLMENT_COST_EVIDENCE'):'MISSING_COST_PROVENANCE',
       fulfillmentCostSnapshot:row.cost_ref?{originalCostVnd:numberOrNull(row.original_cost),sourceRef:row.cost_ref,fulfilledAt:Number(row.cost_at),components:JSON.parse(row.cost_components)}:null,
       operatingCostObservation:row.ops_ref?{amountVnd:ops,sourceRef:row.ops_ref,observedAt:Number(row.ops_at),revision:Number(row.ops_revision)+1}:null,
@@ -1881,10 +2023,64 @@ export class AnalyticsService {
             CASE WHEN ${SOURCE_INCOME_ROW} THEN f.actual_income_vnd END AS actual_income_vnd,
             CASE WHEN NOT COALESCE(${SOURCE_INCOME_ROW},0) AND o.status NOT IN ('CANCELLED','CANCELED','IN_CANCEL','RETURNED','REFUNDED') THEN e.amount_vnd END AS est_income_vnd,
             CASE WHEN ${COST_VALID_ROW} THEN fc.total_cost_vnd END AS snapshot_cogs_vnd,
-            x.amount_vnd AS ops_vnd
+            x.amount_vnd AS ops_vnd,
+            f.source_ref AS est_breakdown_ref
             FROM orders o ${finance.join} WHERE ${where.join(' AND ')} ORDER BY o.created_at DESC LIMIT 2000`)
             .bind(range.fromEpochMs, range.toEpochMsExclusive, ...scopeSql.binds).all())?.results ?? []
         : [];
+      const estAcc = Object.fromEntries(
+        SOURCE_DETAIL_ENTRIES.map(([key]) => [key, { sum: 0, count: 0 }])
+      ) as Record<SourceDetailField, { sum: number; count: number }>;
+      for (const r of cohortRows) {
+        const st = String(r.status || '').toUpperCase();
+        const isSettledRow = numberOrNull(r.actual_income_vnd) !== null;
+        if (isSettledRow || NON_FULFILLMENT_STATUSES.has(st)) continue;
+        const parsedEst = parseEstimatedBreakdownRef(r.est_breakdown_ref);
+        if (!parsedEst) continue;
+        for (const [key] of SOURCE_DETAIL_ENTRIES) {
+          const val = parsedEst[key];
+          if (val !== null && val !== undefined && Number.isSafeInteger(val)) {
+            estAcc[key].sum += val;
+            estAcc[key].count += 1;
+          }
+        }
+      }
+      const estimatedBreakdown = Object.fromEntries(
+        SOURCE_DETAIL_ENTRIES.map(([key]) => {
+          const { sum, count } = estAcc[key];
+          return [
+            key,
+            {
+              subtotal: count > 0 ? sum : null,
+              knownOrders: count,
+              missingOrders: Math.max(0, totalOrders - count),
+            },
+          ];
+        })
+      ) as Record<SourceDetailField, { subtotal: number | null; knownOrders: number; missingOrders: number }>;
+      const combinedBreakdown = Object.fromEntries(
+        SOURCE_DETAIL_ENTRIES.map(([key]) => {
+          const sbEntry = sourceBreakdown[key];
+          const ebEntry = estimatedBreakdown[key];
+          const settledOrders = sbEntry?.knownOrders ?? 0;
+          const estimatedOrders = ebEntry?.knownOrders ?? 0;
+          const knownOrders = settledOrders + estimatedOrders;
+          const subtotal = knownOrders > 0 ? (sbEntry?.subtotal ?? 0) + (ebEntry?.subtotal ?? 0) : null;
+          return [
+            key,
+            {
+              subtotal,
+              knownOrders,
+              settledOrders,
+              estimatedOrders,
+              missingOrders: Math.max(0, totalOrders - knownOrders),
+            },
+          ];
+        })
+      ) as Record<
+        SourceDetailField,
+        { subtotal: number | null; knownOrders: number; settledOrders: number; estimatedOrders: number; missingOrders: number }
+      >;
       const catalogSummary = await this.computeCatalogCogsSummary(db, cohortRows);
       const lastAutoSyncAt = sourceProjection ? await this.readLastAutoSyncAt(db) : null;
       const opsOverlay = await this.buildOperatingCostOverlay(
@@ -1899,7 +2095,7 @@ export class AnalyticsService {
       return {
         range,tab,totalOrders,gmvAmount:Number(agg?.gmv_amount ?? 0),
         ...Object.fromEntries(SOURCE_DETAIL_ENTRIES.map(([key])=>[key,sourceBreakdown[key].amount])),
-        sourceBreakdown, feeSignConvention:'SIGNED_SELLER_VND',
+        sourceBreakdown, estimatedBreakdown, combinedBreakdown, feeSignConvention:'SIGNED_SELLER_VND',
         feeProvenance: sourceBreakdown.totalFees.knownOrders>0 ? (sourceBreakdown.totalFees.missingOrders===0?'SOURCE_EVENT':'PARTIAL_SOURCE_EVENT') : 'MISSING_SOURCE_FEE_BREAKDOWN',
         ...money,
         catalogCogsSubtotal: catalogSummary.catalogCogsSubtotal,
@@ -2136,6 +2332,146 @@ export class AnalyticsService {
       throw err;
     }
     return this.confirmFinanceWrite(result,input.shopId,()=>db.prepare(`SELECT 1 FROM finance_order_observations WHERE channel=? AND shop_id=? AND order_sn=? AND observation_kind=? AND source_event_id=? AND source_digest=? AND source_ref=? AND amount_vnd IS ? AND observed_at=?`).bind(input.channel,input.shopId,input.orderSn,kind,input.sourceEventId,input.sourceDigest,input.sourceRef,input.amountVnd,input.observedAt).first());
+  }
+
+  /**
+   * Stores pre-settlement 14-field estimated breakdown on unsettled order_financials rows (`finance_revision = 0` only).
+   * Preserves all 0017 triggers: never touches `actual_income_vnd`, `finance_revision`, `finance_event_at`, or `source_*_vnd`.
+   */
+  async recordEstimatedOrderBreakdown(db: any, input: {
+    channel: 'shopee' | 'lazada' | 'tiktok';
+    shopId: string;
+    orderSn: string;
+    estimatedIncomeVnd: number | null;
+    details: SourceSettlementDetails;
+    observedAt: number;
+    scopeShopIds: readonly string[];
+  }): Promise<{ updated: boolean }> {
+    const id = (v: unknown, max: number) => typeof v === 'string' && v.length > 0 && v.length <= max && /^[A-Za-z0-9._:/-]+$/.test(v);
+    if (!['shopee', 'lazada', 'tiktok'].includes(input.channel) || !id(input.shopId, 128) || !id(input.orderSn, 128) ||
+        !Number.isSafeInteger(input.observedAt) || input.observedAt <= 0 ||
+        (input.estimatedIncomeVnd !== null && !Number.isSafeInteger(input.estimatedIncomeVnd))) {
+      throw new AnalyticsError('INVALID_FINANCE_ESTIMATE_BREAKDOWN', 400, 'Invalid estimated finance breakdown.');
+    }
+    if (!Array.isArray(input.scopeShopIds) || !input.scopeShopIds.includes(input.shopId)) {
+      throw new AnalyticsError('SHOP_ACCESS_DENIED', 403, 'Exact shop scope is required.');
+    }
+    normalizeSourceDetails(input.details, undefined);
+    const sourceRef = serializeEstimatedBreakdownRef(input.details);
+    if (!sourceRef) {
+      return { updated: false };
+    }
+    if (!await hasSourceProjection(db)) {
+      throw new AnalyticsError('MIGRATION_0017_REQUIRED', 503, 'Finance source events require migration 0017.');
+    }
+    const existing = await db
+      .prepare('SELECT channel, finance_revision, actual_income_vnd FROM order_financials WHERE shop_id = ? AND order_sn = ? LIMIT 1')
+      .bind(input.shopId, input.orderSn)
+      .first<{ channel?: string; finance_revision?: number; actual_income_vnd?: number | null }>();
+    if (existing) {
+      if (
+        existing.channel !== input.channel ||
+        Number(existing.finance_revision ?? 0) > 0 ||
+        (existing.actual_income_vnd !== null && existing.actual_income_vnd !== undefined)
+      ) {
+        return { updated: false };
+      }
+    }
+    const numOrZero = (v: number | null | undefined): number =>
+      typeof v === 'number' && Number.isSafeInteger(v) ? v : 0;
+    const d = input.details;
+    const netPayoutVal = input.estimatedIncomeVnd;
+    let res: any;
+    if (existing) {
+      res = await db
+        .prepare(
+          `UPDATE order_financials
+             SET settlement_status = 'ESTIMATED',
+                 product_discount = ?,
+                 shop_voucher = ?,
+                 tax_withheld = ?,
+                 fixed_fee = ?,
+                 service_fee = ?,
+                 payment_fee = ?,
+                 affiliate_fee = ?,
+                 other_fees = ?,
+                 net_payout = COALESCE(?, net_payout),
+                 source_ref = ?,
+                 updated_at = ?
+           WHERE shop_id = ? AND order_sn = ? AND channel = ?
+             AND finance_revision = 0 AND actual_income_vnd IS NULL`
+        )
+        .bind(
+          numOrZero(d.productDiscount),
+          numOrZero(d.shopVoucher),
+          numOrZero(d.taxWithheld),
+          numOrZero(d.fixedFee),
+          numOrZero(d.serviceFee),
+          numOrZero(d.paymentFee),
+          numOrZero(d.affiliateFee),
+          numOrZero(d.otherFees),
+          netPayoutVal,
+          sourceRef,
+          input.observedAt,
+          input.shopId,
+          input.orderSn,
+          input.channel
+        )
+        .run();
+    } else {
+      const orderRow = await db
+        .prepare("SELECT total_amount FROM orders WHERE channel = ? AND shop_id = ? AND order_sn = ? AND currency = 'VND' LIMIT 1")
+        .bind(input.channel, input.shopId, input.orderSn)
+        .first<{ total_amount?: number | null }>();
+      if (!orderRow) {
+        return { updated: false };
+      }
+      res = await db
+        .prepare(
+          `INSERT INTO order_financials (
+             order_sn, shop_id, channel, settlement_status, gmv_amount,
+             product_discount, shop_voucher, tax_withheld, fixed_fee,
+             service_fee, payment_fee, affiliate_fee, other_fees,
+             net_payout, source_ref, updated_at
+           ) VALUES (?, ?, ?, 'ESTIMATED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(shop_id, order_sn) DO UPDATE SET
+             settlement_status = 'ESTIMATED',
+             product_discount = excluded.product_discount,
+             shop_voucher = excluded.shop_voucher,
+             tax_withheld = excluded.tax_withheld,
+             fixed_fee = excluded.fixed_fee,
+             service_fee = excluded.service_fee,
+             payment_fee = excluded.payment_fee,
+             affiliate_fee = excluded.affiliate_fee,
+             other_fees = excluded.other_fees,
+             net_payout = COALESCE(excluded.net_payout, order_financials.net_payout),
+             source_ref = excluded.source_ref,
+             updated_at = excluded.updated_at
+           WHERE order_financials.channel = excluded.channel
+             AND order_financials.finance_revision = 0
+             AND order_financials.actual_income_vnd IS NULL`
+        )
+        .bind(
+          input.orderSn,
+          input.shopId,
+          input.channel,
+          Number(orderRow.total_amount ?? 0),
+          numOrZero(d.productDiscount),
+          numOrZero(d.shopVoucher),
+          numOrZero(d.taxWithheld),
+          numOrZero(d.fixedFee),
+          numOrZero(d.serviceFee),
+          numOrZero(d.paymentFee),
+          numOrZero(d.affiliateFee),
+          numOrZero(d.otherFees),
+          netPayoutVal,
+          sourceRef,
+          input.observedAt
+        )
+        .run();
+    }
+    this.invalidateCache(input.shopId);
+    return { updated: Number(res?.meta?.changes ?? 0) >= 1 };
   }
 
   /** Capture immutable cost evidence for an actual physical fulfillment.

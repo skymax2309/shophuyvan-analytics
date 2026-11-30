@@ -107,6 +107,115 @@ export interface FinanceSyncServiceDeps {
   readonly credentialsService?: ShopCredentialsService;
 }
 
+function toSignedShopeeDeduction(v: unknown): number | null {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Math.round(Number(v));
+  if (!Number.isSafeInteger(n)) return null;
+  if (n === 0) return 0;
+  return n > 0 ? -n : n;
+}
+
+function toSignedShopeeRaw(v: unknown): number | null {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Math.round(Number(v));
+  return Number.isSafeInteger(n) ? (n === 0 ? 0 : n) : null;
+}
+
+export function extractShopeeEscrowBreakdown(income: any) {
+  const fixedFee = toSignedShopeeDeduction(income?.commission_fee);
+  const serviceFee = toSignedShopeeDeduction(income?.service_fee);
+  const paymentFee = toSignedShopeeDeduction(income?.seller_transaction_fee);
+  const affiliateFee = toSignedShopeeDeduction(income?.order_ams_commission_fee);
+  const vat = toSignedShopeeDeduction(income?.withholding_vat_tax);
+  const pit = toSignedShopeeDeduction(income?.withholding_pit_tax);
+  const taxWithheld = vat !== null || pit !== null ? (vat ?? 0) + (pit ?? 0) : null;
+  const shipping =
+    income?.final_shipping_fee !== undefined && income?.final_shipping_fee !== null
+      ? toSignedShopeeRaw(income.final_shipping_fee)
+      : toSignedShopeeDeduction(income?.actual_shipping_fee);
+  const shopVoucher = toSignedShopeeDeduction(income?.voucher_from_seller);
+  const platformVoucher = toSignedShopeeRaw(income?.voucher_from_shopee ?? income?.shopee_discount);
+  const refund = toSignedShopeeDeduction(income?.seller_return_refund);
+  const productDiscount =
+    income?.seller_discount !== undefined && income?.seller_discount !== null && income?.seller_discount !== ''
+      ? toSignedShopeeDeduction(income.seller_discount)
+      : undefined;
+  const otherFeeKeys = [
+    'reverse_shipping_fee',
+    'drc_adjustable_refund',
+    'seller_coin_cash_back',
+    'seller_lost_compensation',
+    'cross_border_tax',
+  ] as const;
+  const hasAnyOtherFee = otherFeeKeys.some(
+    (k) => income?.[k] !== undefined && income?.[k] !== null && income?.[k] !== ''
+  );
+  const otherFees = hasAnyOtherFee
+    ? otherFeeKeys.reduce((acc, k) => {
+        const v = k === 'seller_lost_compensation' ? toSignedShopeeRaw(income?.[k]) : toSignedShopeeDeduction(income?.[k]);
+        return acc + (v ?? 0);
+      }, 0)
+    : undefined;
+  const feeParts = [
+    fixedFee,
+    serviceFee,
+    paymentFee,
+    affiliateFee,
+    taxWithheld,
+    shipping,
+    ...(otherFees !== undefined ? [otherFees] : []),
+  ].filter((v): v is number => v !== null);
+  const totalFees = feeParts.length > 0 ? feeParts.reduce((a, b) => a + b, 0) : null;
+
+  const details: Record<string, number | null | undefined> = {
+    fixedFee,
+    serviceFee,
+    paymentFee,
+    affiliateFee,
+    vat,
+    pit,
+    taxWithheld,
+    shipping,
+    shopVoucher,
+    platformVoucher,
+    refund,
+    totalFees,
+    ...(productDiscount !== undefined ? { productDiscount } : {}),
+    ...(otherFees !== undefined ? { otherFees } : {}),
+  };
+
+  const feeTree: Array<{ id: string; parentId: string | null; sourceCode: string; amountVnd: number | null }> = [];
+  if (fixedFee !== null) feeTree.push({ id: 'fee_fixed', parentId: null, sourceCode: 'commission_fee', amountVnd: fixedFee });
+  if (serviceFee !== null) feeTree.push({ id: 'fee_service', parentId: null, sourceCode: 'service_fee', amountVnd: serviceFee });
+  if (paymentFee !== null) feeTree.push({ id: 'fee_payment', parentId: null, sourceCode: 'seller_transaction_fee', amountVnd: paymentFee });
+  if (affiliateFee !== null) feeTree.push({ id: 'fee_affiliate', parentId: null, sourceCode: 'order_ams_commission_fee', amountVnd: affiliateFee });
+  if (vat !== null) feeTree.push({ id: 'fee_vat', parentId: null, sourceCode: 'withholding_vat_tax', amountVnd: vat });
+  if (pit !== null) feeTree.push({ id: 'fee_pit', parentId: null, sourceCode: 'withholding_pit_tax', amountVnd: pit });
+  if (shipping !== null) feeTree.push({ id: 'fee_shipping', parentId: null, sourceCode: 'shipping_fee', amountVnd: shipping });
+  if (otherFees !== undefined && otherFees !== null) {
+    feeTree.push({ id: 'fee_other', parentId: null, sourceCode: 'other_marketplace_fees', amountVnd: otherFees });
+  }
+
+  return {
+    fixedFee,
+    serviceFee,
+    paymentFee,
+    affiliateFee,
+    vat,
+    pit,
+    taxWithheld,
+    shipping,
+    shopVoucher,
+    platformVoucher,
+    refund,
+    productDiscount,
+    otherFees,
+    totalFees,
+    details,
+    feeTree,
+  };
+}
+
 export class FinanceSyncService {
   private readonly analyticsService: AnalyticsService;
   private readonly shopeeConnector: ShopeeConnector;
@@ -652,19 +761,6 @@ export class FinanceSyncService {
             return;
           }
 
-          const toSignedDeduction = (v: unknown): number | null => {
-            if (v === undefined || v === null || v === '') return null;
-            const n = Math.round(Number(v));
-            if (!Number.isSafeInteger(n)) return null;
-            if (n === 0) return 0;
-            return n > 0 ? -n : n;
-          };
-          const toSignedRaw = (v: unknown): number | null => {
-            if (v === undefined || v === null || v === '') return null;
-            const n = Math.round(Number(v));
-            return Number.isSafeInteger(n) ? (n === 0 ? 0 : n) : null;
-          };
-
           const rawReleaseTime = income?.escrow_release_time ?? income?.occurred_at;
           const rawTsNum = rawReleaseTime !== undefined && rawReleaseTime !== null && rawReleaseTime !== '' ? Number(rawReleaseTime) : NaN;
           const parsedOccurredAt = Number.isFinite(rawTsNum) && rawTsNum > 0
@@ -684,51 +780,7 @@ export class FinanceSyncService {
           const expectedRevision = finRow ? Number(finRow.finance_revision) : 0;
           const hasBase = finRow !== null && finRow !== undefined && finRow.actual_income_vnd !== null && finRow.actual_income_vnd !== undefined;
 
-          const fixedFee = toSignedDeduction(income?.commission_fee);
-          const serviceFee = toSignedDeduction(income?.service_fee);
-          const paymentFee = toSignedDeduction(income?.seller_transaction_fee);
-          const affiliateFee = toSignedDeduction(income?.order_ams_commission_fee);
-          const vat = toSignedDeduction(income?.withholding_vat_tax);
-          const pit = toSignedDeduction(income?.withholding_pit_tax);
-          const taxWithheld = (vat !== null || pit !== null) ? (vat ?? 0) + (pit ?? 0) : null;
-          const shipping = income?.final_shipping_fee !== undefined && income?.final_shipping_fee !== null
-            ? toSignedRaw(income.final_shipping_fee)
-            : toSignedDeduction(income?.actual_shipping_fee);
-          const shopVoucher = toSignedDeduction(income?.voucher_from_seller);
-          const platformVoucher = toSignedRaw(income?.voucher_from_shopee ?? income?.shopee_discount);
-          const refund = toSignedDeduction(income?.seller_return_refund);
-          const productDiscount =
-            income?.seller_discount !== undefined && income?.seller_discount !== null && income?.seller_discount !== ''
-              ? toSignedDeduction(income.seller_discount)
-              : undefined;
-          const otherFeeKeys = [
-            'reverse_shipping_fee',
-            'drc_adjustable_refund',
-            'seller_coin_cash_back',
-            'seller_lost_compensation',
-            'cross_border_tax',
-          ] as const;
-          const hasAnyOtherFee = otherFeeKeys.some(
-            (k) => income?.[k] !== undefined && income?.[k] !== null && income?.[k] !== ''
-          );
-          const otherFees = hasAnyOtherFee
-            ? otherFeeKeys.reduce((acc, k) => {
-                const v = k === 'seller_lost_compensation' ? toSignedRaw(income?.[k]) : toSignedDeduction(income?.[k]);
-                return acc + (v ?? 0);
-              }, 0)
-            : undefined;
-          const feeParts = [
-            fixedFee,
-            serviceFee,
-            paymentFee,
-            affiliateFee,
-            taxWithheld,
-            shipping,
-            ...(otherFees !== undefined ? [otherFees] : []),
-          ].filter((v): v is number => v !== null);
-          const totalFees = feeParts.length > 0 ? feeParts.reduce((a, b) => a + b, 0) : null;
-
-          const details: Record<string, number | null | undefined> = {
+          const {
             fixedFee,
             serviceFee,
             paymentFee,
@@ -740,22 +792,12 @@ export class FinanceSyncService {
             shopVoucher,
             platformVoucher,
             refund,
+            productDiscount,
+            otherFees,
             totalFees,
-            ...(productDiscount !== undefined ? { productDiscount } : {}),
-            ...(otherFees !== undefined ? { otherFees } : {}),
-          };
-
-          const feeTree: Array<{ id: string; parentId: string | null; sourceCode: string; amountVnd: number | null }> = [];
-          if (fixedFee !== null) feeTree.push({ id: 'fee_fixed', parentId: null, sourceCode: 'commission_fee', amountVnd: fixedFee });
-          if (serviceFee !== null) feeTree.push({ id: 'fee_service', parentId: null, sourceCode: 'service_fee', amountVnd: serviceFee });
-          if (paymentFee !== null) feeTree.push({ id: 'fee_payment', parentId: null, sourceCode: 'seller_transaction_fee', amountVnd: paymentFee });
-          if (affiliateFee !== null) feeTree.push({ id: 'fee_affiliate', parentId: null, sourceCode: 'order_ams_commission_fee', amountVnd: affiliateFee });
-          if (vat !== null) feeTree.push({ id: 'fee_vat', parentId: null, sourceCode: 'withholding_vat_tax', amountVnd: vat });
-          if (pit !== null) feeTree.push({ id: 'fee_pit', parentId: null, sourceCode: 'withholding_pit_tax', amountVnd: pit });
-          if (shipping !== null) feeTree.push({ id: 'fee_shipping', parentId: null, sourceCode: 'shipping_fee', amountVnd: shipping });
-          if (otherFees !== undefined && otherFees !== null) {
-            feeTree.push({ id: 'fee_other', parentId: null, sourceCode: 'other_marketplace_fees', amountVnd: otherFees });
-          }
+            details,
+            feeTree,
+          } = extractShopeeEscrowBreakdown(income);
 
           const digestInput = JSON.stringify({
             channel: 'shopee',
@@ -872,7 +914,7 @@ export class FinanceSyncService {
             if (res.replayed) replayedCount++;
           }
 
-          const buyerTotal = toSignedRaw(income?.buyer_total_amount);
+          const buyerTotal = toSignedShopeeRaw(income?.buyer_total_amount);
           if (buyerTotal !== null && buyerTotal >= 0) {
             try {
               const obsRev = (obsMaxRev ?? -1) + 1;
@@ -1403,19 +1445,23 @@ export class FinanceSyncService {
       buyerObservedAt?: number | null;
       buyerMaxRev?: number | null;
     }
-  ): Promise<{ estimateRecorded: boolean; buyerRecorded: boolean }> {
+  ): Promise<{ estimateRecorded: boolean; buyerRecorded: boolean; breakdownRecorded: boolean }> {
     let estimateRecorded = false;
     let buyerRecorded = false;
+    let breakdownRecorded = false;
     const rawEst = income?.escrow_amount ?? income?.estimated_escrow_amount;
-    if (rawEst !== undefined && rawEst !== null && rawEst !== '') {
-      const estAmount = Math.round(Number(rawEst));
+    const estAmountNum =
+      rawEst !== undefined && rawEst !== null && rawEst !== '' && Number.isSafeInteger(Math.round(Number(rawEst)))
+        ? Math.round(Number(rawEst))
+        : null;
+    if (estAmountNum !== null) {
       const hasPrevEst = prev.estMaxRev !== null && prev.estMaxRev !== undefined;
-      if (Number.isSafeInteger(estAmount) && (!hasPrevEst || prev.estAmount !== estAmount)) {
+      if (!hasPrevEst || prev.estAmount !== estAmountNum) {
         const nextRev = (prev.estMaxRev ?? -1) + 1;
         const obsAt = Math.max(1, baseObservedAt, (prev.estObservedAt ?? 0) + 1, Date.now());
         const sourceEventId = `shopee_est_${orderSn}_r${nextRev}`;
         const sourceDigest = createHash('sha256')
-          .update(`shopee_est:${cleanShopId}:${orderSn}:${estAmount}:${nextRev}`)
+          .update(`shopee_est:${cleanShopId}:${orderSn}:${estAmountNum}:${nextRev}`)
           .digest('hex');
         const res = await this.analyticsService.recordSourceFinanceObservation(db, {
           channel: 'shopee',
@@ -1425,7 +1471,7 @@ export class FinanceSyncService {
           sourceEventId,
           sourceDigest,
           sourceRef: `shopee_estimate:${orderSn}`,
-          amountVnd: estAmount,
+          amountVnd: estAmountNum,
           observedAt: obsAt,
           expectedRevision: nextRev,
           scopeShopIds: [cleanShopId],
@@ -1461,7 +1507,29 @@ export class FinanceSyncService {
         if (res.applied) buyerRecorded = true;
       }
     }
-    return { estimateRecorded, buyerRecorded };
+
+    const { details: estDetails } = extractShopeeEscrowBreakdown(income);
+    const hasAnyBreakdownField = Object.values(estDetails).some((v) => v !== null && v !== undefined);
+    if (hasAnyBreakdownField) {
+      const bdObsAt = Math.max(1, baseObservedAt, (prev.estObservedAt ?? 0) + 1, Date.now());
+      try {
+        const bdRes = await this.analyticsService.recordEstimatedOrderBreakdown(db, {
+          channel: 'shopee',
+          shopId: cleanShopId,
+          orderSn,
+          estimatedIncomeVnd: estAmountNum,
+          details: estDetails,
+          observedAt: bdObsAt,
+          scopeShopIds: [cleanShopId],
+        });
+        if (bdRes.updated) breakdownRecorded = true;
+      } catch (err) {
+        if (err instanceof AnalyticsError && err.code === 'MIGRATION_0017_REQUIRED') {
+          throw err;
+        }
+      }
+    }
+    return { estimateRecorded, buyerRecorded, breakdownRecorded };
   }
 
   private async syncPendingShopeeEstimatesInternal(
@@ -1480,6 +1548,7 @@ export class FinanceSyncService {
       await db
         .prepare(
           `SELECT o.order_sn, o.status, o.updated_at,
+                  f.source_ref AS est_breakdown_ref,
                   (SELECT e.amount_vnd FROM finance_order_observations e
                     WHERE e.channel = 'shopee' AND e.shop_id = o.shop_id AND e.order_sn = o.order_sn
                       AND e.observation_kind = 'SELLER_ESTIMATE'
@@ -1506,7 +1575,7 @@ export class FinanceSyncService {
               AND o.created_at >= ? AND o.created_at < ?
               AND o.status NOT IN ('CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED')
               AND (f.finance_revision IS NULL OR f.finance_revision = 0 OR f.actual_income_vnd IS NULL)
-            ORDER BY CASE WHEN est_max_rev IS NULL THEN 0 ELSE 1 END ASC, o.created_at DESC
+            ORDER BY CASE WHEN est_max_rev IS NULL THEN 0 WHEN f.source_ref IS NULL OR f.source_ref NOT LIKE 'est_breakdown_v1:%' THEN 1 ELSE 2 END ASC, o.created_at DESC
             LIMIT ?`
         )
         .bind(cleanShopId, opts.fromEpochMs, opts.toEpochMsExclusive, scanLimit)
@@ -1523,10 +1592,11 @@ export class FinanceSyncService {
       const orderSn = String(row?.order_sn || '').trim();
       if (!orderSn) continue;
       const hasEstimate = row.est_max_rev !== null && row.est_max_rev !== undefined;
+      const hasBreakdown = typeof row?.est_breakdown_ref === 'string' && row.est_breakdown_ref.startsWith('est_breakdown_v1:');
       const status = String(row?.status || '').toUpperCase();
       const updatedMs = Number(row?.updated_at || 0);
       const lastEstMs = Number(row?.est_observed_at || 0);
-      if (hasEstimate && status !== 'COMPLETED' && updatedMs <= lastEstMs + 60_000) {
+      if (hasEstimate && hasBreakdown && status !== 'COMPLETED' && updatedMs <= lastEstMs + 60_000) {
         continue;
       }
 
@@ -1552,9 +1622,12 @@ export class FinanceSyncService {
           buyerObservedAt: row.buyer_observed_at ?? null,
           buyerMaxRev: row.buyer_max_rev ?? null,
         });
-        if (obsRes.estimateRecorded) estimateCount++;
+        if (obsRes.estimateRecorded || obsRes.breakdownRecorded) estimateCount++;
         if (obsRes.buyerRecorded) observationCount++;
-      } catch {
+      } catch (err) {
+        if (err instanceof AnalyticsError && err.code === 'MIGRATION_0017_REQUIRED') {
+          throw err;
+        }
         // Non-fatal per-order estimate failure: do not fail batch or cron cycle
       }
     }
@@ -1646,7 +1719,8 @@ export class FinanceSyncService {
         buyerObservedAt: buyerRow?.observed_at ?? null,
         buyerMaxRev: buyerRow?.expected_revision ?? null,
       });
-      return { settled: false, estimated: obsRes.estimateRecorded, skipped: !obsRes.estimateRecorded && !obsRes.buyerRecorded };
+      const isEstimated = obsRes.estimateRecorded || obsRes.breakdownRecorded;
+      return { settled: false, estimated: isEstimated, skipped: !isEstimated && !obsRes.buyerRecorded };
     } catch {
       return { settled: false, estimated: false, skipped: true };
     }

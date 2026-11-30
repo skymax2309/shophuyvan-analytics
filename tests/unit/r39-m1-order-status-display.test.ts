@@ -1581,4 +1581,93 @@ describe('R39 Orders Mobile WebApp (Rule 0F, Zero-Table)', () => {
       );
     }
   });
+
+  it('TC-ORD-MOB-10: order detail modal renders effectiveCogs SKU badge without MISSING_COST_PROVENANCE, SKU components, configured ops, and 14-field estimatedDetails', async () => {
+    const contentEl: any = { innerHTML: '', style: {} };
+    const win: any = {
+      __OMIHUB_LIVE_STATE__: { orders: [], shops: [] },
+      showToast: () => {},
+      omihubLiveApi: {
+        async request(_m: string, reqPath: string) {
+          if (reqPath.includes('orderSn=SP_EST_MODAL')) {
+            return {
+              ok: true,
+              status: 200,
+              json: {
+                success: true,
+                data: {
+                  orderStatus: 'READY_TO_SHIP',
+                  orderGmv: 180000,
+                  buyerPaid: 165000,
+                  actualIncome: null,
+                  incomeProvenance: 'MISSING_SOURCE',
+                  estimatedIncome: 145000,
+                  details: {},
+                  estimatedDetails: {
+                    fixedFee: -8000,
+                    serviceFee: -7000,
+                    totalFees: -26000,
+                    platformVoucher: 10000,
+                  },
+                  cogsSnapshot: null,
+                  catalogCogs: {
+                    amountVnd: 80000,
+                    source: 'CATALOG',
+                    components: [{ sku: 'SKU_S2_A', masterSku: 'SKU_S2_A', quantity: 2, unitCostVnd: 40000, lineCostVnd: 80000 }],
+                  },
+                  configuredOperatingCost: { packagingPerOrderVnd: 3000, handlingPerOrderVnd: 2000, totalPerOrderVnd: 5000 },
+                  effectiveCogs: 80000,
+                  effectiveOperatingCost: 5000,
+                  effectiveEstimatedProfit: 60000,
+                  costProvenance: 'MISSING_COST_PROVENANCE',
+                  events: [],
+                },
+              },
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: {
+              success: true,
+              data: {
+                orderStatus: 'COMPLETED',
+                orderGmv: 200000,
+                buyerPaid: 190000,
+                actualIncome: 175000,
+                incomeProvenance: 'SOURCE_EVENT',
+                details: { fixedFee: -12000, totalFees: -12000 },
+                estimatedDetails: null,
+                cogsSnapshot: 70000,
+                costProvenance: 'FULFILLMENT_COST_EVIDENCE',
+                fulfillmentCostSnapshot: { components: [{ masterSku: 'SKU_REAL', quantity: 1, unitCostVnd: 70000 }] },
+                operatingCosts: 5000,
+                netProfit: 100000,
+                estimatedProfit: 100000,
+                events: [{ revision: 1, sourceEventId: 'ev1', eventKind: 'INITIAL_SETTLEMENT', amountVnd: 175000, occurredAt: 1796000000000 }],
+              },
+            },
+          };
+        },
+      },
+    };
+    const { doc } = createOrderDomMock();
+    doc.getElementById = (id: string) => (id === 'finance-panel-content-SP_EST_MODAL' || id === 'finance-panel-content-SP_SET_MODAL' ? contentEl : null);
+    new Function('window', 'document', fulfillmentJs)(win, doc);
+
+    await win.loadOrderFinanceDetail('SP_EST_MODAL', 'shop_1', 'shopee');
+    assert.equal(contentEl.innerHTML.includes('MISSING_COST_PROVENANCE'), false, 'Must NEVER display raw MISSING_COST_PROVENANCE code');
+    assert.equal(contentEl.innerHTML.includes('Khách thanh toán (Observation)'), false, 'Tab 1 must use clean Vietnamese label');
+    assert.ok(contentEl.innerHTML.includes('📦 Theo giá vốn SKU'), 'Unsettled order with catalog COGS must display Vietnamese SKU badge');
+    assert.ok(contentEl.innerHTML.includes('80.000'));
+    assert.ok(contentEl.innerHTML.includes('SKU_S2_A'));
+    assert.ok(contentEl.innerHTML.includes('60.000'));
+    assert.ok(contentEl.innerHTML.includes('Chi tiết phí &amp; trợ giá ước tính') || contentEl.innerHTML.includes('Chi tiết phí & trợ giá ước tính'));
+    assert.ok(contentEl.innerHTML.includes('-26.000'));
+
+    await win.loadOrderFinanceDetail('SP_SET_MODAL', 'shop_1', 'shopee');
+    assert.ok(contentEl.innerHTML.includes('✓ Xuất kho thực tế'));
+    assert.ok(contentEl.innerHTML.includes('-12.000'));
+    assert.ok(contentEl.innerHTML.includes('Các khoản khấu trừ sàn (14 chỉ số nguồn)'));
+  });
 });

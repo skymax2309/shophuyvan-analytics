@@ -22,6 +22,7 @@ import {
 } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-private-readmodel.ts';
 import {
   buildObservedCatalogEnvelope,
+  createIsolatedWorldSameOriginRequester,
   pushStockUpdatesViaAuthorizedSession,
   readFinanceViaAuthorizedSession,
   readOrdersViaAuthorizedSession,
@@ -2239,5 +2240,89 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
     } finally {
       raw.close();
     }
+  });
+
+  it('TikTok Slice 2 (DH-3B): createIsolatedWorldSameOriginRequester waits past about:blank cold-start while still failing fast on foreign origins and login redirects', async () => {
+    // 1. Cold-start about:blank -> chrome:// -> https://seller-vn.tiktok.com/order recovers cleanly
+    let pollIdx = 0;
+    const urls = ['about:blank', 'chrome://newtab', 'https://seller-vn.tiktok.com/order'];
+    const calls1: string[] = [];
+    const req = await createIsolatedWorldSameOriginRequester(
+      {
+        async send(method: string) {
+          calls1.push(method);
+          if (method === 'Page.getFrameTree') {
+            const url = urls[Math.min(pollIdx++, urls.length - 1)];
+            return { frameTree: { frame: { id: 'frame_1', url } } };
+          }
+          if (method === 'Page.createIsolatedWorld') {
+            return { executionContextId: 42 };
+          }
+          if (method === 'Runtime.evaluate') {
+            return { result: { value: { status: 200, ok: true, json: { code: 0 } } } };
+          }
+          throw new Error(`Unexpected CDP method: ${method}`);
+        },
+      },
+      1500,
+      'omihub-test-world'
+    );
+    const okRes = await req({ path: '/api/v1/orders' });
+    assert.equal(okRes.status, 200);
+    assert.equal(calls1.filter((m) => m === 'Page.getFrameTree').length, 3);
+
+    // 2. Persistent about:blank past deadline throws CATALOG_SESSION_ORIGIN_MISMATCH
+    await assert.rejects(
+      () =>
+        createIsolatedWorldSameOriginRequester(
+          {
+            async send(method: string) {
+              if (method === 'Page.getFrameTree') {
+                return { frameTree: { frame: { id: 'frame_blank', url: 'about:blank' } } };
+              }
+              throw new Error(`Unexpected method: ${method}`);
+            },
+          },
+          120
+        ),
+      /CATALOG_SESSION_ORIGIN_MISMATCH/
+    );
+
+    // 3. Immediate foreign origin rejects in a single Page.getFrameTree call without polling wait
+    let foreignPolls = 0;
+    await assert.rejects(
+      () =>
+        createIsolatedWorldSameOriginRequester(
+          {
+            async send(method: string) {
+              if (method === 'Page.getFrameTree') {
+                foreignPolls++;
+                return { frameTree: { frame: { id: 'frame_evil', url: 'https://evil.example/order' } } };
+              }
+              throw new Error(`Unexpected method: ${method}`);
+            },
+          },
+          5000
+        ),
+      /CATALOG_SESSION_ORIGIN_MISMATCH/
+    );
+    assert.equal(foreignPolls, 1, 'Foreign non-blank origin must reject immediately on first check');
+
+    // 4. Seller login redirect throws CATALOG_SESSION_REAUTH_REQUIRED
+    await assert.rejects(
+      () =>
+        createIsolatedWorldSameOriginRequester(
+          {
+            async send(method: string) {
+              if (method === 'Page.getFrameTree') {
+                return { frameTree: { frame: { id: 'frame_login', url: 'https://seller-vn.tiktok.com/passport/login' } } };
+              }
+              throw new Error(`Unexpected method: ${method}`);
+            },
+          },
+          1500
+        ),
+      /CATALOG_SESSION_REAUTH_REQUIRED/
+    );
   });
 });
