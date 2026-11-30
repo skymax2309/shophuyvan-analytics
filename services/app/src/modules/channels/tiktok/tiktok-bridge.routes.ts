@@ -2152,8 +2152,13 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
         }
       }
       const sessionStatus = await service.getStatus(db, cleanShopId, now);
+      const canAutoPollEnqueue =
+        sessionStatus?.storedStatus === 'CONNECTED_VERIFIED' &&
+        (sessionStatus.effectiveStatus === 'CONNECTED_VERIFIED' ||
+          sessionStatus.effectiveStatus === 'SYNC_STALE' ||
+          sessionStatus.effectiveStatus === 'PAUSED_PC_OFFLINE');
 
-      if (!command && body.enableAutoOrders === true && sessionStatus?.effectiveStatus === 'CONNECTED_VERIFIED') {
+      if (!command && body.enableAutoOrders === true && canAutoPollEnqueue) {
         const lastMemOrdAt = lastAutoOrdersCheckByShop.get(cleanShopId) ?? 0;
         if (now - lastMemOrdAt >= AUTO_ORDERS_COOLDOWN_MS) {
           const quotaStatus = await resolveQuotaStatus(c.env ?? {});
@@ -2186,7 +2191,7 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
                   requestedBy: 'system_auto_orders',
                   requestedFrom: 'auto_poller',
                   maxPages: 2,
-                  limit: 20,
+                  limit: 30,
                   now,
                 });
                 command = await remoteQueue.claimNextCommand(db, cleanShopId, hostLabel, now);
@@ -2200,7 +2205,7 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
         }
       }
 
-      if (!command && body.enableAutoFinance === true && sessionStatus?.effectiveStatus === 'CONNECTED_VERIFIED') {
+      if (!command && body.enableAutoFinance === true && canAutoPollEnqueue) {
         const lastMemAt = lastAutoFinanceCheckByShop.get(cleanShopId) ?? 0;
         if (now - lastMemAt >= AUTO_FINANCE_COOLDOWN_MS) {
           const quotaStatus = await resolveQuotaStatus(c.env ?? {});

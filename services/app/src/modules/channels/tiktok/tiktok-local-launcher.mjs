@@ -1609,14 +1609,23 @@ export function createTikTokLocalLauncher({
         const tabSession = await ensureOpenTab();
         const maxPages = Math.min(3, Math.max(1, Number(cmd.maxPages || 2)));
         const maxOrders = Math.min(50, Math.max(1, Number(cmd.limit || 20)));
-        const batch = await readOrdersBounded({
-          cdpUrl: tabSession.cdpUrl,
-          expectedShopId: shopId,
-          maxPages,
-          maxOrders,
-          pageDelayMs: 800,
-          ...(tabSession.targetId ? { tabId: tabSession.targetId } : {}),
-        });
+        let batch;
+        try {
+          batch = await readOrdersBounded({
+            cdpUrl: tabSession.cdpUrl,
+            expectedShopId: shopId,
+            maxPages,
+            maxOrders,
+            pageDelayMs: 800,
+            ...(tabSession.targetId ? { tabId: tabSession.targetId } : {}),
+          });
+        } catch (ordErr) {
+          const ordErrCode = extractCatalogErrorCode(ordErr);
+          if (REMOTE_COMMAND_REAUTH_ERROR_CODES.has(ordErrCode)) {
+            await controller.focusShopTab?.(entry, tabSession.targetId).catch(() => {});
+          }
+          throw ordErr;
+        }
         const orders = Array.isArray(batch?.orders) ? batch.orders : [];
         const rawPage = {
           source: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
@@ -1678,6 +1687,7 @@ export function createTikTokLocalLauncher({
           } catch (logErr) {
             const logErrCode = extractCatalogErrorCode(logErr);
             if (REMOTE_COMMAND_REAUTH_ERROR_CODES.has(logErrCode)) {
+              await controller.focusShopTab?.(entry, tabSession.targetId).catch(() => {});
               throw logErr;
             }
             // Non-fatal transient detail lookup error: orders still ingest cleanly

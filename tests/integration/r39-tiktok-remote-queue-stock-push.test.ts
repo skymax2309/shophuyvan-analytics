@@ -2031,4 +2031,213 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
       raw.close();
     }
   });
+
+  it('Slice 1 ĐH-3A: SYNC_STALE & PAUSED_PC_OFFLINE auto-recover via /commands/poll while REAUTH/EXPIRED/DISCONNECTED stay blocked, and launcher focuses tab on REAUTH', async () => {
+    const raw = buildDb();
+    try {
+      const now = Date.now();
+      const d1 = createD1(raw);
+      const r2 = createR2();
+      const env: any = {
+        DB: d1,
+        BUCKET: r2.bucket,
+        OMIHUB_JWT_SECRET: JWT_SECRET,
+        OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET,
+        TIKTOK_CATALOG_BRIDGE_SECRET: CATALOG_SECRET,
+      };
+
+      const staleOrdersShop = '749453399900112201';
+      const staleFinShop = '749453399900112202';
+      const offlineShop = '749453399900112203';
+      const blockedShops = [
+        { shopId: '749453399900112204', status: 'REAUTH_REQUIRED' },
+        { shopId: '749453399900112205', status: 'SESSION_EXPIRED' },
+        { shopId: '749453399900112206', status: 'DISCONNECTED' },
+        { shopId: '749453399900112207', status: 'NOT_CONNECTED' },
+        { shopId: '749453399900112208', status: 'MANUAL_LOGIN_REPORTED_UNVERIFIED' },
+        { shopId: '749453399900112209', status: 'COLLECTOR_HEARTBEAT_ONLY' },
+        { shopId: '749453399900112210', status: 'SYNC_ERROR' },
+      ];
+
+      for (const sid of [staleOrdersShop, staleFinShop, offlineShop, ...blockedShops.map((b) => b.shopId)]) {
+        raw.prepare(
+          `INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
+           VALUES (?, ?, 'tiktok', ?, 'ACTIVE', ?, ?)`
+        ).run(`row_${sid}`, sid, `Shop ${sid}`, now, now);
+      }
+
+      // 1. SYNC_STALE (storedStatus = CONNECTED_VERIFIED, last_success_at > 24h ago)
+      raw.prepare(
+        `INSERT INTO tiktok_bridge_sessions (shop_id, status, source_mode, masked_account_identity, profile_key, host_label, last_heartbeat_at, last_success_at, last_sync_orders_count, updated_at)
+         VALUES (?, 'CONNECTED_VERIFIED', 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT', 'Shop Stale Ord', 'pk_stale_ord', 'OWNER_PC', ?, ?, 10, ?)`
+      ).run(staleOrdersShop, now - 10_000, now - 90_000_000, now);
+
+      raw.prepare(
+        `INSERT INTO tiktok_bridge_sessions (shop_id, status, source_mode, masked_account_identity, profile_key, host_label, last_heartbeat_at, last_success_at, last_sync_orders_count, updated_at)
+         VALUES (?, 'CONNECTED_VERIFIED', 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT', 'Shop Stale Fin', 'pk_stale_fin', 'OWNER_PC', ?, ?, 10, ?)`
+      ).run(staleFinShop, now - 10_000, now - 90_000_000, now);
+
+      // 2. PAUSED_PC_OFFLINE (storedStatus = CONNECTED_VERIFIED, last_heartbeat_at > 24h ago)
+      raw.prepare(
+        `INSERT INTO tiktok_bridge_sessions (shop_id, status, source_mode, masked_account_identity, profile_key, host_label, last_heartbeat_at, last_success_at, last_sync_orders_count, updated_at)
+         VALUES (?, 'CONNECTED_VERIFIED', 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT', 'Shop Offline', 'pk_offline', 'OWNER_PC', ?, ?, 5, ?)`
+      ).run(offlineShop, now - 90_000_000, now - 90_000_000, now);
+
+      // 3. Blocked statuses (must NEVER auto-enqueue)
+      for (const b of blockedShops) {
+        raw.prepare(
+          `INSERT INTO tiktok_bridge_sessions (shop_id, status, source_mode, masked_account_identity, profile_key, host_label, last_heartbeat_at, last_success_at, last_sync_orders_count, updated_at)
+           VALUES (?, ?, 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT', 'Shop Blocked', ?, 'OWNER_PC', ?, ?, 0, ?)`
+        ).run(b.shopId, b.status, `pk_${b.shopId}`, now - 10_000, now - 90_000_000, now);
+      }
+
+      const pollStaleOrders = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: staleOrdersShop,
+        hostLabel: 'TEST_PC',
+        enableAutoOrders: true,
+      });
+      const resStaleOrd = (await (
+        await app.fetch(
+          new Request('https://omihub.test/api/internal/tiktok-bridge/commands/poll', {
+            method: 'POST',
+            headers: pollStaleOrders.headers,
+            body: pollStaleOrders.rawBody,
+          }),
+          env
+        )
+      ).json()) as any;
+      assert.equal(resStaleOrd.data.sessionStatus.effectiveStatus, 'SYNC_STALE');
+      assert.equal(resStaleOrd.data.command?.type, 'SYNC_ORDERS', 'SYNC_STALE must still auto-enqueue SYNC_ORDERS to self-heal');
+      assert.equal(resStaleOrd.data.command?.limit, 30, 'Auto SYNC_ORDERS limit should be 30');
+
+      const pollStaleFin = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: staleFinShop,
+        hostLabel: 'TEST_PC',
+        enableAutoFinance: true,
+      });
+      const resStaleFin = (await (
+        await app.fetch(
+          new Request('https://omihub.test/api/internal/tiktok-bridge/commands/poll', {
+            method: 'POST',
+            headers: pollStaleFin.headers,
+            body: pollStaleFin.rawBody,
+          }),
+          env
+        )
+      ).json()) as any;
+      assert.equal(resStaleFin.data.command?.type, 'SYNC_FINANCE', 'SYNC_STALE must allow auto-enqueue SYNC_FINANCE');
+
+      const pollOffline = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: offlineShop,
+        hostLabel: 'TEST_PC',
+        enableAutoOrders: true,
+      });
+      const resOffline = (await (
+        await app.fetch(
+          new Request('https://omihub.test/api/internal/tiktok-bridge/commands/poll', {
+            method: 'POST',
+            headers: pollOffline.headers,
+            body: pollOffline.rawBody,
+          }),
+          env
+        )
+      ).json()) as any;
+      assert.equal(resOffline.data.sessionStatus.effectiveStatus, 'PAUSED_PC_OFFLINE');
+      assert.equal(resOffline.data.command?.type, 'SYNC_ORDERS', 'PAUSED_PC_OFFLINE with storedStatus=CONNECTED_VERIFIED must recover on poll');
+
+      for (const b of blockedShops) {
+        const pollBlocked = signCollectorHeaders(CATALOG_SECRET, {
+          shopId: b.shopId,
+          hostLabel: 'TEST_PC',
+          enableAutoOrders: true,
+          enableAutoFinance: true,
+        });
+        const resBlocked = (await (
+          await app.fetch(
+            new Request('https://omihub.test/api/internal/tiktok-bridge/commands/poll', {
+              method: 'POST',
+              headers: pollBlocked.headers,
+              body: pollBlocked.rawBody,
+            }),
+            env
+          )
+        ).json()) as any;
+        assert.equal(resBlocked.data.command, null, `${b.status} must NOT auto-enqueue commands`);
+      }
+
+      // 4. Launcher focusShopTab on CAPTCHA_REQUIRED during readOrdersBounded
+      raw.prepare("DELETE FROM system_auth_settings WHERE key LIKE 'tiktok_cmd::%'").run();
+      let focusCalls = 0;
+      const syncProfilesRoot = mkdtempSync(path.join(os.tmpdir(), 'shv-dh3a-focus-'));
+      const launcherFetcher = async (url: string, init: any) => {
+        const parsed = new URL(String(url));
+        return app.fetch(
+          new Request(`https://omihub.test${parsed.pathname}${parsed.search}`, {
+            method: init?.method || 'POST',
+            headers: init?.headers,
+            body: init?.body,
+          }),
+          env
+        );
+      };
+      const focusLauncher = createTikTokLocalLauncher({
+        port: 0,
+        profilesRoot: syncProfilesRoot,
+        noDefaultDpapi: true,
+        catalogCollectorKey: CATALOG_SECRET,
+        hostLabel: 'TEST_PC',
+        apiBaseUrl: 'https://omihub.test',
+        enableRemotePoller: true,
+        pollIntervalMs: 600_000,
+        commandCompleteRetryDelayMs: 0,
+        chromeController: {
+          ensureShopChromeTab: async () => ({ targetId: 'tab_focus_1', cdpUrl: 'http://127.0.0.1:19521', launched: false, tabCount: 1 }),
+          focusShopTab: async () => { focusCalls++; },
+        },
+        buildAttestation: async ({ shopId }: any) => {
+          const a = makeSellerAttestation(shopId, 'Shop Stale Fin');
+          return { verified: true, sellerId: shopId, maskedAccountIdentity: a.maskedAccountIdentity, attestation: a.attestation };
+        },
+        readOrdersBounded: async () => {
+          const err: any = new Error('CAPTCHA_REQUIRED: Seller Center captcha visible');
+          err.code = 'CAPTCHA_REQUIRED';
+          throw err;
+        },
+        catalogFetcher: launcherFetcher,
+        ordersFetcher: launcherFetcher,
+      });
+      focusLauncher.registry.ensureEntry(staleFinShop, 'Shop Stale Fin');
+      await focusLauncher.listen();
+      try {
+        const opJwt = await issueStaffJwt('OPERATOR', ['*']);
+        const enqRes = (await (
+          await app.fetch(
+            new Request('https://omihub.test/api/v1/channels/tiktok/bridge/commands', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${opJwt}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ shopId: staleFinShop, type: 'SYNC_ORDERS', maxPages: 1, limit: 10 }),
+            }),
+            env
+          )
+        ).json()) as any;
+        await focusLauncher.runRemotePollerTick();
+        assert.equal(focusCalls, 1, 'focusShopTab must be invoked when SYNC_ORDERS hits CAPTCHA_REQUIRED');
+        const cmdAfter = (await (
+          await app.fetch(
+            new Request(`https://omihub.test/api/v1/channels/tiktok/bridge/commands/${enqRes.data.command.id}?shopId=${staleFinShop}`, {
+              headers: { Authorization: `Bearer ${opJwt}` },
+            }),
+            env
+          )
+        ).json()) as any;
+        assert.equal(cmdAfter.data.command.status, 'REAUTH_REQUIRED');
+      } finally {
+        await focusLauncher.close();
+        rmSync(syncProfilesRoot, { recursive: true, force: true });
+      }
+    } finally {
+      raw.close();
+    }
+  });
 });

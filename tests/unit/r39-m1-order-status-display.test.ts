@@ -825,6 +825,8 @@ describe('R39 Orders Mobile WebApp (Rule 0F, Zero-Table)', () => {
     const mobileSection = periodHistoryJs.slice(mobileIdx);
     assert.ok(!/<table\b/i.test(mobileSection), 'Mobile orders section must contain zero <table> tags');
     assert.ok(mobileCss.includes('body[data-active-view="view-order-list"] .content-topbar'), 'Mobile CSS must hide duplicate topbar on #view-order-list');
+    assert.ok(mobileCss.includes('#view-order-list #shv-ord-desk-channel-bar'), 'Mobile CSS must hide #shv-ord-desk-channel-bar on mobile viewports and frame');
+    assert.ok(mobileCss.includes('.canvas-stage.mobile-frame-active #view-order-list #shv-ord-desk-channel-bar'), 'Mobile CSS must hide #shv-ord-desk-channel-bar in mobile-frame-active');
     assert.ok(mobileCss.includes('#shv-orders-mobile-root {\n  display: none;\n}') || mobileCss.includes('#shv-orders-mobile-root {\r\n  display: none;\r\n}'), 'Mobile orders root must stay hidden by default on desktop');
     assert.ok(mobileCss.includes('.order-detail-meta-strip'), 'Mobile CSS must format order detail metadata cleanly');
   });
@@ -1340,5 +1342,243 @@ describe('R39 Orders Mobile WebApp (Rule 0F, Zero-Table)', () => {
     nextStatus = 200;
     const backedOff = await h.win.OmiHubOrderPeriodHistory.silentRefreshCurrentPeriod({ minIntervalMs: 0 });
     assert.equal(backedOff.skipped, 'BACKOFF');
+  });
+
+  it('TC-ORD-MOB-09: quick channel chips render counts on Mobile & Desktop, switch from cho-lay-hang to all for TikTok, and trigger SYNC_ORDERS', async () => {
+    const h = createOrderMobileHarness({
+      innerWidth: 390,
+      shops: [
+        { shop_id: 'sp_1', channel: 'shopee', shop_name: 'Shopee 1' },
+        { shop_id: '7494533412491856679', channel: 'tiktok', shop_name: 'Shop Huy Vân' },
+        { shop_id: 'lzd_1', channel: 'lazada', shop_name: 'Lazada 1' },
+      ],
+      orders: [
+        { id: 'o_sp', order_sn: '261130SP01', channel: 'shopee', shop_id: 'sp_1', status: 'READY_TO_SHIP', warehouse_status: 'CHO_XAC_NHAN', total_amount: 100000 },
+        { id: 'o_tt', order_sn: '587438337783727715', channel: 'tiktok', shop_id: '7494533412491856679', status: 'SHIPPED', warehouse_status: 'DA_XUAT_KHO', total_amount: 99000 },
+        { id: 'o_lz', order_sn: '531159400417600', channel: 'lazada', shop_id: 'lzd_1', status: 'READY_TO_SHIP', warehouse_status: 'CHO_DONG_GOI', total_amount: 180000 },
+      ],
+    });
+    h.win.currentOrderMainStatus = 'cho-lay-hang';
+    h.win.OmiHubOrdersMobile.sync();
+
+    const mobChEl = h.byIdMap.get('shv-ord-mob-channel-pills');
+    const deskChBar = h.byIdMap.get('shv-ord-desk-channel-bar');
+    assert.ok(mobChEl && mobChEl.innerHTML.includes('TikTok') && mobChEl.innerHTML.includes('Shopee') && mobChEl.innerHTML.includes('Lazada'));
+    assert.ok(deskChBar && deskChBar.innerHTML.includes('btn-sync-tiktok-orders-desk') && deskChBar.innerHTML.includes('TikTok'));
+
+    const counts = h.win.OmiHubOrdersMobile.computeChannelCounts(h.win.__OMIHUB_LIVE_STATE__.orders);
+    assert.deepEqual({ ...counts }, { all: 3, shopee: 1, tiktok: 1, lazada: 1 });
+
+    // Select TikTok while active status tab was 'cho-lay-hang' (0 ready TikTok orders) -> must auto-switch to 'all'
+    h.win.OmiHubOrdersMobile.selectChannel('tiktok');
+    assert.equal(h.win.OmiHubOrderFulfillmentCore.getActiveAdvancedFilters().channel, 'tiktok');
+    assert.equal(h.win.currentOrderMainStatus, 'all', 'Switching to TikTok with 0 cho-lay-hang orders must auto-switch main tab to all');
+    const filtered = h.win.OmiHubOrdersMobile.getFilteredOrders();
+    assert.equal(filtered.length, 1);
+    assert.equal(filtered[0].order_sn, '587438337783727715');
+
+    // Sync TikTok orders dispatches POST SYNC_ORDERS -> polls to COMPLETED -> refreshes orders
+    const toastEvents: Array<[string, any]> = [];
+    h.win.showToast = (msg: string, dur?: any) => {
+      toastEvents.push([msg, dur]);
+    };
+    const calls: any[] = [];
+    h.win.setTimeout = ((fn: any) => {
+      if (typeof fn === 'function') fn();
+      return 0;
+    }) as any;
+    h.win.apiRequest = async (method: string, url: string, opts?: any) => {
+      calls.push({ method, url, body: opts?.body });
+      if (method === 'POST' && url === '/api/v1/channels/tiktok/bridge/commands') {
+        return { ok: true, status: 201, json: { success: true, data: { command: { id: 'cmd_tt_sync_1', status: 'QUEUED' } } } };
+      }
+      if (method === 'GET' && url.includes('/commands/cmd_tt_sync_1')) {
+        return {
+          ok: true,
+          status: 200,
+          json: {
+            success: true,
+            data: { command: { id: 'cmd_tt_sync_1', status: 'COMPLETED', result: { syncedOrdersCount: 2, message: 'TikTok đơn hàng: 2 đơn đọc được' } } },
+          },
+        };
+      }
+      if (method === 'GET' && url === '/api/v1/orders') {
+        return {
+          ok: true,
+          status: 200,
+          json: {
+            success: true,
+            data: [
+              { id: 'o_sp', order_sn: '261130SP01', channel: 'shopee', shop_id: 'sp_1', status: 'READY_TO_SHIP', total_amount: 100000 },
+              { id: 'o_tt_new', order_sn: '587499999999999001', channel: 'tiktok', shop_id: '7494533412491856679', status: 'SHIPPED', total_amount: 145000 },
+            ],
+            meta: { pagination: { page: 1, limit: 200, hasNext: false, totalServer: 2 } },
+          },
+        };
+      }
+      return { ok: false, status: 404, json: {} };
+    };
+
+    const syncRes = await h.win.OmiHubOrdersMobile.syncTikTokOrders();
+    assert.equal(syncRes.ok, true);
+    assert.ok(calls.some((c) => c.method === 'POST' && c.url === '/api/v1/channels/tiktok/bridge/commands' && c.body?.type === 'SYNC_ORDERS'));
+    assert.ok(calls.some((c) => c.method === 'GET' && c.url.includes('/commands/cmd_tt_sync_1')));
+    assert.ok(calls.some((c) => c.method === 'GET' && c.url === '/api/v1/orders'));
+    assert.ok(h.win.__OMIHUB_LIVE_STATE__.orders.some((o: any) => o.order_sn === '587499999999999001'));
+
+    // (a) Concurrent IN_FLIGHT guard & button disabled/restored lifecycle
+    const hConc = createOrderMobileHarness({
+      innerWidth: 1366,
+      shops: [{ shop_id: '7494533412491856679', channel: 'tiktok', shop_name: 'Shop Huy Vân' }],
+      orders: [],
+    });
+    hConc.win.showToast = (msg: string, dur?: any) => { toastEvents.push([msg, dur]); };
+    hConc.win.setTimeout = ((fn: any) => { if (typeof fn === 'function') fn(); return 0; }) as any;
+    let releasePost: ((v: any) => void) | null = null;
+    hConc.win.apiRequest = (method: string, url: string) => {
+      if (method === 'POST' && url === '/api/v1/channels/tiktok/bridge/commands') {
+        return new Promise((resolve) => { releasePost = resolve; });
+      }
+      if (method === 'GET' && url === '/api/v1/orders') {
+        return Promise.resolve({ ok: true, status: 200, json: { success: true, data: [], meta: { pagination: { page: 1, limit: 200, hasNext: false, totalServer: 0 } } } });
+      }
+      return Promise.resolve({ ok: false, status: 404, json: {} });
+    };
+    const btnConc: any = { tagName: 'BUTTON', innerHTML: '🎵 Đồng bộ TikTok', disabled: false, isConnected: true };
+    const pConc1 = hConc.win.OmiHubOrdersMobile.syncTikTokOrders(btnConc);
+    assert.equal(btnConc.disabled, true);
+    const rConc2 = await hConc.win.OmiHubOrdersMobile.syncTikTokOrders(btnConc);
+    assert.equal(rConc2.ok, false);
+    assert.equal(rConc2.error, 'IN_FLIGHT');
+    assert.ok(releasePost, 'Expected POST /commands promise to be pending');
+    (releasePost as any)({
+      ok: true,
+      status: 201,
+      json: { success: true, data: { command: { id: 'cmd_conc', status: 'COMPLETED', result: { syncedOrdersCount: 0, message: 'OK' } } } },
+    });
+    const rConc1 = await pConc1;
+    assert.equal(rConc1.ok, true);
+    assert.equal(btnConc.disabled, false);
+
+    // (b) POST /commands HTTP 500 failure restores button enabled cleanly
+    const h500 = createOrderMobileHarness({
+      innerWidth: 390,
+      shops: [{ shop_id: '7494533412491856679', channel: 'tiktok', shop_name: 'Shop Huy Vân' }],
+      orders: [],
+    });
+    h500.win.showToast = (msg: string, dur?: any) => { toastEvents.push([msg, dur]); };
+    h500.win.apiRequest = async () => ({
+      ok: false,
+      status: 500,
+      json: { success: false, error: { message: 'Bridge queue failed' } },
+    });
+    const btn500: any = { tagName: 'BUTTON', innerHTML: '🎵 Đồng bộ TikTok', disabled: false, isConnected: true };
+    const res500 = await h500.win.OmiHubOrdersMobile.syncTikTokOrders(btn500);
+    assert.equal(res500.ok, false);
+    assert.equal(res500.error, 'Bridge queue failed');
+    assert.equal(btn500.disabled, false);
+
+    // (c) GET /commands/:id 401/403/404/429/507 aborts on poll #1 without retrying
+    for (const code of [401, 403, 404, 429, 507]) {
+      const hAbort = createOrderMobileHarness({
+        innerWidth: 390,
+        shops: [{ shop_id: '7494533412491856679', channel: 'tiktok', shop_name: 'Shop Huy Vân' }],
+        orders: [],
+      });
+      hAbort.win.showToast = (msg: string, dur?: any) => { toastEvents.push([msg, dur]); };
+      hAbort.win.setTimeout = ((fn: any) => { if (typeof fn === 'function') fn(); return 0; }) as any;
+      let pollCalls = 0;
+      hAbort.win.apiRequest = async (method: string, url: string) => {
+        if (method === 'POST' && url === '/api/v1/channels/tiktok/bridge/commands') {
+          return { ok: true, status: 201, json: { success: true, data: { command: { id: `cmd_${code}`, status: 'QUEUED' } } } };
+        }
+        if (method === 'GET' && url.includes(`/commands/cmd_${code}`)) {
+          pollCalls++;
+          return { ok: false, status: code, json: { error: { message: `HTTP_${code}` } } };
+        }
+        return { ok: false, status: 500, json: {} };
+      };
+      const resAbort = await hAbort.win.OmiHubOrdersMobile.syncTikTokOrders();
+      assert.equal(resAbort.ok, false);
+      assert.equal(resAbort.httpStatus, code);
+      assert.equal(pollCalls, 1, `Expected HTTP ${code} to abort on poll #1 without retrying`);
+    }
+
+    // (c2) Null network poll response emits toast and aborts cleanly
+    const hNetErr = createOrderMobileHarness({
+      innerWidth: 390,
+      shops: [{ shop_id: '7494533412491856679', channel: 'tiktok', shop_name: 'Shop Huy Vân' }],
+      orders: [],
+    });
+    hNetErr.win.showToast = (msg: string, dur?: any) => { toastEvents.push([msg, dur]); };
+    hNetErr.win.setTimeout = ((fn: any) => { if (typeof fn === 'function') fn(); return 0; }) as any;
+    let netPollCalls = 0;
+    hNetErr.win.apiRequest = async (method: string) => {
+      if (method === 'POST') {
+        return { ok: true, status: 201, json: { success: true, data: { command: { id: 'cmd_net', status: 'QUEUED' } } } };
+      }
+      netPollCalls++;
+      return null;
+    };
+    const resNet = await hNetErr.win.OmiHubOrdersMobile.syncTikTokOrders();
+    assert.equal(resNet.ok, false);
+    assert.equal(resNet.error, 'NETWORK_ERROR');
+    assert.equal(netPollCalls, 1);
+
+    // (d) REAUTH_REQUIRED command result surfaces warning toast (duration 5500ms)
+    const hReauth = createOrderMobileHarness({
+      innerWidth: 390,
+      shops: [{ shop_id: '7494533412491856679', channel: 'tiktok', shop_name: 'Shop Huy Vân' }],
+      orders: [],
+    });
+    hReauth.win.showToast = (msg: string, dur?: any) => { toastEvents.push([msg, dur]); };
+    hReauth.win.setTimeout = ((fn: any) => { if (typeof fn === 'function') fn(); return 0; }) as any;
+    hReauth.win.apiRequest = async (method: string) => {
+      if (method === 'POST') {
+        return { ok: true, status: 201, json: { success: true, data: { command: { id: 'cmd_reauth', status: 'QUEUED' } } } };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: { success: true, data: { command: { id: 'cmd_reauth', status: 'REAUTH_REQUIRED', errorMessage: 'Phiên TikTok hết hạn' } } },
+      };
+    };
+    const resReauth = await hReauth.win.OmiHubOrdersMobile.syncTikTokOrders();
+    assert.equal(resReauth.ok, false);
+    assert.equal(resReauth.command?.status, 'REAUTH_REQUIRED');
+    const lastToast = toastEvents[toastEvents.length - 1];
+    assert.ok(lastToast && String(lastToast[0]).includes('Phiên TikTok hết hạn') && lastToast[1] === 5500);
+
+    // (e) Multiple TikTok shops honor #filter-shop-select preferred shopId
+    const hMultiShop = createOrderMobileHarness({
+      innerWidth: 1366,
+      shops: [
+        { shop_id: 'tt_1', channel: 'tiktok', shop_name: 'TikTok Shop 1' },
+        { shop_id: 'tt_2', channel: 'tiktok', shop_name: 'TikTok Shop 2' },
+      ],
+      orders: [],
+    });
+    hMultiShop.win.showToast = (msg: string, dur?: any) => { toastEvents.push([msg, dur]); };
+    hMultiShop.byIdMap.set('filter-shop-select', { value: 'tt_2' });
+    let dispatchedShopId = '';
+    hMultiShop.win.apiRequest = async (method: string, url: string, opts?: any) => {
+      if (method === 'POST' && url === '/api/v1/channels/tiktok/bridge/commands') {
+        dispatchedShopId = String(opts?.body?.shopId || '');
+        return { ok: true, status: 201, json: { success: true, data: { command: { id: 'cmd_tt2', status: 'COMPLETED', result: { message: 'OK' } } } } };
+      }
+      return { ok: true, status: 200, json: { success: true, data: [], meta: { pagination: { page: 1, limit: 200, hasNext: false, totalServer: 0 } } } };
+    };
+    const resMulti = await hMultiShop.win.OmiHubOrdersMobile.syncTikTokOrders();
+    assert.equal(resMulti.ok, true);
+    assert.equal(dispatchedShopId, 'tt_2');
+
+    // Every showToast call must pass undefined or positive numeric ms duration (never a string)
+    assert.ok(toastEvents.length >= 6);
+    for (const [msg, dur] of toastEvents) {
+      assert.ok(
+        dur === undefined || (typeof dur === 'number' && Number.isFinite(dur) && dur > 0),
+        `Invalid showToast duration (${typeof dur}: ${String(dur)}) for message: ${msg}`
+      );
+    }
   });
 });

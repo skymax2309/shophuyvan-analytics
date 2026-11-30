@@ -1054,6 +1054,7 @@
 
   var MOBILE_BREAKPOINT_PX = 768;
   var ROOT_ID = 'shv-orders-mobile-root';
+  var DESK_CHANNEL_BAR_ID = 'shv-ord-desk-channel-bar';
   var LIST_ID = 'shv-ord-mob-list';
   var FILTER_SHEET_ID = 'shv-ord-filter-sheet';
   var ACTIONS_SHEET_ID = 'shv-ord-actions-sheet';
@@ -1063,8 +1064,13 @@
     filterSheetOpen: false,
     actionsSheetOpen: false,
     authRequired: false,
+    tiktokSyncInFlight: false,
     resizeTimer: null,
   };
+
+  function reqApi() {
+    return window.apiRequest || (window.omihubLiveApi && window.omihubLiveApi.request) || null;
+  }
 
   function coreApi() {
     return window.OmiHubOrderFulfillmentCore || null;
@@ -1566,9 +1572,109 @@
     return n;
   }
 
+  function computeChannelCounts(validOrders) {
+    var counts = { all: validOrders.length, shopee: 0, tiktok: 0, lazada: 0 };
+    validOrders.forEach(function (o) {
+      var ch = String((o && o.channel) || '').trim().toLowerCase();
+      if (ch === 'shopee') counts.shopee += 1;
+      else if (ch === 'tiktok') counts.tiktok += 1;
+      else if (ch === 'lazada') counts.lazada += 1;
+    });
+    return counts;
+  }
+
+  function getActiveChannelFilter() {
+    var adv = getAdvancedFilters();
+    var ch = String((adv && adv.channel) || 'all').trim().toLowerCase();
+    return (ch === 'shopee' || ch === 'tiktok' || ch === 'lazada') ? ch : 'all';
+  }
+
+  function ensureDesktopChannelBarMounted() {
+    var view = byId('view-order-list');
+    if (!view) return null;
+    var bar = byId(DESK_CHANNEL_BAR_ID);
+    if (!bar && typeof document.createElement === 'function') {
+      bar = document.createElement('div');
+      bar.id = DESK_CHANNEL_BAR_ID;
+      bar.className = 'shv-ord-desk-channel-bar';
+      var dataCard = typeof view.querySelector === 'function' ? view.querySelector('.data-card') : null;
+      if (dataCard && dataCard.parentNode === view && typeof view.insertBefore === 'function') {
+        view.insertBefore(bar, dataCard);
+      } else if (typeof view.insertBefore === 'function') {
+        view.insertBefore(bar, null);
+      } else if (typeof view.appendChild === 'function') {
+        view.appendChild(bar);
+      }
+    }
+    if (bar && !bar.__shvDeskChBound && typeof bar.addEventListener === 'function') {
+      bar.__shvDeskChBound = true;
+      bar.addEventListener('click', function (event) {
+        var target = event && event.target;
+        if (!target) return;
+        var chBtn = typeof target.closest === 'function' ? target.closest('[data-desk-channel]') : null;
+        if (chBtn) {
+          if (typeof event.stopPropagation === 'function') event.stopPropagation();
+          selectChannelFilter(chBtn.getAttribute('data-desk-channel') || 'all');
+          return;
+        }
+        var syncBtn = typeof target.closest === 'function' ? target.closest('[data-desk-action="sync-tiktok-orders"]') : null;
+        if (syncBtn) {
+          if (typeof event.stopPropagation === 'function') event.stopPropagation();
+          syncTikTokOrdersFromUi(syncBtn);
+        }
+      });
+    }
+    return bar;
+  }
+
+  function syncDesktopChannelBar(defs, activeChannel) {
+    var bar = ensureDesktopChannelBarMounted();
+    if (!bar) return;
+    var pillsHtml = defs.map(function (d) {
+      var activeCls = activeChannel === d.key ? ' active' : '';
+      return (
+        '<button type="button" class="r35-tab-btn shv-ord-desk-ch-pill' + activeCls + '" data-desk-channel="' + d.key + '">' +
+          esc(d.label) + ' <span class="shv-ord-pill-cnt">' + d.cnt + '</span>' +
+        '</button>'
+      );
+    }).join('');
+    var syncDisabled = mobileState.tiktokSyncInFlight ? ' disabled' : '';
+    var syncLabel = mobileState.tiktokSyncInFlight ? '⏳ Đang đồng bộ TikTok...' : '🎵 Đồng bộ TikTok';
+    bar.innerHTML =
+      '<div class="shv-ord-desk-ch-pills" role="tablist" aria-label="Lọc nhanh theo sàn">' + pillsHtml + '</div>' +
+      '<button type="button" id="btn-sync-tiktok-orders-desk" class="r35-btn r35-btn-sm shv-ord-desk-tt-sync" data-desk-action="sync-tiktok-orders"' + syncDisabled + '>' +
+        syncLabel +
+      '</button>';
+  }
+
+  function syncChannelPills(validOrders) {
+    var counts = computeChannelCounts(validOrders);
+    var activeChannel = getActiveChannelFilter();
+    var defs = [
+      { key: 'all', label: 'Tất cả', cnt: counts.all },
+      { key: 'shopee', label: 'Shopee', cnt: counts.shopee },
+      { key: 'tiktok', label: 'TikTok', cnt: counts.tiktok },
+      { key: 'lazada', label: 'Lazada', cnt: counts.lazada },
+    ];
+    var mobEl = byId('shv-ord-mob-channel-pills');
+    if (mobEl) {
+      var prevScroll = mobEl.scrollLeft || 0;
+      mobEl.innerHTML = defs.map(function (d) {
+        var activeCls = activeChannel === d.key ? ' active' : '';
+        return (
+          '<button type="button" class="r35-tab-btn shv-ord-ch-pill' + activeCls + '" data-mob-action="select-channel" data-channel="' + d.key + '">' +
+            esc(d.label) + ' <span class="shv-ord-pill-cnt">' + d.cnt + '</span>' +
+          '</button>'
+        );
+      }).join('');
+      if (prevScroll > 0) mobEl.scrollLeft = prevScroll;
+    }
+    syncDesktopChannelBar(defs, activeChannel);
+  }
+
   function ensureScaffold(root) {
     if (!root) return null;
-    if (byId(LIST_ID) && byId('shv-ord-mob-search-input')) {
+    if (byId(LIST_ID) && byId('shv-ord-mob-search-input') && byId('shv-ord-mob-channel-pills')) {
       return root;
     }
     root.innerHTML =
@@ -1584,6 +1690,7 @@
         '<input type="search" id="shv-ord-mob-search-input" class="r35-input shv-ord-mob-search" placeholder="🔍 Tìm mã đơn, MVĐ, SKU, tên khách..." autocomplete="off" />' +
         '<button type="button" id="shv-ord-mob-search-clear" class="shv-ord-mob-clear" data-mob-action="clear-search" style="display:none;" aria-label="Xóa tìm kiếm">✕</button>' +
       '</div>' +
+      '<div class="shv-ord-mob-channels" id="shv-ord-mob-channel-pills"></div>' +
       '<div class="shv-ord-mob-pills" id="shv-ord-mob-main-tabs"></div>' +
       '<div class="shv-ord-mob-subpills" id="shv-ord-mob-sub-tabs" style="display:none;"></div>' +
       '<div class="shv-ord-mob-selection" id="shv-ord-mob-selection-bar" style="display:none;"></div>' +
@@ -1807,6 +1914,12 @@
     }
 
     if (filteredOrders.length === 0) {
+      var activeChannel = getActiveChannelFilter();
+      var extraTikTokBtn = activeChannel === 'tiktok'
+        ? '<button type="button" class="r35-btn" data-mob-action="sync-tiktok-orders"' + (mobileState.tiktokSyncInFlight ? ' disabled' : '') + '>' +
+            (mobileState.tiktokSyncInFlight ? '⏳ Đang đồng bộ TikTok...' : '🎵 Đồng bộ đơn TikTok') +
+          '</button>'
+        : '';
       listEl.innerHTML =
         '<div class="shv-ord-state-card">' +
           '<div class="shv-ord-state-icon">🔍</div>' +
@@ -1814,6 +1927,7 @@
           '<div class="shv-ord-state-sub">Hãy chuyển sang tab "Tất cả" hoặc xóa bộ lọc để xem toàn bộ danh sách.</div>' +
           '<div class="shv-ord-state-btns">' +
             '<button type="button" class="r35-btn r35-btn-primary" data-mob-action="show-all-orders">Xem tất cả đơn</button>' +
+            extraTikTokBtn +
             '<button type="button" class="r35-btn" data-mob-action="reset-filters">Đặt lại lọc</button>' +
           '</div>' +
         '</div>';
@@ -1936,6 +2050,7 @@
             '<button type="button" class="r35-btn" data-mob-action="act-thermal-cfg">⚙️ Cài đặt tem &amp; in QR</button>' +
             '<button type="button" class="r35-btn" data-mob-action="act-export-csv">📊 Xuất Excel (CSV)</button>' +
             '<button type="button" class="r35-btn" data-mob-action="act-archive">📦 Lưu trữ &gt;60 ngày</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="sync-tiktok-orders"' + (mobileState.tiktokSyncInFlight ? ' disabled' : '') + '>' + (mobileState.tiktokSyncInFlight ? '⏳ Đang đồng bộ TikTok...' : '🎵 Đồng bộ đơn TikTok') + '</button>' +
             '<button type="button" class="r35-btn" data-mob-action="refresh-orders">🔄 Đồng bộ đơn mới</button>' +
           '</div>' +
         '</div>' +
@@ -1955,6 +2070,7 @@
     var filteredOrders = getFilteredOrders();
 
     syncTopBarAndSearch();
+    syncChannelPills(validOrders);
     syncStatusPills(counts);
     syncSelectionBar(checkedSet);
     syncKpiBar(filteredOrders, shopMap);
@@ -2051,6 +2167,191 @@
     if (typeof window.applyOrderFilters === 'function') {
       window.applyOrderFilters();
     } else {
+      sync();
+    }
+  }
+
+  function selectChannelFilter(nextChannel) {
+    var cleanRaw = String(nextChannel || '').trim().toLowerCase();
+    var clean = (cleanRaw === 'shopee' || cleanRaw === 'tiktok' || cleanRaw === 'lazada') ? cleanRaw : 'all';
+    var selEl = byId('adv-filter-channel');
+    if (selEl) selEl.value = clean;
+    var core = coreApi();
+    var adv = getAdvancedFilters();
+    if (core && typeof core.setActiveAdvancedFilters === 'function') {
+      core.setActiveAdvancedFilters({
+        channel: clean,
+        carrier: adv.carrier || 'all',
+        videoStatus: adv.videoStatus || 'all',
+      });
+    } else if (typeof window.applyOrderFilters === 'function') {
+      window.applyOrderFilters();
+    } else {
+      sync();
+    }
+    if (clean !== 'all') {
+      var currentMain = window.currentOrderMainStatus || 'cho-lay-hang';
+      if (currentMain !== 'all' && getFilteredOrders().length === 0) {
+        var hasChOrders = getOrdersPool().some(function (o) {
+          return String((o && o.channel) || '').trim().toLowerCase() === clean;
+        });
+        if (hasChOrders) {
+          selectMainTab('all');
+        }
+      }
+    }
+  }
+
+  async function refreshOrdersAfterTikTokSync() {
+    var pApi = periodApi();
+    var pState = pApi && typeof pApi.getPaginationState === 'function' ? pApi.getPaginationState() : null;
+    if (pApi && pState && pState.scope === 'current_month' && pState.loadedPage === 1 && typeof pApi.silentRefreshCurrentPeriod === 'function') {
+      var res = await pApi.silentRefreshCurrentPeriod({ force: true });
+      if (res && res.ok) return res;
+    }
+    if (pApi && typeof pApi.selectPeriod === 'function') {
+      await pApi.selectPeriod((pState && pState.scope) || 'current_month', (pState && pState.month) || '');
+      return { ok: true };
+    }
+    if (typeof window.hydrateFromLiveApi === 'function') {
+      await window.hydrateFromLiveApi();
+      return { ok: true };
+    }
+    sync();
+    return { ok: true };
+  }
+
+  async function syncTikTokOrdersFromUi(triggerEl) {
+    if (mobileState.tiktokSyncInFlight) {
+      if (typeof window.showToast === 'function') {
+        window.showToast('⏳ Đang đồng bộ đơn TikTok trên cầu nối PC...', 3000);
+      }
+      return { ok: false, error: 'IN_FLIGHT' };
+    }
+    var reqFn = reqApi();
+    if (!reqFn) {
+      if (typeof window.showToast === 'function') {
+        window.showToast('❌ Chưa có kết nối API để đồng bộ TikTok.', 4500);
+      }
+      return { ok: false, error: 'NO_REQUESTER' };
+    }
+    var shops = (window.__OMIHUB_LIVE_STATE__ && Array.isArray(window.__OMIHUB_LIVE_STATE__.shops))
+      ? window.__OMIHUB_LIVE_STATE__.shops
+      : [];
+    var preferredShopId = getSelectedShopId();
+    var ttShop =
+      (preferredShopId && preferredShopId !== 'all'
+        ? shops.find(function (s) {
+            var sid = s ? String(s.shop_id != null ? s.shop_id : (s.shopId || s.id || '')).trim() : '';
+            return sid === preferredShopId && String(s.channel || '').trim().toLowerCase() === 'tiktok';
+          })
+        : null) ||
+      shops.find(function (s) {
+        return s && String(s.channel || '').trim().toLowerCase() === 'tiktok';
+      });
+    var shopId = ttShop ? String(ttShop.shop_id != null ? ttShop.shop_id : (ttShop.shopId || ttShop.id || '')).trim() : '';
+    if (!shopId) {
+      if (typeof window.showToast === 'function') {
+        window.showToast('⚠️ Chưa có gian hàng TikTok Shop đang kết nối.', 4500);
+      }
+      return { ok: false, error: 'NO_TIKTOK_SHOP' };
+    }
+
+    var isDomBtn = Boolean(triggerEl && typeof triggerEl.tagName === 'string');
+    var prevHtml = isDomBtn ? triggerEl.innerHTML : '';
+    mobileState.tiktokSyncInFlight = true;
+    if (isDomBtn) {
+      triggerEl.disabled = true;
+      triggerEl.innerHTML = '⏳ Đang đồng bộ TikTok...';
+    }
+    sync();
+    if (typeof window.showToast === 'function') {
+      window.showToast('🎵 Đang gửi lệnh đồng bộ đơn TikTok tới cầu nối PC...', 4000);
+    }
+
+    try {
+      var enqRes = await reqFn('POST', '/api/v1/channels/tiktok/bridge/commands', {
+        body: {
+          shopId: shopId,
+          type: 'SYNC_ORDERS',
+          requestedFrom: 'orders_ui',
+          maxPages: 2,
+          limit: 30,
+        },
+      });
+      if (!enqRes || !enqRes.ok || !enqRes.json || !enqRes.json.data || !enqRes.json.data.command || !enqRes.json.data.command.id) {
+        var enqErr = (enqRes && enqRes.json && enqRes.json.error && enqRes.json.error.message) || ('HTTP ' + (enqRes ? enqRes.status : 0));
+        if (typeof window.showToast === 'function') {
+          window.showToast('❌ Không gửi được lệnh đồng bộ TikTok: ' + enqErr, 4500);
+        }
+        return { ok: false, error: enqErr };
+      }
+
+      var finalCmd = enqRes.json.data.command;
+      var cmdId = finalCmd.id;
+      for (var attempt = 0; attempt < 18; attempt++) {
+        if (finalCmd && (finalCmd.status === 'COMPLETED' || finalCmd.status === 'FAILED' || finalCmd.status === 'REAUTH_REQUIRED' || finalCmd.status === 'EXPIRED')) {
+          break;
+        }
+        await new Promise(function (resolve) {
+          var timerFn = typeof window.setTimeout === 'function' ? window.setTimeout : setTimeout;
+          timerFn(resolve, 2500);
+        });
+        var pollRes = await reqFn(
+          'GET',
+          '/api/v1/channels/tiktok/bridge/commands/' + encodeURIComponent(cmdId) + '?shopId=' + encodeURIComponent(shopId)
+        );
+        if (!pollRes) {
+          if (typeof window.showToast === 'function') {
+            window.showToast('❌ Mất kết nối mạng khi kiểm tra trạng thái đồng bộ TikTok.', 4500);
+          }
+          return { ok: false, error: 'NETWORK_ERROR' };
+        }
+        var pollStatus = Number(pollRes.status || 0);
+        if (pollStatus === 401 || pollStatus === 403 || pollStatus === 404 || pollStatus === 429 || pollStatus === 507) {
+          var abortMsg = (pollRes.json && pollRes.json.error && pollRes.json.error.message) || ('HTTP ' + pollStatus);
+          if (typeof window.showToast === 'function') {
+            window.showToast('⚠️ Dừng chờ đồng bộ TikTok: ' + abortMsg, 4500);
+          }
+          return { ok: false, error: abortMsg, httpStatus: pollStatus };
+        }
+        if (pollRes.ok && pollRes.json && pollRes.json.data && pollRes.json.data.command) {
+          finalCmd = pollRes.json.data.command;
+        }
+      }
+
+      if (finalCmd && finalCmd.status === 'COMPLETED') {
+        await refreshOrdersAfterTikTokSync();
+        var doneMsg = (finalCmd.result && finalCmd.result.message) || 'Đã đồng bộ đơn TikTok mới nhất.';
+        if (typeof window.showToast === 'function') {
+          window.showToast('✅ ' + doneMsg, 4500);
+        }
+        return { ok: true, command: finalCmd };
+      }
+      if (finalCmd && finalCmd.status === 'REAUTH_REQUIRED') {
+        var reauthMsg = (finalCmd && finalCmd.errorMessage) || 'Phiên TikTok Seller Center trên PC cần đăng nhập lại hoặc xử lý CAPTCHA.';
+        if (typeof window.showToast === 'function') {
+          window.showToast('⚠️ ' + reauthMsg, 5500);
+        }
+        return { ok: false, error: reauthMsg, command: finalCmd };
+      }
+      var errMsg = (finalCmd && finalCmd.errorMessage) || 'Cầu nối PC chưa hoàn tất đồng bộ đơn TikTok trong thời gian chờ.';
+      if (typeof window.showToast === 'function') {
+        window.showToast('❌ ' + errMsg, 5000);
+      }
+      return { ok: false, error: errMsg, command: finalCmd };
+    } catch (err) {
+      var msg = (err && err.message) || String(err);
+      if (typeof window.showToast === 'function') {
+        window.showToast('❌ Lỗi đồng bộ TikTok: ' + msg, 4500);
+      }
+      return { ok: false, error: msg };
+    } finally {
+      mobileState.tiktokSyncInFlight = false;
+      if (isDomBtn && triggerEl.isConnected) {
+        triggerEl.disabled = false;
+        triggerEl.innerHTML = prevHtml || '🎵 Đồng bộ TikTok';
+      }
       sync();
     }
   }
@@ -2216,6 +2517,13 @@
             else sync();
             return;
           }
+          case 'select-channel':
+            selectChannelFilter(actionEl.getAttribute('data-channel') || 'all');
+            return;
+          case 'sync-tiktok-orders':
+            closeActionsSheet();
+            syncTikTokOrdersFromUi(actionEl);
+            return;
           case 'select-main-tab':
             selectMainTab(actionEl.getAttribute('data-status') || 'all');
             return;
@@ -2399,6 +2707,9 @@
     openActionsSheet: openActionsSheet,
     closeActionsSheet: closeActionsSheet,
     getFilteredOrders: getFilteredOrders,
+    selectChannel: selectChannelFilter,
+    syncTikTokOrders: syncTikTokOrdersFromUi,
+    computeChannelCounts: computeChannelCounts,
     isMobileSurface: isMobileSurface,
   };
 
