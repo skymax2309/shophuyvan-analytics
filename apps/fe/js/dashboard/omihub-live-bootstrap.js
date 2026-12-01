@@ -1687,6 +1687,11 @@
     panel.className = 'shv-notif-panel hidden';
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-label', 'Thông báo đơn hàng và trạng thái');
+    if (typeof panel.addEventListener === 'function') {
+      panel.addEventListener('click', function (ev) {
+        if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      });
+    }
     document.body.appendChild(panel);
     return panel;
   }
@@ -1854,6 +1859,7 @@
           var btnDesk = getElSafe('btn-order-notif-desktop');
           var btnMob = getElSafe('btn-order-notif-mobile');
           var t = ev && ev.target;
+          if (!t || t.isConnected === false) return;
           if (panel && panel.contains && panel.contains(t)) return;
           if (btnDesk && btnDesk.contains && btnDesk.contains(t)) return;
           if (btnMob && btnMob.contains && btnMob.contains(t)) return;

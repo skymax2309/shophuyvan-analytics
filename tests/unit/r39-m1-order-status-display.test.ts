@@ -1966,6 +1966,7 @@ describe('Slice 2 — OmiHub Core Native Order & Status Notification Feed', () =
       reg.set(el.id, el);
     }
 
+    const docListeners: Record<string, Array<(ev: any) => void>> = {};
     const doc: any = {
       visibilityState: 'visible',
       body: bodyEl,
@@ -1976,7 +1977,10 @@ describe('Slice 2 — OmiHub Core Native Order & Status Notification Feed', () =
         return null;
       },
       querySelectorAll: () => [],
-      addEventListener: () => {},
+      addEventListener: (evName: string, fn: (ev: any) => void) => {
+        docListeners[evName] = docListeners[evName] || [];
+        docListeners[evName].push(fn);
+      },
     };
 
     const lsStore = new Map<string, string>();
@@ -2059,6 +2063,10 @@ describe('Slice 2 — OmiHub Core Native Order & Status Notification Feed', () =
       assert.ok(panel);
       assert.equal(panel.classList.contains('hidden'), false);
       assert.ok(panel.innerHTML.includes('ORD_100'));
+
+      // Re-render click (detached target isConnected: false) must keep panel open
+      for (const fn of docListeners.click || []) fn({ target: { isConnected: false } });
+      assert.equal(panel.classList.contains('hidden'), false, 'Detached target after innerHTML re-render must not close panel');
 
       // Switch to view-order-list then trigger incremental poll -> verifies XSS escaping & silentRefreshCurrentPeriod (P1 #1, P2 #3)
       win.switchMainView('view-order-list', 'Orders');
