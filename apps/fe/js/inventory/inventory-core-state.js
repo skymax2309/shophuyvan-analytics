@@ -25,7 +25,7 @@
         channelFilter: 'all', shopKey: '', mappingFilter: 'ALL',
         search: '', searchDraft: '', items: [], masterSkuMeta: {},
         nextCursor: null, pageIndex: 1, error: null, notice: null,
-        activatingKey: null, retirePending: null, retiring: false,
+        activatingKey: null, unlinkingKey: null, unlinkConfirmKey: null, retirePending: null, retiring: false,
         requestSeq: 0, abortCtrl: null,
       },
       ledger: {
@@ -82,7 +82,8 @@
         target: { channel: '', shopId: '', itemId: '', variantId: '' },
         modalOpen: false, isCombo: false, targetMeta: null, _reqSeq: 0,
         recipeLoading: false, recipeError: null, loadedRecipe: null,
-        stateLabel: 'PENDING_MAPPING', expectedVersion: 0,
+        stateLabel: 'PENDING_MAPPING', expectedVersion: 0, activeVersion: null,
+        unlinkedManually: false, matchedMasterSku: null, userEdited: false,
         components: [{ masterSku: '', quantity: '1' }],
         opId: makeOperationId('recipe_save'),
         previewScope: 'TOTAL', previewPoolId: '', previewShopKey: '',
@@ -509,6 +510,10 @@
     rc.recipeLoading = false;
     rc.loadedRecipe = null;
     rc.expectedVersion = 0;
+    rc.activeVersion = null;
+    rc.unlinkedManually = false;
+    rc.matchedMasterSku = null;
+    rc.userEdited = false;
     rc.stateLabel = 'PENDING_MAPPING';
     rc.components = [{ masterSku: '', quantity: '1' }];
     rc.recipeError = null;
@@ -862,42 +867,6 @@
       }
     }
 
-    async function activateCatalogRecipe(channel, shopId, itemId, variantId, version) {
-      const ch = String(channel || '').trim();
-      const sid = String(shopId || '').trim();
-      const iid = String(itemId || '').trim();
-      const vid = String(variantId || '').trim();
-      if (!ch || !sid || !iid || !vid) return;
-      const cat = state.catalog;
-      cat.activatingKey = `${ch}::${sid}::${iid}::${vid}`;
-      cat.error = null;
-      cat.notice = null;
-      renderView();
-      try {
-        const body = { channel: ch, shopId: sid, itemId: iid, variantId: vid, operationId: makeOperationId('recipe_act') };
-        if (Number.isSafeInteger(Number(version)) && Number(version) > 0) body.version = Number(version);
-        const res = await apiRequest('POST', '/api/v1/inventory/recipes/activate', { body });
-        if (res && res.ok) {
-          const d = unwrapData(res) || {};
-          const actVer = d.version ?? d.activeVersion ?? body.version ?? 1;
-          for (const item of cat.items) {
-            if (String(item.externalItemId || item.item_id) === iid && String(item.externalVariantId || item.variant_id) === vid) {
-              item.mappingState = 'ACTIVE';
-              item.activeVersion = actVer;
-            }
-          }
-          cat.notice = `Đã kích hoạt công thức ACTIVE (v${actVer}) cho biến thể ${iid}/${vid}.`;
-        } else {
-          cat.error = safeErr(res, 'Không kích hoạt được công thức.');
-        }
-      } catch (_) {
-        cat.error = 'Mất kết nối máy chủ khi kích hoạt công thức.';
-      } finally {
-        cat.activatingKey = null;
-        renderView();
-      }
-    }
-
     async function activateCurrentRecipe() {
       const rc = state.recipes;
       const t = rc.target;
@@ -921,6 +890,9 @@
         if (res && res.ok) {
           const d = unwrapData(res) || {};
           const actVer = d.version ?? d.activeVersion ?? rc.loadedRecipe.version ?? 1;
+          rc.activeVersion = actVer;
+          rc.unlinkedManually = false;
+          rc.userEdited = false;
           rc.stateLabel = `ACTIVE v${actVer}`;
           rc.saveNotice = `Đã kích hoạt công thức biến thể lên trạng thái ACTIVE (v${actVer}).`;
           state.catalog.loaded = false;
@@ -999,13 +971,19 @@
         if (res && res.ok) {
           const d = unwrapData(res) || {};
           rc.loadedRecipe = d.recipe || null;
-          rc.expectedVersion = rc.loadedRecipe ? toFiniteNumber(rc.loadedRecipe.version, 0) : 0;
-          rc.stateLabel = rc.loadedRecipe
-            ? (d.state === 'ACTIVE' ? `ACTIVE v${toFiniteNumber(d.activeVersion, rc.loadedRecipe.version)}` : `DRAFT v${rc.loadedRecipe.version}`)
-            : d.state || 'PENDING_MAPPING';
-          rc.components = (rc.loadedRecipe && Array.isArray(rc.loadedRecipe.components) && rc.loadedRecipe.components.length > 0)
-            ? rc.loadedRecipe.components.map(c => ({ masterSku: c.masterSku, quantity: String(c.quantity) }))
-            : [{ masterSku: '', quantity: '1' }];
+          rc.activeVersion = d.activeVersion != null ? toFiniteNumber(d.activeVersion, null) : null;
+          rc.unlinkedManually = Boolean(d.unlinkedManually);
+          if (d.matchedMasterSku !== undefined) rc.matchedMasterSku = d.matchedMasterSku;
+          const latestVer = d.latestVersion !== undefined ? toFiniteNumber(d.latestVersion, 0) : (rc.loadedRecipe ? toFiniteNumber(rc.loadedRecipe.version, 0) : 0);
+          rc.expectedVersion = latestVer;
+          rc.stateLabel = (rc.activeVersion !== null && d.state === 'ACTIVE') ? `ACTIVE v${toFiniteNumber(d.activeVersion, latestVer || 1)}`
+            : (rc.unlinkedManually || d.state === 'PENDING_MAPPING') ? 'PENDING_MAPPING'
+            : rc.loadedRecipe ? `DRAFT v${rc.loadedRecipe.version}` : (d.state || 'PENDING_MAPPING');
+          if (!rc.userEdited) {
+            rc.components = (!rc.unlinkedManually && rc.loadedRecipe && Array.isArray(rc.loadedRecipe.components) && rc.loadedRecipe.components.length > 0)
+              ? rc.loadedRecipe.components.map(c => ({ masterSku: c.masterSku, quantity: String(c.quantity) }))
+              : [{ masterSku: '', quantity: '1' }];
+          }
           rc.opId = makeOperationId('recipe_save');
           state.catalog.loaded = false;
         } else {
@@ -1157,6 +1135,8 @@
             rc.expectedVersion = toFiniteNumber(rc.loadedRecipe.version, rc.expectedVersion + 1);
             rc.stateLabel = `DRAFT v${rc.loadedRecipe.version}`;
           }
+          rc.unlinkedManually = false;
+          rc.userEdited = false;
           rc.saveNotice = d.replayed ? `Đã đồng bộ công thức ${rc.stateLabel} (replayed).` : `Đã lưu công thức biến thể (${rc.stateLabel}).`;
           rc.opId = makeOperationId('recipe_save');
           state.catalog.loaded = false;
@@ -1252,7 +1232,7 @@
     return {
       loadData, fetchStockAlertsPage, submitThresholdUpdate, fetchPoolsPage,
       fetchPoolAllocations, ensureRecipeShopsAndPools, ensureCatalogWorkspaceLoaded,
-      fetchCatalogVariantsPage, activateCatalogRecipe, activateCurrentRecipe,
+      fetchCatalogVariantsPage, activateCurrentRecipe,
       confirmRetireStaleCatalog, loadRecipe, copyRecipeFrom, previewRecipe,
       saveRecipe, submitPoolTransfer, createPool,
     };

@@ -790,12 +790,18 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
       const recipe = await skuMappingService.getVariantRecipe(db, q,
         q.version === undefined ? undefined : Number(q.version));
       const active = await skuMappingService.getActiveVariantRecipe(db, q).catch(() => null);
+      const flags = await skuMappingService.getCatalogVariantFlags(db, q);
       const isActive = Boolean(recipe && active && active.recipeVersionId === recipe.id);
+      const unlinkedManually = !isActive && flags.manualUnlinkAt !== null;
       return c.json(createSuccessResponse({
         recipe,
-        state: isActive ? 'ACTIVE' : recipe ? 'DRAFT' : 'PENDING_MAPPING',
+        state: isActive ? 'ACTIVE' : unlinkedManually ? 'PENDING_MAPPING' : recipe ? 'DRAFT' : 'PENDING_MAPPING',
         activeVersion: active?.version ?? null,
         activeRecipeVersionId: active?.recipeVersionId ?? null,
+        latestVersion: recipe?.version ?? 0,
+        unlinkedManually,
+        manualUnlinkAt: unlinkedManually ? flags.manualUnlinkAt : null,
+        matchedMasterSku: flags.matchedMasterSku,
       }));
     } catch (err) { return fail(c, deps, err); }
   });
@@ -814,6 +820,10 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
 
   routes.post('/recipes/activate', c=>poolRequest(c,async(db,actor)=>
     skuMappingService.activateVariantRecipe(db,await c.req.json().catch(()=>null),actor)
+  ));
+
+  routes.post('/recipes/unlink', c=>poolRequest(c,async(db,actor)=>
+    skuMappingService.unlinkVariantRecipe(db,await c.req.json().catch(()=>null),actor)
   ));
 
   routes.post('/recipes/auto-activate-exact', c=>poolRequest(c,async(db,actor)=>

@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import {
@@ -1651,5 +1652,421 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     } finally {
       rawDb.close();
     }
+  });
+
+  it('POST /api/v1/inventory/recipes/unlink: ADMIN unlinks ACTIVE variant, preserves immutable history, moves to PENDING_MAPPING, and rejects non-ADMIN (403)', async () => {
+    const rawDb = buildTestDb();
+    const d1 = createD1(rawDb);
+    const invSvc = new InventoryService(d1);
+    const ledger = new InventoryLedgerService();
+    const mappingSvc = new SkuMappingService();
+    rawDb.prepare(`
+      INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, created_at, updated_at)
+      VALUES ('shop-unlink-1', 'tiktok', 'tt-unlink-1', 'TikTok Unlink Shop', 'ACTIVE', 1700000000000, 1700000000000)
+    `).run();
+    rawDb.prepare(`
+      INSERT INTO inventory (id, sku, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, selling_price, cost_price, updated_at)
+      VALUES
+        ('inv-u1', 'SKU_OLD', 'Old SKU', 'A-01', 15, 0, 5, 50000, 20000, 1700000000000),
+        ('inv-u2', 'SKU_NEW', 'New SKU', 'A-02', 30, 0, 5, 65000, 25000, 1700000000000)
+    `).run();
+    await mappingSvc.saveCatalogPage(d1, {
+      channelId: 'tiktok',
+      shopId: 'tt-unlink-1',
+      hasMore: false,
+      products: [
+        { externalItemId: '701', externalVariantId: '7011', externalSku: 'SKU_OLD', title: 'San pham go', variantName: 'Loai A', status: 'NORMAL', price: 55000, stockQuantity: 10, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED' },
+      ],
+    }, { operationId: 'seed-unlink-1', expectedRevision: 0, cursor: null });
+    await mappingSvc.saveVariantRecipe(d1, {
+      channel: 'tiktok', shopId: 'tt-unlink-1', itemId: '701', variantId: '7011',
+      expectedVersion: 0, operationId: 'op-u-v1',
+      components: [{ masterSku: 'SKU_OLD', quantity: 1 }],
+    }, 'owner-1');
+    await mappingSvc.activateVariantRecipe(d1, {
+      channel: 'tiktok', shopId: 'tt-unlink-1', itemId: '701', variantId: '7011',
+      version: 1, operationId: 'op-u-act1',
+    }, 'owner-1');
+
+    let callerRole = 'STAFF';
+    const app = new Hono<any>();
+    app.use('*', async (c, next) => {
+      c.set('staffClaims', { sub: 'staff-1', role: callerRole, allowedShopIds: ['*'] });
+      await next();
+    });
+    app.route('/api/v1/inventory', createInventoryRoutes({
+      ledgerService: ledger, inventoryService: invSvc, skuMappingService: mappingSvc,
+      enforceRbac: (c, opts) => {
+        const claims = c.get('staffClaims') as { role: string };
+        if (opts.allowedRoles && !opts.allowedRoles.includes(claims.role)) {
+          throw Object.assign(new Error('FORBIDDEN'), { httpStatus: 403 });
+        }
+      },
+      isForbiddenError: (err) => Boolean(err && (err as any).httpStatus === 403),
+    }));
+
+    try {
+      const staffRes = await app.request('/api/v1/inventory/recipes/unlink', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: 'tiktok', shopId: 'tt-unlink-1', itemId: '701', variantId: '7011' }),
+      }, { DB: d1 });
+      assert.equal(staffRes.status, 403);
+
+      callerRole = 'ADMIN';
+      const unlinkRes = await app.request('/api/v1/inventory/recipes/unlink', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: 'tiktok', shopId: 'tt-unlink-1', itemId: '701', variantId: '7011' }),
+      }, { DB: d1 });
+      assert.equal(unlinkRes.status, 200);
+      const unlinkBody = (await unlinkRes.json() as any).data;
+      assert.equal(unlinkBody.unlinked, true);
+      assert.equal(unlinkBody.removedActive, true);
+      assert.equal(unlinkBody.latestVersion, 1);
+      assert.equal(unlinkBody.state, 'PENDING_MAPPING');
+
+      // Immutable version 1 remains in recipe_versions while active_recipe_versions row is removed
+      const verCount = (rawDb.prepare(`SELECT COUNT(*) AS cnt FROM inventory_variant_recipe_versions WHERE channel='tiktok' AND shop_id='tt-unlink-1' AND item_id='701' AND variant_id='7011'`).get() as any).cnt;
+      const actCount = (rawDb.prepare(`SELECT COUNT(*) AS cnt FROM inventory_active_recipe_versions WHERE channel='tiktok' AND shop_id='tt-unlink-1' AND item_id='701' AND variant_id='7011'`).get() as any).cnt;
+      assert.equal(verCount, 1);
+      assert.equal(actCount, 0);
+
+      // Catalog listing moves variant out of ACTIVE/DRAFT to PENDING_MAPPING
+      const pendRes = await app.request('/api/v1/inventory/catalog?channel=tiktok&shopId=tt-unlink-1&mappingState=PENDING_MAPPING', { method: 'GET' }, { DB: d1 });
+      assert.equal(pendRes.status, 200);
+      const pendData = (await pendRes.json() as any).data;
+      assert.equal(pendData.items.length, 1);
+      assert.equal(pendData.items[0].mappingState, 'PENDING_MAPPING');
+      assert.equal(pendData.items[0].unlinkedManually, true);
+      assert.deepEqual(pendData.items[0].activeComponents, []);
+      assert.deepEqual(pendData.items[0].draftComponents, []);
+
+      // GET /recipes surfaces PENDING_MAPPING + unlinkedManually + latestVersion=1 for safe v2 save
+      const recRes = await app.request('/api/v1/inventory/recipes?channel=tiktok&shopId=tt-unlink-1&itemId=701&variantId=7011', { method: 'GET' }, { DB: d1 });
+      assert.equal(recRes.status, 200);
+      const recData = (await recRes.json() as any).data;
+      assert.equal(recData.state, 'PENDING_MAPPING');
+      assert.equal(recData.unlinkedManually, true);
+      assert.equal(recData.latestVersion, 1);
+      assert.equal(recData.activeVersion, null);
+    } finally {
+      rawDb.close();
+    }
+  });
+
+  it('Unlink persists across sync-page and bulk auto-activate-exact, and allows manual or allowRelink recovery', async () => {
+    const rawDb = buildTestDb();
+    const d1 = createD1(rawDb);
+    const invSvc = new InventoryService(d1);
+    const ledger = new InventoryLedgerService();
+    const mappingSvc = new SkuMappingService();
+    rawDb.prepare(`
+      INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, created_at, updated_at)
+      VALUES ('shop-relink-1', 'lazada', 'lzd-rel-1', 'Lazada Relink Shop', 'ACTIVE', 1700000000000, 1700000000000)
+    `).run();
+    rawDb.prepare(`
+      INSERT INTO inventory (id, sku, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, selling_price, cost_price, updated_at)
+      VALUES
+        ('inv-r1', 'SKU_REL_1', 'SP 1', 'A-01', 20, 0, 5, 10000, 5000, 1700000000000),
+        ('inv-r2', 'SKU_REL_2', 'SP 2', 'A-02', 20, 0, 5, 10000, 5000, 1700000000000),
+        ('inv-r3', 'SKU_REL_2_OTHER', 'SP Other', 'A-03', 20, 0, 5, 10000, 5000, 1700000000000)
+    `).run();
+
+    let pageRev = 0;
+    const sampleProducts = [
+      { externalItemId: '801', externalVariantId: '8011', externalSku: 'SKU_REL_1', title: 'Item 1', variantName: null, status: 'NORMAL', price: 10000, stockQuantity: 20, stockSource: 'LAZADA_REPORTED' as const },
+      { externalItemId: '802', externalVariantId: '8021', externalSku: 'SKU_REL_2', title: 'Item 2', variantName: null, status: 'NORMAL', price: 10000, stockQuantity: 20, stockSource: 'LAZADA_REPORTED' as const },
+    ];
+    const connectorRegistry = {
+      has: (ch: string) => ch === 'lazada',
+      resolve: () => ({
+        fetchProducts: async () => {
+          pageRev += 1;
+          return { channelId: 'lazada', shopId: 'lzd-rel-1', hasMore: false, products: sampleProducts.map(p => ({ ...p, price: p.price + pageRev })) };
+        },
+      }),
+    } as any;
+
+    const app = new Hono<any>();
+    app.use('*', async (c, next) => {
+      c.set('staffClaims', { sub: 'owner-1', role: 'ADMIN', allowedShopIds: ['*'] });
+      await next();
+    });
+    app.route('/api/v1/inventory', createInventoryRoutes({
+      ledgerService: ledger, inventoryService: invSvc, skuMappingService: mappingSvc,
+      connectorRegistry,
+      resolveCatalogAuth: async () => ({ channelId: 'lazada', shopId: 'lzd-rel-1', credentials: { channelId: 'lazada', shopId: 'lzd-rel-1' } as any }),
+      enforceRbac: () => {}, isForbiddenError: () => false,
+    }));
+
+    try {
+      // Initial sync-page auto-activates both 801 & 802 to v1
+      const s1 = await app.request('/api/v1/inventory/catalog/sync-page', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: 'lazada', shopId: 'lzd-rel-1', expectedRevision: 0 }),
+      }, { DB: d1 });
+      assert.equal(s1.status, 200);
+      assert.equal((await s1.json() as any).data.autoActivated.activatedCount, 2);
+
+      // Unlink 801; update 802 manually to a different SKU (v2) then unlink 802 as well
+      await mappingSvc.unlinkVariantRecipe(d1, { channel: 'lazada', shopId: 'lzd-rel-1', itemId: '801', variantId: '8011' }, 'owner-1');
+      await mappingSvc.saveVariantRecipe(d1, {
+        channel: 'lazada', shopId: 'lzd-rel-1', itemId: '802', variantId: '8021',
+        expectedVersion: 1, operationId: 'op-802-v2',
+        components: [{ masterSku: 'SKU_REL_2_OTHER', quantity: 1 }],
+      }, 'owner-1');
+      await mappingSvc.activateVariantRecipe(d1, {
+        channel: 'lazada', shopId: 'lzd-rel-1', itemId: '802', variantId: '8021',
+        version: 2, operationId: 'op-802-act2',
+      }, 'owner-1');
+      await mappingSvc.unlinkVariantRecipe(d1, { channel: 'lazada', shopId: 'lzd-rel-1', itemId: '802', variantId: '8021' }, 'owner-1');
+
+      // Resync page with restart=true must preserve $.manualUnlinkAt and NOT auto-reactivate 801 or 802
+      const s2 = await app.request('/api/v1/inventory/catalog/sync-page', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: 'lazada', shopId: 'lzd-rel-1', expectedRevision: 1, restart: true }),
+      }, { DB: d1 });
+      assert.equal(s2.status, 200);
+      const s2Body = (await s2.json() as any).data;
+      assert.equal(s2Body.autoActivated.activatedCount, 0);
+      assert.equal(s2Body.autoActivated.skippedManualUnlinkCount, 2);
+
+      // Bulk auto-activate without allowRelink skips both
+      const bulkRes = await app.request('/api/v1/inventory/recipes/auto-activate-exact', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: 'lazada', shopId: 'lzd-rel-1' }),
+      }, { DB: d1 });
+      assert.equal(bulkRes.status, 200);
+      const bulkBody = (await bulkRes.json() as any).data;
+      assert.equal(bulkBody.activatedCount, 0);
+      assert.equal(bulkBody.skippedManualUnlinkCount, 2);
+
+      // Explicit single-variant relink on 802 (where latest v2 was SKU_REL_2_OTHER) creates v3 for SKU_REL_2 and activates
+      const relink802 = await app.request('/api/v1/inventory/recipes/auto-activate-exact', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: 'lazada', shopId: 'lzd-rel-1', variants: [{ itemId: '802', variantId: '8021' }], allowRelink: true }),
+      }, { DB: d1 });
+      assert.equal(relink802.status, 200);
+      assert.equal((await relink802.json() as any).data.activatedCount, 1);
+
+      // Manual save + activate on 801 (expectedVersion=1 -> v2) clears manualUnlinkAt and reaches ACTIVE v2
+      const save801 = await app.request('/api/v1/inventory/recipes', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          channel: 'lazada', shopId: 'lzd-rel-1', itemId: '801', variantId: '8011',
+          expectedVersion: 1, operationId: 'op-801-v2',
+          components: [{ masterSku: 'SKU_REL_2', quantity: 2 }],
+        }),
+      }, { DB: d1 });
+      assert.equal(save801.status, 201);
+      const act801 = await app.request('/api/v1/inventory/recipes/activate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: 'lazada', shopId: 'lzd-rel-1', itemId: '801', variantId: '8011', version: 2 }),
+      }, { DB: d1 });
+      assert.equal(act801.status, 200);
+      const flags801 = await mappingSvc.getCatalogVariantFlags(d1, { channel: 'lazada', shopId: 'lzd-rel-1', itemId: '801', variantId: '8011' });
+      assert.equal(flags801.manualUnlinkAt, null);
+    } finally {
+      rawDb.close();
+    }
+  });
+
+  it('Safe unique case-insensitive LOWER(sku) matching matches unique 1:1 variants and fails closed on colliding SKUs', async () => {
+    const rawDb = buildTestDb();
+    const d1 = createD1(rawDb);
+    const mappingSvc = new SkuMappingService();
+    rawDb.prepare(`
+      INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, created_at, updated_at)
+      VALUES ('shop-ci-1', 'tiktok', 'tt-ci-1', 'TikTok Case Shop', 'ACTIVE', 1700000000000, 1700000000000)
+    `).run();
+    rawDb.prepare(`
+      INSERT INTO inventory (id, sku, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, selling_price, cost_price, updated_at)
+      VALUES
+        ('inv-ci-1', '162115_COMBO_3_LO_YUHAO_268G', 'Yuhao Combo 3 Lo', 'A-01', 233, 0, 10, 99000, 45000, 1700000000000),
+        ('inv-dup-1', 'case_dup', 'Dup Lower', 'A-02', 5, 0, 1, 10000, 5000, 1700000000000),
+        ('inv-dup-2', 'CASE_DUP', 'Dup Upper', 'A-03', 8, 0, 1, 10000, 5000, 1700000000000)
+    `).run();
+    await mappingSvc.saveCatalogPage(d1, {
+      channelId: 'tiktok',
+      shopId: 'tt-ci-1',
+      hasMore: false,
+      products: [
+        { externalItemId: '901', externalVariantId: '9011', externalSku: '162115_combo_3_lo_yuhao_268g', title: 'Yuhao 3 Lo', variantName: null, status: 'NORMAL', price: 99000, stockQuantity: 50, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED' },
+        { externalItemId: '902', externalVariantId: '9021', externalSku: 'Case_Dup', title: 'Ambiguous Case', variantName: null, status: 'NORMAL', price: 10000, stockQuantity: 5, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED' },
+        { externalItemId: '903', externalVariantId: '9031', externalSku: 'CASE_DUP', title: 'Exact Match Over Collision', variantName: null, status: 'NORMAL', price: 10000, stockQuantity: 8, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED' },
+      ],
+    }, { operationId: 'seed-ci-1', expectedRevision: 0, cursor: null });
+
+    try {
+      const catBefore = await mappingSvc.listCatalogVariants(d1, { channel: 'tiktok', shopId: 'tt-ci-1', limit: 20 });
+      const byItem = new Map(catBefore.items.map((x: any) => [x.externalItemId, x]));
+      assert.equal(byItem.get('901').matchedMasterSku, '162115_COMBO_3_LO_YUHAO_268G');
+      assert.equal(byItem.get('902').matchedMasterSku, null, 'Colliding LOWER(sku) with no exact match must fail closed');
+      assert.equal(byItem.get('903').matchedMasterSku, 'CASE_DUP', 'Exact-case match still resolves deterministically');
+
+      const autoRes = await mappingSvc.autoActivateExactCatalogMappings(d1, { channel: 'tiktok', shopId: 'tt-ci-1' }, 'owner-1');
+      assert.equal(autoRes.activatedCount, 2, 'Unique lowercase->UPPERCASE pair and exact-case pair both activate');
+      assert.equal(autoRes.unmatchedCount, 1, 'Mixed-case colliding variant stays unlinked');
+
+      const catAfter = await mappingSvc.listCatalogVariants(d1, { channel: 'tiktok', shopId: 'tt-ci-1', limit: 20 });
+      const afterByItem = new Map(catAfter.items.map((x: any) => [x.externalItemId, x]));
+      assert.equal(afterByItem.get('901').mappingState, 'ACTIVE');
+      assert.deepEqual(afterByItem.get('901').activeComponents, [{ masterSku: '162115_COMBO_3_LO_YUHAO_268G', quantity: 1 }]);
+      assert.equal(afterByItem.get('902').mappingState, 'PENDING_MAPPING');
+      assert.equal(afterByItem.get('903').mappingState, 'ACTIVE');
+    } finally {
+      rawDb.close();
+    }
+  });
+
+  it('FE UX contract: promotes catalog tab, renders filter pills + unlink confirms, clears picker query, quick-create & guards userEdited', async () => {
+    const rootEl = { innerHTML: '' };
+    const apiCalls: Array<{ method: string; url: string; body: any }> = [];
+    let item102Unlinked = false;
+    let resolveDelayedRecipe: ((v: any) => void) | null = null;
+    const delayedRecipePromise = new Promise<any>((res) => { resolveDelayedRecipe = res; });
+
+    const sandbox: Record<string, any> = {
+      console, setTimeout, clearTimeout, Date, Math, JSON, Number, String, Boolean, Array, Object, Set, Map, RegExp, Error, Promise,
+      encodeURIComponent, decodeURIComponent, URLSearchParams,
+      innerWidth: 1366,
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      __OMIHUB_LIVE_STATE__: { shops: [{ channel: 'lazada', shop_id: 'lzd-fe-1', shop_name: 'Lazada FE' }] },
+      document: {
+        activeElement: null,
+        body: { appendChild: () => {} },
+        getElementById: (id: string) => (id === 'inventory-dynamic-root' || id === 'warehouse-inventory-root' ? rootEl : null),
+        createElement: () => ({ id: '', className: '', style: {}, innerHTML: '', appendChild: () => {}, remove: () => {} }),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      omihubLiveApi: {
+        request: async (method: string, url: string, opts: any = {}) => {
+          apiCalls.push({ method, url, body: opts?.body ? JSON.parse(JSON.stringify(opts.body)) : null });
+          if (method === 'GET' && url.startsWith('/api/v1/inventory/products?')) {
+            return {
+              status: 200, ok: true,
+              json: {
+                success: true,
+                data: {
+                  items: [
+                    { sku: '162115_COMBO_3_LO_YUHAO_268G', product_name: 'Yuhao 3 Lo', stock_quantity: 50, reserved_quantity: 2, available_stock: 48, status: 'ACTIVE' },
+                    { sku: 'OTHER_SKU', product_name: 'SP Khac', stock_quantity: 12, reserved_quantity: 0, available_stock: 12, status: 'ACTIVE' },
+                  ],
+                  total: 2, tabCounts: { all: 2, active: 2, lowStock: 0, outOfStock: 0, hidden: 0 },
+                },
+              },
+            };
+          }
+          if (method === 'GET' && url.startsWith('/api/v1/inventory/catalog?')) {
+            return {
+              status: 200, ok: true,
+              json: {
+                success: true,
+                data: {
+                  channel: 'lazada', shopId: 'lzd-fe-1',
+                  items: [
+                    {
+                      externalItemId: '101', externalVariantId: '1011', externalSku: 'UNMATCHED_LZD_SKU',
+                      title: 'Tui Dong Hang 40x60', variantName: 'Combo 2 cuon', price: 45000, stockQuantity: 99,
+                      matchedMasterSku: '162115_COMBO_3_LO_YUHAO_268G', mappingState: 'PENDING_MAPPING',
+                    },
+                    item102Unlinked
+                      ? {
+                          externalItemId: '102', externalVariantId: '1021', externalSku: 'LINKED_SKU',
+                          title: 'SP Da Lien Ket', variantName: 'Mac dinh', price: 90000, stockQuantity: 10,
+                          mappingState: 'PENDING_MAPPING', unlinkedManually: true, draftVersion: 1, activeVersion: null,
+                          activeComponents: [], draftComponents: [],
+                        }
+                      : {
+                          externalItemId: '102', externalVariantId: '1021', externalSku: 'LINKED_SKU',
+                          title: 'SP Da Lien Ket', variantName: 'Mac dinh', price: 90000, stockQuantity: 10,
+                          mappingState: 'ACTIVE', activeVersion: 1, activeComponents: [{ masterSku: 'OTHER_SKU', quantity: 1 }],
+                        },
+                  ],
+                  masterSkuMeta: { OTHER_SKU: { productName: 'SP Khac', available: 12 } },
+                  nextCursor: null,
+                },
+              },
+            };
+          }
+          if (method === 'GET' && url === '/api/v1/inventory/pools?limit=50') {
+            return { status: 200, ok: true, json: { success: true, data: { items: [], nextCursor: null } } };
+          }
+          if (method === 'GET' && url === '/api/v1/shops') {
+            return { status: 200, ok: true, json: { success: true, data: [{ channel: 'lazada', shop_id: 'lzd-fe-1', shop_name: 'Lazada FE' }] } };
+          }
+          if (method === 'GET' && url.startsWith('/api/v1/inventory/recipes?')) {
+            return delayedRecipePromise;
+          }
+          if (method === 'POST' && url === '/api/v1/inventory/products') {
+            return { status: 201, ok: true, json: { success: true, data: { sku: opts.body.sku } } };
+          }
+          if (method === 'POST' && url === '/api/v1/inventory/recipes/unlink') {
+            if (opts?.body?.itemId === '102') item102Unlinked = true;
+            return { status: 200, ok: true, json: { success: true, data: { unlinked: true, latestVersion: 1, state: 'PENDING_MAPPING' } } };
+          }
+          return { status: 200, ok: true, json: { success: true, data: {} } };
+        },
+      },
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+
+    const feDir = path.resolve(import.meta.dirname, '../../apps/fe/js/inventory');
+    for (const f of ['inventory-core-state.js', 'inventory-ledger.js', 'inventory-subtabs-mobile.js', 'warehouse-inventory.js']) {
+      vm.runInNewContext(readFileSync(path.join(feDir, f), 'utf8'), sandbox);
+    }
+
+    const inv = sandbox.OmiHubInventory;
+    await inv.init();
+    // Main tab bar promotes #r35-ws-catalog with advancedOpen still false
+    assert.equal(inv.getState().advancedOpen, false);
+    assert.ok(rootEl.innerHTML.includes('id="r35-ws-catalog"'));
+
+    await inv.setWorkspace('catalog');
+    assert.equal(inv.getState().advancedOpen, false, 'Opening catalog tab keeps advanced tools bar collapsed');
+    assert.ok(rootEl.innerHTML.includes('shv-cat-filter-pills'));
+    assert.ok(rootEl.innerHTML.includes('🔓 Gỡ liên kết'));
+
+    // Row inline 2-step unlink confirm & PENDING_MAPPING filter persistence (even with preserved historical draftVersion)
+    inv.requestCatalogUnlink('lazada', 'lzd-fe-1', '102', '1021');
+    assert.ok(rootEl.innerHTML.includes('data-action="confirm-unlink"'));
+    const unlinkedOk = await inv.unlinkCatalogRecipe('lazada', 'lzd-fe-1', '102', '1021');
+    assert.equal(unlinkedOk, true);
+    assert.ok(apiCalls.some(c => c.method === 'POST' && c.url === '/api/v1/inventory/recipes/unlink' && c.body.itemId === '102'));
+    assert.equal(inv.getState().catalog.items[1].mappingState, 'PENDING_MAPPING');
+    assert.equal(inv.getState().catalog.items[1].unlinkedManually, true);
+
+    await inv.setCatalogMappingFilter('PENDING_MAPPING');
+    assert.ok(rootEl.innerHTML.includes('data-catalog-item="102"'), 'Unlinked item with historical draftVersion must appear under PENDING_MAPPING filter');
+    await inv.setCatalogMappingFilter('ALL');
+
+    // Open modal while GET /recipes is delayed: input must NOT prefill externalSku & quick pick must survive delayed loadRecipe
+    const openPromise = inv.bindCatalogVariantToRecipe('lazada', 'lzd-fe-1', '101', '1011');
+    await new Promise(r => setTimeout(r, 10));
+    assert.ok(!rootEl.innerHTML.includes('value="UNMATCHED_LZD_SKU"'), 'Picker search must stay empty, not pre-filled with externalSku');
+    assert.ok(rootEl.innerHTML.includes('id="r35-sku-suggestion-banner"'));
+    assert.ok(rootEl.innerHTML.includes('id="r35-btn-open-quick-create-sku"'));
+    assert.ok(rootEl.innerHTML.includes('id="r35-btn-recipe-save-activate"'));
+    assert.ok(rootEl.innerHTML.includes('✅ Lưu liên kết'));
+
+    // Quick-create inside modal creates SKU and selects it (userEdited=true)
+    inv.toggleQuickCreateSkuInModal(true);
+    inv.setQuickCreateSkuField('quickCreateSku', 'NEW_QUICK_40X60');
+    await inv.submitQuickCreateSkuInModal();
+    assert.equal(inv.getState().recipes.components[0].masterSku, 'NEW_QUICK_40X60');
+
+    // Now delayed GET /recipes arrives with PENDING_MAPPING; userEdited guard MUST preserve NEW_QUICK_40X60
+    resolveDelayedRecipe!({
+      status: 200, ok: true,
+      json: { success: true, data: { recipe: null, state: 'PENDING_MAPPING', latestVersion: 0, unlinkedManually: false, matchedMasterSku: '162115_COMBO_3_LO_YUHAO_268G' } },
+    });
+    await openPromise;
+    assert.equal(inv.getState().recipes.components[0].masterSku, 'NEW_QUICK_40X60');
   });
 });

@@ -1764,10 +1764,11 @@ test('TC-R39-INV-UI-09: Danh mục Sàn & Mapping SKU tab loads cursor-paginated
   harness.controller.closeModals();
   assert.equal(harness.controller.getState().recipes.modalOpen, false);
 
-  // P1-2.4 regression: opening unlinked variant 9003/90031 with externalSku SHP-ACT-01 triggers SKU picker search even when products seeded
+  // Opening variant 9003/90031 does NOT pre-fill externalSku into picker search and fetches warehouse SKUs
   await harness.controller.bindCatalogVariantToRecipe('shopee', '100001', '9003', '90031');
   await new Promise(r => setTimeout(r, 15));
-  assert.ok(harness.calls.some(c => c.method === 'GET' && c.url.includes('/api/v1/inventory/products?') && c.url.includes('search=SHP-ACT-01')));
+  assert.ok(!harness.getRootHtml().includes('value="SHP-ACT-01"'));
+  assert.ok(harness.calls.some(c => c.method === 'GET' && c.url.includes('/api/v1/inventory/products?tab=ALL&limit=20') && !c.url.includes('search=SHP-ACT-01')));
   harness.controller.closeModals();
 });
 
