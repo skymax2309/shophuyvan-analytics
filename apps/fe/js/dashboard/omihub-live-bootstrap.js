@@ -714,6 +714,11 @@
   function handleUnauthorizedSession() {
     if (redirectingOn401) return;
     redirectingOn401 = true;
+    try {
+      if (window.OmiHubOrderNotifications && typeof window.OmiHubOrderNotifications.stop === 'function') {
+        window.OmiHubOrderNotifications.stop();
+      }
+    } catch (_) {}
     if (gate) {
       gate.clearSessionAndRedirectToLogin({ reason: 'session_expired' });
     }
@@ -1561,6 +1566,408 @@
     hydrate: hydrateFromLiveApi,
   };
 
+  // ═══════════════════════════════════════════════════════════════════════════
+  // OMIHUB CORE NATIVE ORDER & STATUS NOTIFICATION FEED (SLICE 2)
+  // ═══════════════════════════════════════════════════════════════════════════
+  var notifState = {
+    initialized: false,
+    panelOpen: false,
+    loading: false,
+    items: [],
+    seenIds: new Set(),
+    latestCursorMs: 0,
+    lastReadMs: 0,
+    soundEnabled: true,
+    pollTimer: null,
+    outsideBound: false,
+    visBound: false,
+  };
+
+  function loadNotifPrefs() {
+    try {
+      var rawSound = window.localStorage.getItem('omihub_notif_sound');
+      notifState.soundEnabled = rawSound !== 'off';
+      var rawRead = Number(window.localStorage.getItem('omihub_notif_last_read_ms') || 0);
+      if (Number.isFinite(rawRead) && rawRead > 0) {
+        notifState.lastReadMs = rawRead;
+      } else {
+        notifState.lastReadMs = Date.now() - 24 * 60 * 60 * 1000;
+        window.localStorage.setItem('omihub_notif_last_read_ms', String(notifState.lastReadMs));
+      }
+    } catch (_) {
+      notifState.soundEnabled = true;
+      notifState.lastReadMs = Date.now() - 24 * 60 * 60 * 1000;
+    }
+  }
+
+  function saveLastReadMs(ts) {
+    if (!Number.isFinite(ts) || ts <= notifState.lastReadMs) return;
+    notifState.lastReadMs = ts;
+    try { window.localStorage.setItem('omihub_notif_last_read_ms', String(ts)); } catch (_) {}
+  }
+
+  function playNotifChime() {
+    if (!notifState.soundEnabled) return;
+    try {
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      var ctx = new Ctx();
+      var osc = ctx.createOscillator();
+      var gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(1174.66, ctx.currentTime + 0.09);
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.23);
+      osc.onended = function () { try { ctx.close(); } catch (_) {} };
+    } catch (_) {}
+  }
+
+  function notifKindClass(kind) {
+    if (kind === 'NEW_ORDER') return 'kind-new';
+    if (kind === 'SHIPPED' || kind === 'DELIVERED' || kind === 'READY_TO_SHIP') return 'kind-ship';
+    if (kind === 'CANCELLED' || kind === 'RETURN_REFUND') return 'kind-cancel';
+    if (kind === 'COMPLETED') return 'kind-done';
+    return '';
+  }
+
+  function formatNotifTime(ts) {
+    if (!ts) return '';
+    try {
+      var d = new Date(ts);
+      var diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+      if (diffSec < 60) return 'Vừa xong';
+      if (diffSec < 3600) return Math.floor(diffSec / 60) + ' phút trước';
+      return d.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function computeUnreadCount() {
+    var count = 0;
+    for (var i = 0; i < notifState.items.length; i++) {
+      if ((notifState.items[i].createdAt || 0) > notifState.lastReadMs) count++;
+    }
+    return count;
+  }
+
+  function ensureMobileNotifButton() {
+    if (!isViewAllowed('view-order-list')) return;
+    if (getElSafe('btn-order-notif-mobile')) return;
+    if (!document || typeof document.createElement !== 'function') return;
+    var actions = queryOneSafe('.mobile-header-actions');
+    if (!actions || typeof actions.insertBefore !== 'function') return;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'btn-order-notif-mobile';
+    btn.className = 'sidebar-collapse-btn shv-notif-bell-btn shv-notif-bell-btn-mob';
+    btn.setAttribute('aria-label', 'Thông báo đơn hàng');
+    btn.setAttribute('title', 'Thông báo đơn hàng & trạng thái');
+    btn.innerHTML = '<span class="shv-notif-bell-ico" aria-hidden="true">🔔</span><span class="shv-notif-badge hidden" id="notif-unread-badge-mobile">0</span>';
+    btn.addEventListener('click', function (ev) {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      window.OmiHubOrderNotifications.togglePanel(btn);
+    });
+    var shopSel = getElSafe('btn-mobile-shop-selector');
+    if (shopSel && shopSel.parentNode === actions) actions.insertBefore(btn, shopSel);
+    else actions.insertBefore(btn, actions.firstChild);
+  }
+
+  function ensureNotifPanel() {
+    var panel = getElSafe('shv-order-notif-panel');
+    if (panel) return panel;
+    if (!document || typeof document.createElement !== 'function' || !document.body || typeof document.body.appendChild !== 'function') return null;
+    panel = document.createElement('div');
+    panel.id = 'shv-order-notif-panel';
+    panel.className = 'shv-notif-panel hidden';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'Thông báo đơn hàng và trạng thái');
+    document.body.appendChild(panel);
+    return panel;
+  }
+
+  function renderNotifBadges() {
+    var unread = computeUnreadCount();
+    var text = unread > 99 ? '99+' : String(unread);
+    var ids = ['notif-unread-badge-desktop', 'notif-unread-badge-mobile'];
+    for (var i = 0; i < ids.length; i++) {
+      var el = getElSafe(ids[i]);
+      if (!el) continue;
+      el.textContent = text;
+      if (unread > 0) el.classList.remove('hidden');
+      else el.classList.add('hidden');
+    }
+  }
+
+  function renderNotifPanel() {
+    renderNotifBadges();
+    var panel = getElSafe('shv-order-notif-panel');
+    if (!panel || !notifState.panelOpen) return;
+    var unread = computeUnreadCount();
+    var hasBrowserApi = typeof window.Notification === 'function';
+    var browserPerm = hasBrowserApi ? String(window.Notification.permission || 'default') : 'unsupported';
+    var browserLabel = browserPerm === 'granted' ? '🖥️ TB trình duyệt: Bật' : (browserPerm === 'denied' ? '🖥️ TB trình duyệt: Bị chặn' : '🖥️ Bật TB trình duyệt');
+
+    var itemsHtml = '';
+    if (notifState.loading && notifState.items.length === 0) {
+      itemsHtml = '<div class="shv-notif-empty">⏳ Đang tải thông báo đơn hàng từ OmiHub Core...</div>';
+    } else if (notifState.items.length === 0) {
+      itemsHtml = '<div class="shv-notif-empty">🔕 Chưa có cập nhật đơn hàng hoặc chuyển trạng thái mới.</div>';
+    } else {
+      itemsHtml = notifState.items.map(function (it) {
+        var isUnread = (it.createdAt || 0) > notifState.lastReadMs;
+        return '<button type="button" class="shv-notif-item ' + (isUnread ? 'unread' : '') + '" data-notif-order="' + escapeHtml(it.orderSn || '') + '" data-notif-ts="' + escapeHtml(String(it.createdAt || 0)) + '" onclick="window.OmiHubOrderNotifications.openOrder(this.getAttribute(\'data-notif-order\'), Number(this.getAttribute(\'data-notif-ts\') || 0))">' +
+          '<div class="shv-notif-item-top">' +
+            '<span class="shv-notif-item-title">' + escapeHtml(it.title || ('#' + (it.orderSn || ''))) + '</span>' +
+            '<span class="shv-notif-kind-pill ' + notifKindClass(it.kind) + '">' + escapeHtml(it.badge || it.status || '') + '</span>' +
+          '</div>' +
+          '<div class="shv-notif-item-msg">' + escapeHtml(it.message || '') + '</div>' +
+          '<div class="shv-notif-item-time">' + escapeHtml(formatNotifTime(it.createdAt)) + '</div>' +
+        '</button>';
+      }).join('');
+    }
+
+    panel.innerHTML =
+      '<div class="shv-notif-panel-head">' +
+        '<span class="shv-notif-panel-title">🔔 Thông báo đơn hàng (' + escapeHtml(String(unread)) + ' mới)</span>' +
+        '<div style="display:flex;gap:6px;align-items:center;">' +
+          '<button type="button" class="shv-notif-ctrl-btn" onclick="window.OmiHubOrderNotifications.refresh(true)">🔄 Làm mới</button>' +
+          '<button type="button" class="shv-notif-ctrl-btn" onclick="window.OmiHubOrderNotifications.closePanel()" aria-label="Đóng thông báo">✕</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="shv-notif-panel-controls">' +
+        '<button type="button" id="btn-notif-mark-read" class="shv-notif-ctrl-btn" onclick="window.OmiHubOrderNotifications.markAllRead()">✓ Đã đọc hết</button>' +
+        '<button type="button" id="btn-notif-sound-toggle" class="shv-notif-ctrl-btn ' + (notifState.soundEnabled ? 'active' : '') + '" onclick="window.OmiHubOrderNotifications.toggleSound()">' + (notifState.soundEnabled ? '🔊 Chuông: Bật' : '🔇 Tắt tiếng') + '</button>' +
+        (hasBrowserApi ? '<button type="button" id="btn-notif-browser-perm" class="shv-notif-ctrl-btn ' + (browserPerm === 'granted' ? 'active' : '') + '" onclick="window.OmiHubOrderNotifications.requestBrowserPermission()">' + escapeHtml(browserLabel) + '</button>' : '') +
+      '</div>' +
+      '<div class="shv-notif-list">' + itemsHtml + '</div>';
+  }
+
+  function dispatchForegroundAlerts(newItems) {
+    if (!Array.isArray(newItems) || newItems.length === 0) return;
+    playNotifChime();
+    if (typeof window.showToast === 'function') {
+      if (newItems.length <= 2) {
+        for (var i = 0; i < newItems.length; i++) {
+          var safeTitle = escapeHtml(newItems[i].title || ('#' + (newItems[i].orderSn || '')));
+          var safeMsg = escapeHtml(newItems[i].message || '');
+          window.showToast('🔔 ' + safeTitle + ' — ' + safeMsg, 5000);
+        }
+      } else {
+        window.showToast('🔔 Có ' + newItems.length + ' cập nhật đơn hàng & trạng thái mới!', 5000);
+      }
+    }
+    if (typeof window.Notification === 'function' && window.Notification.permission === 'granted') {
+      try {
+        var top = newItems[0];
+        var body = newItems.length === 1
+          ? top.message
+          : (top.title + ' (+' + (newItems.length - 1) + ' cập nhật khác)');
+        new window.Notification(newItems.length === 1 ? top.title : 'OmiHub: Cập nhật đơn hàng mới', {
+          body: body,
+          tag: 'omihub-order-' + (top.eventId || top.orderSn || 'feed'),
+        });
+      } catch (_) {}
+    }
+  }
+
+  async function fetchOrderNotifications(isIncremental) {
+    if (!isViewAllowed('view-order-list') || redirectingOn401) return;
+    if (notifState.loading) return;
+    notifState.loading = true;
+    try {
+      var query = { limit: 25 };
+      if (isIncremental && notifState.latestCursorMs > 0) {
+        query.since = notifState.latestCursorMs;
+        if (notifState.latestCursorEventId) {
+          query.since_event_id = notifState.latestCursorEventId;
+        }
+      }
+      var res = await apiRequest('GET', '/api/v1/notifications/orders', { query: query });
+      if (!res || res.status === 401) {
+        if (res && res.status === 401) handleUnauthorizedSession();
+        return;
+      }
+      if (!res.ok || !res.json || !res.json.data) return;
+      notifState.hasCompletedInitialFetch = true;
+      var data = res.json.data;
+      var incoming = Array.isArray(data.items) ? data.items : [];
+      var cursorNext = Number(data.latestCursorMs || 0);
+      var cursorEventNext = typeof data.latestCursorEventId === 'string' ? data.latestCursorEventId : null;
+      if (cursorNext > notifState.latestCursorMs) {
+        notifState.latestCursorMs = cursorNext;
+        notifState.latestCursorEventId = cursorEventNext;
+      } else if (cursorNext === notifState.latestCursorMs && cursorEventNext && (!notifState.latestCursorEventId || cursorEventNext > notifState.latestCursorEventId)) {
+        notifState.latestCursorEventId = cursorEventNext;
+      }
+
+      var newlyArrived = [];
+      for (var i = 0; i < incoming.length; i++) {
+        var it = incoming[i];
+        if (!it || !it.eventId) continue;
+        if (!notifState.seenIds.has(it.eventId)) {
+          notifState.seenIds.add(it.eventId);
+          newlyArrived.push(it);
+        }
+      }
+
+      if (newlyArrived.length > 0) {
+        var merged = newlyArrived.concat(notifState.items);
+        notifState.items = merged.slice(0, 50);
+        if (isIncremental) {
+          dispatchForegroundAlerts(newlyArrived);
+          if (state.activeView === 'view-order-list' && window.OmiHubOrderPeriodHistory) {
+            if (typeof window.OmiHubOrderPeriodHistory.silentRefreshCurrentPeriod === 'function') {
+              try { window.OmiHubOrderPeriodHistory.silentRefreshCurrentPeriod({ minIntervalMs: 15000 }); } catch (_) {}
+            } else if (typeof window.OmiHubOrderPeriodHistory.refresh === 'function') {
+              try { window.OmiHubOrderPeriodHistory.refresh(); } catch (_) {}
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // Non-blocking background feed: never break main view
+    } finally {
+      notifState.loading = false;
+      notifState.lastFetchAtMs = Date.now();
+      renderNotifBadges();
+      if (notifState.panelOpen) renderNotifPanel();
+    }
+  }
+
+  window.OmiHubOrderNotifications = {
+    init: function () {
+      if (!isViewAllowed('view-order-list')) return;
+      loadNotifPrefs();
+      ensureMobileNotifButton();
+      ensureNotifPanel();
+      if (!notifState.outsideBound && document && typeof document.addEventListener === 'function') {
+        notifState.outsideBound = true;
+        document.addEventListener('click', function (ev) {
+          if (!notifState.panelOpen) return;
+          var panel = getElSafe('shv-order-notif-panel');
+          var btnDesk = getElSafe('btn-order-notif-desktop');
+          var btnMob = getElSafe('btn-order-notif-mobile');
+          var t = ev && ev.target;
+          if (panel && panel.contains && panel.contains(t)) return;
+          if (btnDesk && btnDesk.contains && btnDesk.contains(t)) return;
+          if (btnMob && btnMob.contains && btnMob.contains(t)) return;
+          window.OmiHubOrderNotifications.closePanel();
+        });
+        document.addEventListener('keydown', function (ev) {
+          if (ev && ev.key === 'Escape' && notifState.panelOpen) {
+            window.OmiHubOrderNotifications.closePanel();
+          }
+        });
+      }
+      if (!notifState.visBound && document && typeof document.addEventListener === 'function') {
+        notifState.visBound = true;
+        document.addEventListener('visibilitychange', function () {
+          if (document.visibilityState === 'visible' && notifState.initialized) {
+            fetchOrderNotifications(Boolean(notifState.hasCompletedInitialFetch));
+          }
+        });
+      }
+      if (!notifState.pollTimer && typeof window.setInterval === 'function') {
+        notifState.pollTimer = window.setInterval(function () {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+          fetchOrderNotifications(Boolean(notifState.hasCompletedInitialFetch));
+        }, 30000);
+        if (notifState.pollTimer && typeof notifState.pollTimer.unref === 'function') {
+          notifState.pollTimer.unref();
+        }
+      }
+      notifState.initialized = true;
+      fetchOrderNotifications(false);
+    },
+    refresh: function (manual) {
+      return fetchOrderNotifications(!manual && Boolean(notifState.hasCompletedInitialFetch));
+    },
+    togglePanel: function () {
+      ensureNotifPanel();
+      notifState.panelOpen = !notifState.panelOpen;
+      var panel = getElSafe('shv-order-notif-panel');
+      if (panel) {
+        if (notifState.panelOpen) {
+          panel.classList.remove('hidden');
+          renderNotifPanel();
+          if (!notifState.loading && Date.now() - (notifState.lastFetchAtMs || 0) > 5000) {
+            fetchOrderNotifications(Boolean(notifState.hasCompletedInitialFetch));
+          }
+        } else {
+          panel.classList.add('hidden');
+        }
+      }
+    },
+    closePanel: function () {
+      notifState.panelOpen = false;
+      var panel = getElSafe('shv-order-notif-panel');
+      if (panel) panel.classList.add('hidden');
+    },
+    markAllRead: function () {
+      var latest = notifState.latestCursorMs || Date.now();
+      saveLastReadMs(Math.max(latest, Date.now()));
+      renderNotifBadges();
+      if (notifState.panelOpen) renderNotifPanel();
+    },
+    toggleSound: function () {
+      notifState.soundEnabled = !notifState.soundEnabled;
+      try { window.localStorage.setItem('omihub_notif_sound', notifState.soundEnabled ? 'on' : 'off'); } catch (_) {}
+      if (notifState.soundEnabled) playNotifChime();
+      renderNotifPanel();
+    },
+    requestBrowserPermission: async function () {
+      if (typeof window.Notification !== 'function') return;
+      try {
+        var perm = await window.Notification.requestPermission();
+        if (typeof window.showToast === 'function') {
+          window.showToast(perm === 'granted' ? '✅ Đã bật thông báo trình duyệt cho OmiHub' : 'ℹ️ Trình duyệt chưa cấp quyền thông báo');
+        }
+      } catch (_) {}
+      renderNotifPanel();
+    },
+    openOrder: async function (orderSn, itemTs) {
+      if (itemTs > notifState.lastReadMs) saveLastReadMs(itemTs);
+      window.OmiHubOrderNotifications.closePanel();
+      renderNotifBadges();
+      switchMainView('view-order-list', 'Quản Lý Đơn Bán TMĐT');
+      if (!orderSn) return;
+      if (window.OmiHubOrderPeriodHistory && typeof window.OmiHubOrderPeriodHistory.ensureLoaded === 'function') {
+        try { await window.OmiHubOrderPeriodHistory.ensureLoaded(); } catch (_) {}
+      }
+      var input = getElSafe('order-search-input');
+      if (input) input.value = orderSn;
+      if (typeof window.filterOrderSearch === 'function') {
+        try { window.filterOrderSearch(orderSn); } catch (_) {}
+      }
+      if (typeof window.viewOrderDetail === 'function') {
+        try { window.viewOrderDetail(orderSn); } catch (_) {}
+      }
+    },
+    stop: function () {
+      if (notifState.pollTimer) {
+        clearInterval(notifState.pollTimer);
+        notifState.pollTimer = null;
+      }
+      notifState.initialized = false;
+    },
+    getState: function () {
+      return {
+        initialized: notifState.initialized,
+        panelOpen: notifState.panelOpen,
+        items: notifState.items.slice(),
+        unreadCount: computeUnreadCount(),
+        latestCursorMs: notifState.latestCursorMs,
+        soundEnabled: notifState.soundEnabled,
+      };
+    },
+  };
+
   async function mountAndStart(authShellPayload) {
     if (authShellPayload) {
       shellMeta = authShellPayload;
@@ -1582,6 +1989,9 @@
       window.OmiHubOrderPeriodHistory.init();
     }
     await hydrateFromLiveApi();
+    if (window.OmiHubOrderNotifications && typeof window.OmiHubOrderNotifications.init === 'function') {
+      window.OmiHubOrderNotifications.init();
+    }
   }
 
   window.OmiHubDashboardBootstrap = {

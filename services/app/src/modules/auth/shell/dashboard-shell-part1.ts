@@ -27,6 +27,10 @@ export const SHELL_QUICK_ACTION_ITEMS: ReadonlyArray<ShellViewItem> = [
     "html": "      <button class=\"action-chip\" id=\"header-shops-chip\" onclick=\"switchMainView('view-shop-list', 'Quản Lý Shop')\">\n        <span id=\"header-shops-chip-text\">🏪 Đang tải...</span>\n      </button>"
   },
   {
+    "viewId": "view-order-list",
+    "html": "      <button type=\"button\" class=\"action-chip shv-notif-bell-btn\" id=\"btn-order-notif-desktop\" onclick=\"window.OmiHubOrderNotifications && window.OmiHubOrderNotifications.togglePanel(this); return false;\" aria-label=\"Thông báo đơn hàng\" title=\"Thông báo đơn hàng & trạng thái\">\n        <span class=\"shv-notif-bell-ico\" aria-hidden=\"true\">🔔</span>\n        <span class=\"shv-notif-badge hidden\" id=\"notif-unread-badge-desktop\">0</span>\n      </button>"
+  },
+  {
     "viewId": null,
     "html": "      <button class=\"action-chip\" id=\"btn-staff-login-header\" onclick=\"openOmihubStaffLoginModal()\" style=\"background:rgba(234,88,12,0.1); border-color:rgba(234,88,12,0.4); color:#ea580c; font-weight:600;\">\n        <span id=\"staff-auth-badge\">👤 Phiên làm việc</span>\n      </button>"
   },

@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { DatabaseSync } from 'node:sqlite';
+import { app as canonicalWorkerApp } from '../../services/app/src/index.ts';
+import { OrderService } from '../../services/app/src/modules/orders/order.service.ts';
+import { StaffAuthService } from '../../services/app/src/modules/auth/staff-auth.service.ts';
+import { buildAuthenticatedAppShell } from '../../services/app/src/modules/auth/app-shell.service.ts';
+import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
 
 function createOrderDomMock(tbodyRowsCapture: any[] = []) {
   const counters: Record<string, { innerText: string; innerHTML: string; style: Record<string, string> }> = {
@@ -1669,5 +1675,410 @@ describe('R39 Orders Mobile WebApp (Rule 0F, Zero-Table)', () => {
     assert.ok(contentEl.innerHTML.includes('✓ Xuất kho thực tế'));
     assert.ok(contentEl.innerHTML.includes('-12.000'));
     assert.ok(contentEl.innerHTML.includes('Các khoản khấu trừ sàn (14 chỉ số nguồn)'));
+  });
+});
+
+describe('Slice 2 — OmiHub Core Native Order & Status Notification Feed', () => {
+  function setupNotificationSqlite() {
+    const sqlite = new DatabaseSync(':memory:');
+    const migrationsDir = path.resolve(process.cwd(), 'services/app/migrations');
+    for (const file of ['0001_initial_schema.sql', '0008_order_event_sequencing.sql']) {
+      sqlite.exec(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
+    }
+    const db = createD1(sqlite);
+    const now = 1796100000000;
+    sqlite.exec(`
+      INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, created_at, updated_at)
+      VALUES
+        ('s_a', 'shopee', 'shop_a', 'Shop A Official', 'ACTIVE', ${now - 50000}, ${now}),
+        ('s_b', 'tiktok', 'shop_b', 'Shop B TikTok', 'ACTIVE', ${now - 50000}, ${now});
+
+      INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, tracking_number, shipping_carrier, created_at, updated_at)
+      VALUES
+        ('o_1', 'shop_a', 'ORD_NEW_1', 'shopee', 'READY_TO_SHIP', 'CHO_XAC_NHAN', 195000, 'VND', 'SPX001', 'SPX Express', ${now - 3000}, ${now - 3000}),
+        ('o_2', 'shop_a', 'ORD_SHIP_2', 'shopee', 'SHIPPED', 'CHO_GIAO_HANG', 320000, 'VND', 'SPX002', 'SPX Express', ${now - 2000}, ${now - 2000}),
+        ('o_3', 'shop_b', 'ORD_CANCEL_3', 'tiktok', 'CANCELLED', 'DA_GIAO_HANG', 150000, 'VND', NULL, 'J&T Express', ${now - 1000}, ${now - 1000});
+
+      INSERT INTO order_event_ledger (event_id, channel, shop_id, order_sn, event_ts, status, outcome, payload_hash, created_at)
+      VALUES
+        ('ev_1', 'shopee', 'shop_a', 'ORD_NEW_1', ${now - 3000}, 'READY_TO_SHIP', 'APPLY_NEW', 'h1', ${now - 3000}),
+        ('ev_dup', 'shopee', 'shop_a', 'ORD_NEW_1', ${now - 2500}, 'READY_TO_SHIP', 'ACK_DUPLICATE', 'h1b', ${now - 2500}),
+        ('ev_2', 'shopee', 'shop_a', 'ORD_SHIP_2', ${now - 2000}, 'SHIPPED', 'APPLY_UPDATE', 'h2', ${now - 2000}),
+        ('ev_3', 'tiktok', 'shop_b', 'ORD_CANCEL_3', ${now - 1000}, 'CANCELLED', 'APPLY_UPDATE', 'h3', ${now - 1000});
+    `);
+    return { sqlite, db, now };
+  }
+
+  it('TC-NOTIF-BE-01: OrderService.listOrderNotifications excludes skipped/duplicate events, classifies statuses, and enforces since/allowedShopIds', async () => {
+    const { sqlite, db, now } = setupNotificationSqlite();
+    try {
+      const svc = new OrderService();
+      const all = await svc.listOrderNotifications(db);
+      assert.equal(all.count, 3, 'ACK_DUPLICATE must be excluded');
+      assert.deepEqual(
+        all.items.map((x) => [x.eventId, x.kind, x.shopName]),
+        [
+          ['ev_3', 'CANCELLED', 'Shop B TikTok'],
+          ['ev_2', 'SHIPPED', 'Shop A Official'],
+          ['ev_1', 'NEW_ORDER', 'Shop A Official'],
+        ]
+      );
+      assert.equal(all.latestCursorMs, now - 1000);
+      assert.ok(all.items[2].title.includes('Đơn hàng mới #ORD_NEW_1'));
+      assert.ok(all.items[1].message.includes('SPX Express SPX002'));
+
+      const incremental = await svc.listOrderNotifications(db, { sinceMs: now - 2000 });
+      assert.equal(incremental.count, 1);
+      assert.equal(incremental.items[0].eventId, 'ev_3');
+
+      // Tie-timestamp + burst catchup regression (P1 #2)
+      sqlite.exec(`
+        INSERT INTO order_event_ledger (event_id, channel, shop_id, order_sn, event_ts, status, outcome, payload_hash, created_at)
+        VALUES
+          ('ev_tie_4a', 'shopee', 'shop_a', 'ORD_NEW_1', ${now}, 'READY_TO_SHIP', 'APPLY_UPDATE', 'h4a', ${now}),
+          ('ev_tie_4b', 'shopee', 'shop_a', 'ORD_SHIP_2', ${now}, 'DELIVERED', 'APPLY_UPDATE', 'h4b', ${now});
+      `);
+      const burstPage1 = await svc.listOrderNotifications(db, { sinceMs: now - 2000, sinceEventId: 'ev_2', limit: 2 });
+      assert.equal(burstPage1.hasMore, true, 'Burst > limit must signal hasMore');
+      assert.deepEqual(burstPage1.items.map((x) => x.eventId), ['ev_tie_4a', 'ev_3']);
+      assert.equal(burstPage1.latestCursorMs, now);
+      assert.equal(burstPage1.latestCursorEventId, 'ev_tie_4a');
+
+      const burstPage2 = await svc.listOrderNotifications(db, {
+        sinceMs: burstPage1.latestCursorMs,
+        sinceEventId: burstPage1.latestCursorEventId || undefined,
+        limit: 2,
+      });
+      assert.equal(burstPage2.hasMore, false);
+      assert.deepEqual(burstPage2.items.map((x) => x.eventId), ['ev_tie_4b'], 'Same-millisecond tie must NOT be dropped');
+
+      const scopedA = await svc.listOrderNotifications(db, { allowedShopIds: ['shop_a'] });
+      assert.equal(scopedA.count, 4);
+      assert.ok(scopedA.items.every((x) => x.shopId === 'shop_a'));
+
+      const blockedEmpty = await svc.listOrderNotifications(db, { allowedShopIds: [] });
+      assert.equal(blockedEmpty.count, 0);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('TC-NOTIF-HTTP-02: GET /api/v1/notifications/orders enforces JWT auth, shop RBAC, cursor validation, and shell RBAC gating', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    const migrationsDir = path.resolve(process.cwd(), 'services/app/migrations');
+    for (const file of fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort()) {
+      sqlite.exec(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
+    }
+    const db = createD1(sqlite);
+    const { bucket } = createR2();
+    const jwtSecret = 'r39-slice-2-notif-jwt-secret-min-32c!';
+    const masterKey = 'r39-slice-2-notif-master-min-32chars!';
+    const env: any = {
+      DB: db,
+      BUCKET: bucket,
+      REPORTS_BUCKET: bucket,
+      OMIHUB_JWT_SECRET: jwtSecret,
+      OMIHUB_MASTER_ENCRYPTION_KEY: masterKey,
+    };
+    const now = 1796100000000;
+    sqlite.exec(`
+      INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, created_at, updated_at)
+      VALUES
+        ('s_a', 'shopee', 'shop_a', 'Shop A Official', 'ACTIVE', ${now - 50000}, ${now}),
+        ('s_b', 'tiktok', 'shop_b', 'Shop B TikTok', 'ACTIVE', ${now - 50000}, ${now});
+      INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at)
+      VALUES
+        ('o_1', 'shop_a', 'ORD_A1', 'shopee', 'READY_TO_SHIP', 'CHO_XAC_NHAN', 120000, 'VND', ${now - 2000}, ${now - 2000}),
+        ('o_2', 'shop_b', 'ORD_B1', 'tiktok', 'SHIPPED', 'CHO_GIAO_HANG', 240000, 'VND', ${now - 1000}, ${now - 1000});
+      INSERT INTO order_event_ledger (event_id, channel, shop_id, order_sn, event_ts, status, outcome, payload_hash, created_at)
+      VALUES
+        ('ev_a1', 'shopee', 'shop_a', 'ORD_A1', ${now - 2000}, 'READY_TO_SHIP', 'APPLY_NEW', 'ha1', ${now - 2000}),
+        ('ev_b1', 'tiktok', 'shop_b', 'ORD_B1', ${now - 1000}, 'SHIPPED', 'APPLY_UPDATE', 'hb1', ${now - 1000});
+    `);
+
+    try {
+      const auth = new StaffAuthService(jwtSecret);
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO tenants (id, name, created_at)
+           VALUES ('inhouse_default', 'Shop Huy Van', ${now});`
+        )
+        .run();
+      await db
+        .prepare(
+          `INSERT INTO users (id, tenant_id, email, password_hash, full_name, role, allowed_shop_ids_json, status, created_at, updated_at)
+           VALUES
+             ('u_admin', 'inhouse_default', 'admin@shophuyvan.vn', 'hash', 'Admin', 'ADMIN', '["*"]', 'ACTIVE', ${now}, ${now}),
+             ('u_pack', 'inhouse_default', 'pack@shophuyvan.vn', 'hash', 'Packer A', 'PACKER', '["shop_a"]', 'ACTIVE', ${now}, ${now});`
+        )
+        .run();
+
+      const adminToken = await auth.issueJwt(
+        {
+          id: 'u_admin',
+          tenantId: 'inhouse_default',
+          email: 'admin@shophuyvan.vn',
+          fullName: 'Admin',
+          role: 'ADMIN',
+          allowedShopIds: ['*'],
+          status: 'ACTIVE',
+          createdAt: now,
+        },
+        { tv: 1, sv: 1 }
+      );
+      const packerToken = await auth.issueJwt(
+        {
+          id: 'u_pack',
+          tenantId: 'inhouse_default',
+          email: 'pack@shophuyvan.vn',
+          fullName: 'Packer A',
+          role: 'PACKER',
+          allowedShopIds: ['shop_a'],
+          status: 'ACTIVE',
+          createdAt: now,
+        },
+        { tv: 1, sv: 1 }
+      );
+
+      const unauth = await canonicalWorkerApp.fetch(new Request('https://omihub.api/api/v1/notifications/orders'), env);
+      assert.equal(unauth.status, 401);
+
+      const badSince = await canonicalWorkerApp.fetch(
+        new Request('https://omihub.api/api/v1/notifications/orders?since=-10', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+        env
+      );
+      assert.equal(badSince.status, 400);
+
+      const forbiddenCrossShop = await canonicalWorkerApp.fetch(
+        new Request('https://omihub.api/api/v1/notifications/orders?shop_id=shop_b', {
+          headers: { Authorization: `Bearer ${packerToken}` },
+        }),
+        env
+      );
+      assert.equal(forbiddenCrossShop.status, 403);
+
+      const packerRes = await canonicalWorkerApp.fetch(
+        new Request('https://omihub.api/api/v1/notifications/orders', {
+          headers: { Authorization: `Bearer ${packerToken}` },
+        }),
+        env
+      );
+      assert.equal(packerRes.status, 200);
+      assert.equal(packerRes.headers.get('cache-control'), 'no-store, private');
+      const packerBody: any = await packerRes.json();
+      assert.equal(packerBody.data.count, 1);
+      assert.equal(packerBody.data.items[0].shopId, 'shop_a');
+
+      const adminRes = await canonicalWorkerApp.fetch(
+        new Request('https://omihub.api/api/v1/notifications/orders', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+        env
+      );
+      assert.equal(adminRes.status, 200);
+      const adminBody: any = await adminRes.json();
+      assert.equal(adminBody.data.count, 2);
+
+      const adminShell = buildAuthenticatedAppShell({
+        sub: 'u_admin',
+        email: 'admin@shophuyvan.vn',
+        fullName: 'Admin',
+        role: 'ADMIN',
+        allowedShopIds: ['*'],
+        iat: 1,
+        exp: 9999999999,
+        tv: 1,
+        sv: 1,
+      });
+      assert.ok(adminShell.shellHtml.includes('id="btn-order-notif-desktop"'));
+
+      const cskhShell = buildAuthenticatedAppShell({
+        sub: 'u_chat',
+        email: 'chat@shophuyvan.vn',
+        fullName: 'Chat Staff',
+        role: 'CSKH',
+        allowedShopIds: ['shop_a'],
+        iat: 1,
+        exp: 9999999999,
+        tv: 1,
+        sv: 1,
+      });
+      assert.ok(cskhShell.shellHtml.includes('id="btn-order-notif-desktop"'));
+      assert.equal(cskhShell.shellHtml.includes('id="view-shop-list"'), false);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('TC-NOTIF-FE-03: OmiHubOrderNotifications loads feed, renders badges/mobile bell/panel, handles incremental toasts, and navigates to order', async () => {
+    const bootSrc = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/dashboard/omihub-live-bootstrap.js'), 'utf8');
+    const cssSrc = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/css/omihub-dashboard-shell.css'), 'utf8');
+    assert.ok(cssSrc.includes('.shv-notif-panel'));
+    assert.ok(cssSrc.includes('@media (max-width: 1024px)'));
+
+    function makeEl(id: string) {
+      const classes = new Set<string>();
+      const attrs: Record<string, string> = {};
+      return {
+        id,
+        children: [] as any[],
+        innerHTML: '',
+        textContent: '',
+        value: '',
+        style: {} as Record<string, string>,
+        parentNode: null as any,
+        classList: {
+          add: (...c: string[]) => c.forEach((x) => classes.add(x)),
+          remove: (...c: string[]) => c.forEach((x) => classes.delete(x)),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => { attrs[k] = v; },
+        getAttribute: (k: string) => attrs[k] ?? null,
+        addEventListener: () => {},
+        contains: () => false,
+        insertBefore(node: any, ref: any) {
+          node.parentNode = this;
+          const idx = ref ? this.children.indexOf(ref) : -1;
+          if (idx >= 0) this.children.splice(idx, 0, node);
+          else this.children.push(node);
+          if (node.id) reg.set(node.id, node);
+        },
+        appendChild(node: any) {
+          node.parentNode = this;
+          this.children.push(node);
+          if (node.id) reg.set(node.id, node);
+        },
+      };
+    }
+
+    const reg = new Map<string, any>();
+    const desktopBadge = makeEl('notif-unread-badge-desktop');
+    const desktopBtn = makeEl('btn-order-notif-desktop');
+    const mobShopBtn = makeEl('btn-mobile-shop-selector');
+    const mobActions = makeEl('mobile-header-actions');
+    mobActions.appendChild(mobShopBtn);
+    const viewOrderPanel = makeEl('view-order-list');
+    const orderSearchInput = makeEl('order-search-input');
+    const bodyEl = makeEl('body');
+    for (const el of [desktopBadge, desktopBtn, mobShopBtn, mobActions, viewOrderPanel, orderSearchInput]) {
+      reg.set(el.id, el);
+    }
+
+    const doc: any = {
+      visibilityState: 'visible',
+      body: bodyEl,
+      createElement: (tag: string) => makeEl(tag + '-' + Math.random().toString(36).slice(2, 6)),
+      getElementById: (id: string) => reg.get(id) || null,
+      querySelector: (sel: string) => {
+        if (sel === '.mobile-header-actions') return mobActions;
+        return null;
+      },
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    };
+
+    const lsStore = new Map<string, string>();
+    const toasts: any[] = [];
+    const openedDetails: string[] = [];
+    let pollStep = 0;
+
+    let silentRefreshCalls = 0;
+    const win: any = {
+      innerWidth: 390,
+      location: { hash: '#products', search: '' },
+      __OMIHUB_AUTH_SHELL__: {
+        navigation: { allowedViews: ['view-sales-statistics', 'view-order-list', 'view-product-list'], defaultView: 'view-sales-statistics' },
+      },
+      localStorage: {
+        getItem: (k: string) => lsStore.get(k) ?? null,
+        setItem: (k: string, v: string) => { lsStore.set(k, String(v)); },
+      },
+      showToast: (msg: string, ms: number) => toasts.push({ msg, ms }),
+      viewOrderDetail: (sn: string) => openedDetails.push(sn),
+      OmiHubOrderPeriodHistory: {
+        ensureLoaded: async () => {},
+        silentRefreshCurrentPeriod: () => { silentRefreshCalls++; },
+      },
+      OmiHubAdminGate: {
+        resolveApiBaseUrl: () => 'https://api.test',
+        apiFetch: async (_base: string, _method: string, pathname: string, opts: any) => {
+          if (pathname === '/api/v1/notifications/orders') {
+            if (pollStep === 0) {
+              pollStep = 1;
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  data: {
+                    latestCursorMs: Date.now() - 1000,
+                    latestCursorEventId: 'e1',
+                    items: [
+                      { eventId: 'e1', orderSn: 'ORD_100', kind: 'NEW_ORDER', badge: 'Đơn mới', title: 'Đơn hàng mới #ORD_100', message: 'Shopee (Shop A) • 250.000 ₫', createdAt: Date.now() - 1000 },
+                    ],
+                  },
+                },
+              };
+            }
+            assert.ok(opts?.query?.since > 0, 'Incremental refresh must send cursor');
+            assert.equal(opts?.query?.since_event_id, 'e1', 'Incremental refresh must send cursor eventId tie-breaker');
+            return {
+              ok: true,
+              status: 200,
+              json: {
+                data: {
+                  latestCursorMs: Date.now(),
+                  latestCursorEventId: 'e2',
+                  items: [
+                    { eventId: 'e2', orderSn: 'ORD_101', kind: 'SHIPPED', badge: 'Đang giao', title: 'Đang vận chuyển #ORD_101<img src=x onerror=alert(1)>', message: 'TikTok (<script>bad</script>)', createdAt: Date.now() },
+                  ],
+                },
+              },
+            };
+          }
+          return { ok: true, status: 200, json: { data: [] } };
+        },
+      },
+      setInterval: () => 42,
+      clearInterval: () => {},
+    };
+
+    new Function('window', 'document', bootSrc)(win, doc);
+    try {
+      win.OmiHubOrderNotifications.init();
+      await new Promise((r) => setTimeout(r, 20));
+      const mobBell = reg.get('btn-order-notif-mobile');
+      assert.ok(mobBell, 'Mobile notification bell must be injected into .mobile-header-actions');
+      assert.equal(mobActions.children[0].id, 'btn-order-notif-mobile');
+      assert.equal(desktopBadge.textContent, '1');
+      assert.equal(desktopBadge.classList.contains('hidden'), false);
+
+      win.OmiHubOrderNotifications.togglePanel();
+      const panel = reg.get('shv-order-notif-panel');
+      assert.ok(panel);
+      assert.equal(panel.classList.contains('hidden'), false);
+      assert.ok(panel.innerHTML.includes('ORD_100'));
+
+      // Switch to view-order-list then trigger incremental poll -> verifies XSS escaping & silentRefreshCurrentPeriod (P1 #1, P2 #3)
+      win.switchMainView('view-order-list', 'Orders');
+      await win.OmiHubOrderNotifications.refresh(false);
+      assert.equal(toasts.length, 1, 'Incremental arrival must raise foreground toast');
+      assert.ok(toasts[0].msg.includes('ORD_101'));
+      assert.equal(toasts[0].msg.includes('<img'), false, 'Toast HTML payload must be escaped via escapeHtml');
+      assert.equal(toasts[0].msg.includes('<script>'), false, 'Toast script tag must be escaped via escapeHtml');
+      assert.ok(toasts[0].msg.includes('&lt;img src=x onerror=alert(1)&gt;'));
+      assert.equal(silentRefreshCalls, 1, 'view-order-list active view must invoke silentRefreshCurrentPeriod');
+      assert.equal(win.OmiHubOrderNotifications.getState().unreadCount, 2);
+
+      // Click item -> navigate & open detail
+      await win.OmiHubOrderNotifications.openOrder('ORD_101', Date.now() + 5000);
+      assert.deepEqual(openedDetails, ['ORD_101']);
+      assert.equal(orderSearchInput.value, 'ORD_101');
+      assert.equal(win.OmiHubOrderNotifications.getState().unreadCount, 0);
+      assert.equal(panel.classList.contains('hidden'), true);
+    } finally {
+      win.OmiHubOrderNotifications.stop();
+    }
   });
 });

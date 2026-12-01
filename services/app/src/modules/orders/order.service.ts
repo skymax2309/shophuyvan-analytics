@@ -1296,4 +1296,282 @@ export class OrderService {
 
     return { succeeded, failed };
   }
+
+  /**
+   * Lists recent applied order creation & status transitions from order_event_ledger for Core notifications.
+   */
+  async listOrderNotifications(
+    db: D1Database,
+    opts?: ListOrderNotificationsOptions
+  ): Promise<ListOrderNotificationsResult> {
+    const rawLimit = Number(opts?.limit ?? 25);
+    const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, Math.trunc(rawLimit))) : 25;
+    const rawSince = Number(opts?.sinceMs ?? 0);
+    const sinceMs = Number.isFinite(rawSince) && rawSince > 0 ? Math.trunc(rawSince) : 0;
+    const sinceEventId =
+      typeof opts?.sinceEventId === 'string' && opts.sinceEventId.trim()
+        ? opts.sinceEventId.trim().slice(0, 128)
+        : undefined;
+    const shopId = typeof opts?.shopId === 'string' && opts.shopId.trim() ? opts.shopId.trim() : undefined;
+    const allowed = Array.isArray(opts?.allowedShopIds)
+      ? opts!.allowedShopIds.map((s) => String(s).trim()).filter(Boolean)
+      : undefined;
+
+    if (allowed !== undefined && allowed.length === 0) {
+      return { items: [], latestCursorMs: sinceMs, latestCursorEventId: sinceEventId ?? null, hasMore: false, count: 0 };
+    }
+    if (shopId && allowed !== undefined && !allowed.includes(shopId)) {
+      return { items: [], latestCursorMs: sinceMs, latestCursorEventId: sinceEventId ?? null, hasMore: false, count: 0 };
+    }
+
+    const where: string[] = ["e.outcome IN ('APPLY_NEW', 'APPLY_UPDATE')"];
+    const binds: Array<string | number> = [];
+
+    const isIncremental = sinceMs > 0;
+    if (isIncremental) {
+      if (sinceEventId) {
+        where.push('(e.created_at > ? OR (e.created_at = ? AND e.event_id > ?))');
+        binds.push(sinceMs, sinceMs, sinceEventId);
+      } else {
+        where.push('e.created_at > ?');
+        binds.push(sinceMs);
+      }
+    }
+    if (shopId) {
+      where.push('e.shop_id = ?');
+      binds.push(shopId);
+    } else if (allowed !== undefined) {
+      where.push(`e.shop_id IN (${allowed.map(() => '?').join(', ')})`);
+      binds.push(...allowed);
+    }
+    binds.push(limit + 1);
+
+    const orderDir = isIncremental ? 'ASC' : 'DESC';
+    const sql = `
+      SELECT
+        e.event_id,
+        e.channel,
+        e.shop_id,
+        e.order_sn,
+        e.event_ts,
+        e.status AS event_status,
+        e.outcome,
+        e.created_at,
+        o.id AS order_id,
+        o.status AS order_status,
+        o.warehouse_status,
+        o.total_amount,
+        o.currency,
+        o.tracking_number,
+        o.shipping_carrier,
+        COALESCE(NULLIF(TRIM(s.shop_name), ''), e.shop_id) AS shop_name
+      FROM order_event_ledger e
+      LEFT JOIN orders o
+        ON o.order_sn = e.order_sn AND o.channel = e.channel AND o.shop_id = e.shop_id
+      LEFT JOIN shops s
+        ON s.shop_id = e.shop_id AND s.channel = e.channel
+      WHERE ${where.join(' AND ')}
+      ORDER BY e.created_at ${orderDir}, e.event_id ${orderDir}
+      LIMIT ?;
+    `;
+
+    const res = await db.prepare(sql).bind(...binds).all<Record<string, unknown>>();
+    const rawRows = Array.isArray(res?.results) ? res.results : [];
+    const hasMore = rawRows.length > limit;
+    const slicedRows = rawRows.slice(0, limit);
+
+    const mapped: OrderNotificationItem[] = slicedRows.map((row) => {
+      const eventId = String(row.event_id ?? '');
+      const channel = String(row.channel ?? '').toLowerCase();
+      const rowShopId = String(row.shop_id ?? '');
+      const orderSn = String(row.order_sn ?? '');
+      const outcome = String(row.outcome ?? 'APPLY_UPDATE');
+      const status = String(row.event_status || row.order_status || 'UNKNOWN').toUpperCase();
+      const createdAt = Number(row.created_at ?? 0) || 0;
+      const eventTs = row.event_ts !== null && row.event_ts !== undefined ? Number(row.event_ts) || createdAt : createdAt;
+
+      const shopName = String(row.shop_name || rowShopId);
+      const totalAmount = Number(row.total_amount ?? 0) || 0;
+      const trackingNumber = row.tracking_number ? String(row.tracking_number) : null;
+      const shippingCarrier = row.shipping_carrier ? String(row.shipping_carrier) : null;
+      const classified = classifyOrderNotification(outcome, status, orderSn, channel, shopName, totalAmount, trackingNumber, shippingCarrier);
+
+      return {
+        eventId,
+        orderSn,
+        channel,
+        shopId: rowShopId,
+        shopName,
+        kind: classified.kind,
+        badge: classified.badge,
+        title: classified.title,
+        message: classified.message,
+        status,
+        warehouseStatus: row.warehouse_status ? String(row.warehouse_status) : null,
+        totalAmount,
+        currency: String(row.currency || 'VND'),
+        trackingNumber,
+        shippingCarrier,
+        outcome,
+        eventTs,
+        createdAt,
+      };
+    });
+
+    if (isIncremental) {
+      const last = mapped.length > 0 ? mapped[mapped.length - 1] : null;
+      const itemsNewestFirst = mapped.slice().reverse();
+      return {
+        items: itemsNewestFirst,
+        latestCursorMs: last ? last.createdAt : sinceMs,
+        latestCursorEventId: last ? last.eventId : (sinceEventId ?? null),
+        hasMore,
+        count: itemsNewestFirst.length,
+      };
+    }
+
+    const head = mapped.length > 0 ? mapped[0] : null;
+    return {
+      items: mapped,
+      latestCursorMs: head ? head.createdAt : 0,
+      latestCursorEventId: head ? head.eventId : null,
+      hasMore,
+      count: mapped.length,
+    };
+  }
+}
+
+export type OrderNotificationKind =
+  | 'NEW_ORDER'
+  | 'READY_TO_SHIP'
+  | 'SHIPPED'
+  | 'DELIVERED'
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'RETURN_REFUND'
+  | 'STATUS_UPDATE';
+
+export interface OrderNotificationItem {
+  readonly eventId: string;
+  readonly orderSn: string;
+  readonly channel: string;
+  readonly shopId: string;
+  readonly shopName: string;
+  readonly kind: OrderNotificationKind;
+  readonly badge: string;
+  readonly title: string;
+  readonly message: string;
+  readonly status: string;
+  readonly warehouseStatus: string | null;
+  readonly totalAmount: number;
+  readonly currency: string;
+  readonly trackingNumber: string | null;
+  readonly shippingCarrier: string | null;
+  readonly outcome: string;
+  readonly eventTs: number;
+  readonly createdAt: number;
+}
+
+export interface ListOrderNotificationsOptions {
+  readonly shopId?: string;
+  readonly allowedShopIds?: ReadonlyArray<string>;
+  readonly sinceMs?: number;
+  readonly sinceEventId?: string;
+  readonly limit?: number;
+}
+
+export interface ListOrderNotificationsResult {
+  readonly items: ReadonlyArray<OrderNotificationItem>;
+  readonly latestCursorMs: number;
+  readonly latestCursorEventId: string | null;
+  readonly hasMore: boolean;
+  readonly count: number;
+}
+
+const CHANNEL_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  shopee: 'Shopee',
+  tiktok: 'TikTok',
+  lazada: 'Lazada',
+  pos: 'POS',
+};
+
+function classifyOrderNotification(
+  outcome: string,
+  status: string,
+  orderSn: string,
+  channel: string,
+  shopName: string,
+  totalAmount: number,
+  trackingNumber: string | null,
+  shippingCarrier: string | null
+): { kind: OrderNotificationKind; badge: string; title: string; message: string } {
+  const chLabel = CHANNEL_DISPLAY_NAMES[channel] || (channel ? channel.toUpperCase() : 'TMĐT');
+  const norm = String(status || '').toUpperCase();
+  const amountText = totalAmount > 0 ? ` • ${Math.round(totalAmount).toLocaleString('vi-VN')} ₫` : '';
+  const carrierText = shippingCarrier || trackingNumber
+    ? ` • ${[shippingCarrier, trackingNumber].filter(Boolean).join(' ')}`
+    : '';
+
+  if (norm === 'CANCELLED' || norm === 'CANCELED' || norm === 'IN_CANCEL' || norm === 'UNPAID_CANCELLED') {
+    return {
+      kind: 'CANCELLED',
+      badge: 'Đã huỷ',
+      title: `Đơn đã huỷ #${orderSn}`,
+      message: `${chLabel} (${shopName})${amountText}${carrierText}`,
+    };
+  }
+  if (norm === 'TO_RETURN' || norm === 'RETURNED' || norm === 'RETURN_REQUESTED' || norm === 'REFUNDED' || norm === 'DELIVERY_FAILED') {
+    return {
+      kind: 'RETURN_REFUND',
+      badge: 'Hoàn / Trả hàng',
+      title: `Hoàn / Trả hàng #${orderSn}`,
+      message: `${chLabel} (${shopName}) • ${norm}${amountText}`,
+    };
+  }
+  if (outcome === 'APPLY_NEW') {
+    return {
+      kind: 'NEW_ORDER',
+      badge: 'Đơn mới',
+      title: `Đơn hàng mới #${orderSn}`,
+      message: `${chLabel} (${shopName})${amountText}${carrierText}`,
+    };
+  }
+  if (norm === 'COMPLETED') {
+    return {
+      kind: 'COMPLETED',
+      badge: 'Hoàn tất',
+      title: `Đơn hoàn tất #${orderSn}`,
+      message: `${chLabel} (${shopName})${amountText}`,
+    };
+  }
+  if (norm === 'DELIVERED') {
+    return {
+      kind: 'DELIVERED',
+      badge: 'Đã giao',
+      title: `Đã giao hàng #${orderSn}`,
+      message: `${chLabel} (${shopName})${carrierText}${amountText}`,
+    };
+  }
+  if (norm === 'SHIPPED' || norm === 'TO_CONFIRM_RECEIVE' || norm === 'IN_TRANSIT') {
+    return {
+      kind: 'SHIPPED',
+      badge: 'Đang giao',
+      title: `Đang vận chuyển #${orderSn}`,
+      message: `${chLabel} (${shopName})${carrierText}${amountText}`,
+    };
+  }
+  if (norm === 'READY_TO_SHIP' || norm === 'PROCESSED' || norm === 'AWAITING_SHIPMENT' || norm === 'AWAITING_COLLECTION' || norm === 'PENDING' || norm === 'PACKED') {
+    return {
+      kind: 'READY_TO_SHIP',
+      badge: 'Chuẩn bị hàng',
+      title: `Cập nhật chuẩn bị #${orderSn}`,
+      message: `${chLabel} (${shopName}) • ${norm}${carrierText}`,
+    };
+  }
+  return {
+    kind: 'STATUS_UPDATE',
+    badge: norm || 'Cập nhật',
+    title: `Trạng thái ${norm || 'mới'} #${orderSn}`,
+    message: `${chLabel} (${shopName})${amountText}${carrierText}`,
+  };
 }

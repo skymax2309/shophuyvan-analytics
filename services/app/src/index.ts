@@ -2062,6 +2062,50 @@ app.get('/api/v1/orders', async (c) => {
   }
 });
 
+app.get('/api/v1/notifications/orders', async (c) => {
+  try {
+    c.header('Cache-Control', 'no-store, private');
+    const validatedEnv = validateCloudflareEnv(c.env);
+    const claims = c.get('staffClaims');
+    const isRestrictedStaff =
+      Boolean(claims) && claims!.role !== 'ADMIN' && !claims!.allowedShopIds.includes('*');
+
+    const shopId = c.req.query('shop_id') || c.req.query('shopId');
+    if (isRestrictedStaff) {
+      if (!claims!.allowedShopIds || claims!.allowedShopIds.length === 0) {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+      }
+      if (shopId && !claims!.allowedShopIds.includes(shopId)) {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, `FORBIDDEN_SHOP_ACCESS: Access denied to shop "${shopId}".`), 403);
+      }
+    }
+
+    const rawSince = c.req.query('since') || c.req.query('since_ms');
+    const sinceMs = rawSince !== undefined && rawSince.trim() !== '' ? Number(rawSince) : 0;
+    if (!Number.isFinite(sinceMs) || sinceMs < 0) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'INVALID_SINCE_CURSOR'), 400);
+    }
+    const sinceEventId = c.req.query('since_event_id') || c.req.query('sinceEventId');
+    const rawLimit = c.req.query('limit');
+    const limit = rawLimit !== undefined && rawLimit.trim() !== '' ? Number(rawLimit) : 25;
+
+    const result = await orderService.listOrderNotifications(validatedEnv.DB, {
+      shopId,
+      allowedShopIds: isRestrictedStaff && !shopId ? claims!.allowedShopIds : undefined,
+      sinceMs,
+      sinceEventId,
+      limit,
+    });
+
+    return c.json(createSuccessResponse(result));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, String(err?.message || 'Notifications query failed')), 500);
+  }
+});
+
 app.get('/api/v1/orders/period-summary', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
