@@ -344,4 +344,79 @@ describe('Packing recorder: real SQLite + R2 contract through the Hono app', () 
     assert.equal(corrupted.status, 400);
     assert.equal((await corrupted.json()).error.details.packingCode, 'PACK_VIDEO_HASH_MISMATCH');
   });
+
+  it('auto-resolves shop across multi-shop scope, normalizes QR URLs, exposes order flags & video_type=unboxing', async () => {
+    sqlite.prepare(
+      `INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, shipping_carrier, tracking_number, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`
+    ).run('o_cancel', 'shopB', 'SN-B-CANCEL', 'tiktok', 'CANCELLED', 'HUY', 'J&T', 'JT999888');
+    sqlite.prepare(
+      `INSERT INTO order_items (id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1000, NULL, 1)`
+    ).run('i_combo', 'o4', 'SN-A-004', 'CB-TEST', 'Combo 2 món tiết kiệm', 1);
+
+    const jwtMulti = await token('PACKER', ['shopA', 'shopB'], 'u_multi_shop');
+
+    // QR URL without shop_id -> auto-resolves shopA & Shopee + multi-item count
+    const qrRes = await call(
+      `/api/v1/packing/orders/resolve?code=${encodeURIComponent('https://spx.vn/track?tracking_number=spxvn0001')}`,
+      { jwt: jwtMulti }
+    );
+    assert.equal(qrRes.status, 200);
+    const qrData = (await qrRes.json()).data;
+    assert.equal(qrData.shopId, 'shopA');
+    assert.equal(qrData.shopName, 'Shop A Shopee');
+    assert.equal(qrData.status, 'READY_TO_SHIP');
+    assert.equal(qrData.warehouseStatus, 'CHO_DONG_GOI');
+    assert.equal(qrData.totalQuantity, 3);
+    assert.equal(qrData.isMultiItem, true);
+
+    // Next scan belongs to shopB -> no shop_id needed, auto-resolves shopB + CANCELLED status
+    const cancelRes = await call('/api/v1/packing/orders/resolve?code=jt999888', { jwt: jwtMulti });
+    assert.equal(cancelRes.status, 200);
+    const cancelData = (await cancelRes.json()).data;
+    assert.equal(cancelData.shopId, 'shopB');
+    assert.equal(cancelData.status, 'CANCELLED');
+    assert.equal(cancelData.shippingCarrier, 'J&T');
+
+    // Combo detection
+    const comboRes = await call('/api/v1/packing/orders/resolve?code=SPXVN0004', { jwt: jwtMulti });
+    assert.equal((await comboRes.json()).data.hasCombo, true);
+
+    // Upload unboxing video with video_type=unboxing
+    const up = await call('/api/v1/packing/videos?code=JT999888&shop_id=shopB&video_type=unboxing', {
+      method: 'POST', jwt: jwtMulti, body: fakeWebm(2048),
+    });
+    assert.equal(up.status, 200);
+    const upJson = await up.json();
+    assert.equal(upJson.data.videoType, 'unboxing');
+    const key = orderRow('o_cancel').pack_proof_video_key;
+    assert.equal(evidence.store.get(key)!.customMetadata.videoType, 'unboxing');
+
+    // Library returns shopName without duplicating multi-channel shopA rows
+    const lib = await call('/api/v1/packing/videos?search=SN-A-001', { jwt: jwtMulti });
+    const libData = (await lib.json()).data;
+    assert.equal(libData.length, 1);
+    assert.equal(libData[0].shopName, 'Shop A Shopee');
+
+    // Ambiguous tracking code across 2 authorized shops fails closed with 409 PACK_ORDER_AMBIGUOUS
+    sqlite.prepare(
+      `INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, tracking_number, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'READY_TO_SHIP', 'CHO_DONG_GOI', ?, 1, 1)`
+    ).run('o_ambig_a', 'shopA', 'SN-AMB-A', 'shopee', 'DUP_TRK_001');
+    sqlite.prepare(
+      `INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, tracking_number, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'READY_TO_SHIP', 'CHO_DONG_GOI', ?, 1, 1)`
+    ).run('o_ambig_b', 'shopB', 'SN-AMB-B', 'tiktok', 'DUP_TRK_001');
+
+    const ambigRes = await call('/api/v1/packing/orders/resolve?code=DUP_TRK_001', { jwt: jwtMulti });
+    assert.equal(ambigRes.status, 409);
+    const ambigBody = await ambigRes.json();
+    assert.equal(ambigBody.error.details.packingCode, 'PACK_ORDER_AMBIGUOUS');
+    assert.equal(ambigBody.error.details.candidateShops.length, 2);
+
+    const disambigRes = await call('/api/v1/packing/orders/resolve?code=DUP_TRK_001&shop_id=shopB', { jwt: jwtMulti });
+    assert.equal(disambigRes.status, 200);
+    assert.equal((await disambigRes.json()).data.shopId, 'shopB');
+  });
 });

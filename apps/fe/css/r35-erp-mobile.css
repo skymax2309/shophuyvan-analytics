@@ -1107,11 +1107,12 @@
   color: #991b1b;
 }
 
-/* R39 Inventory Slice 1B + Finance TC-2B — Hide duplicate outer date/shop bar on self-contained views */
+/* R39 Inventory Slice 1B + Finance TC-2B + Packing Station — Hide duplicate outer date/shop bar on self-contained views */
 body[data-active-view="view-product-list"] .content-topbar,
 body[data-active-view="view-stock-warning"] .content-topbar,
 body[data-active-view="view-import-orders"] .content-topbar,
-body[data-active-view="view-sales-statistics"] .content-topbar {
+body[data-active-view="view-sales-statistics"] .content-topbar,
+body[data-active-view="view-recorder"] .content-topbar {
   display: none !important;
 }
 
@@ -3401,6 +3402,46 @@ body[data-active-view="view-order-list"] .canvas-stage.mobile-frame-active .cont
     width: 100%;
     min-height: 42px;
   }
+
+  #view-recorder .shv-pr {
+    padding: 0;
+    gap: 10px;
+  }
+
+  #view-recorder .shv-pr-card {
+    padding: 12px;
+    border-radius: 12px;
+  }
+
+  #view-recorder .shv-pr-desk-grid {
+    grid-template-columns: 1fr;
+  }
+
+  #view-recorder .shv-pr-stage {
+    aspect-ratio: 4 / 3;
+    max-height: 52vh;
+  }
+
+  #view-recorder .shv-pr-stage-pill {
+    font-size: 10.5px;
+    padding: 3px 8px;
+    white-space: nowrap;
+  }
+}
+
+/* ShipXanh-style Packing Video Station mobile preview stage overrides */
+.canvas-stage.mobile-frame-active #view-recorder .shv-pr-desk-grid {
+  grid-template-columns: 1fr !important;
+}
+
+.canvas-stage.mobile-frame-active #view-recorder .shv-pr-stage {
+  aspect-ratio: 4 / 3;
+}
+
+.canvas-stage.mobile-frame-active #view-recorder .shv-pr-stage-pill {
+  font-size: 10.5px;
+  padding: 3px 8px;
+  white-space: nowrap;
 }
 
 

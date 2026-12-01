@@ -64,12 +64,13 @@ try {
   sqlite.exec(readFileSync(path.join(ANALYTICS, 'services/app/migrations/0006_packing_proof_index.sql'), 'utf8'));
   const ins = sqlite.prepare(
     `INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, tracking_number, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'READY_TO_SHIP', 'CHO_DONG_GOI', ?, 1, 1)`
+     VALUES (?, ?, ?, ?, ?, 'CHO_DONG_GOI', ?, 1, 1)`
   );
-  ins.run('o1', 'shopA', 'SN-A-001', 'shopee', 'SPXVN0001');
-  ins.run('o2', 'shopA', 'SN-A-002', 'lazada', 'SPXVN0002');
-  ins.run('o4', 'shopA', 'SN-A-004', 'shopee', 'SPXVN0004');
-  ins.run('o3', 'shopB', 'SN-B-001', 'tiktok', 'GHN0003');
+  ins.run('o1', 'shopA', 'SN-A-001', 'shopee', 'READY_TO_SHIP', 'SPXVN0001');
+  ins.run('o2', 'shopA', 'SN-A-002', 'lazada', 'READY_TO_SHIP', 'SPXVN0002');
+  ins.run('o4', 'shopA', 'SN-A-004', 'shopee', 'READY_TO_SHIP', 'SPXVN0004');
+  ins.run('o3', 'shopB', 'SN-B-001', 'tiktok', 'READY_TO_SHIP', 'GHN0003');
+  ins.run('o5', 'shopB', 'SN-B-CANCEL', 'tiktok', 'CANCELLED', 'JT999888');
   const shopIns = sqlite.prepare(`INSERT INTO shops (id, channel, shop_id, shop_name, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)`);
   shopIns.run('s1', 'shopee', 'shopA', 'Shop Gia Dụng A');
   shopIns.run('s2', 'tiktok', 'shopB', 'Shop Thời Trang B');
@@ -162,20 +163,17 @@ try {
   );
   const dbKey = (id) => sqlite.prepare('SELECT pack_proof_video_key k FROM orders WHERE id=?').get(id).k;
 
-  // A. camera
-  await page.getByRole('button', { name: 'Bật camera' }).click();
+  // A. camera (default ShipXanh station view, no shop pre-selection needed)
+  await page.getByRole('button', { name: /Bật camera/i }).click();
   await waitPhase('idle-ready');
   step('camera started with fake device', { chip: await chip.textContent() });
 
-  // A2. two allowed shops => NO silent default; scanning before choosing is refused
-  assert.equal(await page.locator('.shv-pr-shop-select').inputValue(), '');
-  await scan('SPXVN0001');
-  await page.waitForFunction(() => document.querySelector('.shv-pr-status')?.textContent.includes('chọn gian hàng'), null, { timeout: 10000 });
+  // A2. Auto-detect CANCELLED order warning in packing mode (no shop selection needed!)
+  await scan('JT999888');
+  await page.waitForFunction(() => document.querySelector('.shv-pr-status')?.textContent.includes('ĐÃ HUỶ'), null, { timeout: 10000 });
+  assert.equal(await chip.getAttribute('data-phase'), 'idle-ready');
   assert.equal(evidence.store.size, 0);
-  const shopOptions = await page.locator('.shv-pr-shop-select option').allTextContents();
-  assert.deepEqual(shopOptions, ['-- Chọn gian hàng đóng gói --', 'Shop Gia Dụng A (shopee)', 'Shop Thời Trang B (tiktok)']);
-  await page.selectOption('.shv-pr-shop-select', 'shopA');
-  step('explicit shop selection required, options come from server scope', { shopOptions });
+  step('cancelled order blocked in packing mode without manual shop select');
 
   // B. unknown code => no recording, no storage
   await scan('NOPE-123');
@@ -184,11 +182,10 @@ try {
   assert.equal(evidence.store.size, 0);
   step('unknown scan rejected, nothing recorded');
 
-  // C. scan real order => MediaRecorder starts, watermark visible on canvas
-  await scan('SPXVN0001');
+  // C. scan real order on shopA without choosing shop => MediaRecorder auto-resolves Shop Gia Dụng A & starts
+  await scan('https://spx.vn/track?tracking_number=SPXVN0001');
   await waitPhase('recording');
   assert.match(await chip.textContent(), /SN-A-001/);
-  assert.equal(await page.locator('.shv-pr-shop-select').isDisabled(), true, 'shop cannot change mid-recording');
   const checklist = await page.locator('.shv-pr-order').innerText();
   assert.match(checklist, /SKU-RED/);
   assert.match(checklist, /x2/);
@@ -201,23 +198,24 @@ try {
     canvasH: document.querySelector('.shv-pr-stage canvas').height,
   }));
   assert.ok(recorderState.canvasW > 0 && recorderState.canvasH > 0);
-  step('recording started from scanner keystrokes', recorderState);
+  step('recording auto-started with auto-resolved shopA from QR URL', recorderState);
 
-  // D. scan next order while recording => previous finalised + uploaded, new one starts
-  await scan('SPXVN0004');
-  await page.waitForFunction(() => document.querySelector('.shv-pr-chip')?.textContent.includes('SN-A-004'), null, { timeout: 15000 });
-  step('next-order scan finalised previous and started SN-A-004');
+  // D. scan next order belonging to DIFFERENT shop (shopB!) while recording => finishes o1 & auto-starts SN-B-001
+  await scan('GHN0003');
+  await page.waitForFunction(() => document.querySelector('.shv-pr-chip')?.textContent.includes('SN-B-001'), null, { timeout: 15000 });
+  assert.match(await page.locator('.shv-pr-order').innerText(), /Shop Thời Trang B/);
+  step('cross-shop next-order scan finalised SN-A-001 and started SN-B-001 on shopB');
   await page.waitForTimeout(2500);
 
-  // E. scan stop code
-  await scan(STOP_CODE);
+  // E. scan ShipXanh-compatible stop code SXSTOP
+  await scan('SXSTOP');
   await waitPhase('idle-ready');
 
-  // F. server-side truth: D1 key + R2 bytes for both orders, nothing for o2
+  // F. server-side truth: D1 key + R2 bytes for both orders (o1 shopA + o3 shopB), nothing for o2
   const deadline = Date.now() + 25000;
-  while ((!dbKey('o1') || !dbKey('o4')) && Date.now() < deadline) await page.waitForTimeout(250);
+  while ((!dbKey('o1') || !dbKey('o3')) && Date.now() < deadline) await page.waitForTimeout(250);
   const results = {};
-  for (const id of ['o1', 'o4']) {
+  for (const id of ['o1', 'o3']) {
     const key = dbKey(id);
     assert.ok(key, `${id} must have persisted pack_proof_video_key`);
     const obj = evidence.store.get(key);
@@ -230,7 +228,7 @@ try {
   assert.equal(dbKey('o2'), null);
   assert.equal(general.store.size, 0);
   const audit = sqlite.prepare("SELECT target_id FROM audit_logs WHERE action='PACKING_VIDEO_UPLOADED' ORDER BY target_id").all().map((r) => r.target_id);
-  assert.deepEqual(audit, ['SN-A-001', 'SN-A-004']);
+  assert.deepEqual(audit, ['SN-A-001', 'SN-B-001']);
   const statuses = sqlite.prepare('SELECT id, warehouse_status FROM orders').all();
   assert.ok(statuses.every((r) => r.warehouse_status === 'CHO_DONG_GOI'), 'status untouched');
   await page.waitForFunction(() => document.querySelector('.shv-pr-status')?.textContent.includes('máy chủ đã xác nhận'), null, { timeout: 15000 });
@@ -238,13 +236,14 @@ try {
 
   // G. already-recorded order is refused
   await scan('SPXVN0001');
-  await page.waitForFunction(() => document.querySelector('.shv-pr-status')?.textContent.includes('đã có video'), null, { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector('.shv-pr-status')?.textContent.includes('gói rồi') || document.querySelector('.shv-pr-status')?.textContent.includes('đã có video'), null, { timeout: 10000 });
   step('duplicate order scan refused without privilege tick');
 
-  // H. library lookup + authenticated playback
+  // H. Switch to Video Library tab + lookup + authenticated playback
+  await page.getByRole('button', { name: /Thư viện video/i }).click();
   await page.locator('.shv-pr-card input[aria-label="Tìm video đóng gói"]').fill('SN-A');
-  await page.getByRole('button', { name: 'Tìm video' }).click();
-  await page.waitForFunction(() => document.querySelectorAll('.shv-pr-card ul.shv-pr-list li button').length >= 2, null, { timeout: 10000 });
+  await page.getByRole('button', { name: /Tìm video/i }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.shv-pr-card ul.shv-pr-list li button').length >= 1, null, { timeout: 10000 });
   await page.getByRole('button', { name: 'Xem video' }).first().click();
   await page.waitForFunction(() => {
     const v = document.querySelector('video.shv-pr-player');

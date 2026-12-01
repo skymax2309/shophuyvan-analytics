@@ -16,6 +16,7 @@ export const PACKING_VIDEO_MIN_BYTES = 1024;
 export const PACKING_LOOKUP_MAX_LIMIT = 100;
 
 export type PackingVideoContentType = 'video/webm' | 'video/mp4';
+export type PackingVideoType = 'packing' | 'unboxing' | 'other';
 
 /** One real order line (D1 order_items) shown to the packer before packing. */
 export interface PackingOrderItem {
@@ -38,6 +39,10 @@ export interface PackingOrderRef {
   readonly orderSn: string;
   readonly shopId: string;
   readonly channel: string;
+  readonly status: string;
+  readonly warehouseStatus: string;
+  readonly buyerName: string | null;
+  readonly shippingCarrier: string | null;
   readonly trackingNumber: string | null;
   /** Persisted D1 `orders.pack_proof_video_key` (null = no proof video yet). */
   readonly packProofVideoKey: string | null;
@@ -60,6 +65,7 @@ export interface PackingVideoUploadRequest {
   readonly code: string;
   readonly shopId?: string;
   readonly durationSeconds?: number;
+  readonly videoType?: PackingVideoType;
   readonly videoBytes: Uint8Array;
   /** Allow overwriting an existing proof video (privileged roles only). */
   readonly replaceExisting?: boolean;
@@ -99,7 +105,9 @@ export interface PackingVideoLookupItem {
   readonly orderId: string;
   readonly orderSn: string;
   readonly shopId: string;
+  readonly shopName?: string;
   readonly channel: string;
+  readonly orderStatus?: string;
   readonly trackingNumber: string | null;
   readonly hasVideo: boolean;
   readonly recordedAtEpochMs: number | null;

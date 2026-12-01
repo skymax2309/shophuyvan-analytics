@@ -21,6 +21,7 @@ import type {
   PackingShopOption,
   PackingOrderRef,
   PackingVideoContentType,
+  PackingVideoType,
   PackingVideoLookupItem,
   PackingVideoLookupQuery,
   PackingVideoLookupResult,
@@ -32,26 +33,66 @@ import type {
 export class PackingError extends Error {
   readonly code: PackingErrorCode;
   readonly httpStatus: 400 | 404 | 409 | 413 | 500;
+  readonly details?: Record<string, unknown>;
 
-  constructor(code: PackingErrorCode, httpStatus: 400 | 404 | 409 | 413 | 500, message: string) {
+  constructor(
+    code: PackingErrorCode,
+    httpStatus: 400 | 404 | 409 | 413 | 500,
+    message: string,
+    details?: Record<string, unknown>
+  ) {
     super(`${code}: ${message}`);
     this.name = 'PackingError';
     this.code = code;
     this.httpStatus = httpStatus;
+    this.details = details;
   }
 }
 
 const MAX_SCOPE_SHOPS = 200;
 const KEY_PREFIX = 'videos/';
 const KEY_TIMESTAMP_PATTERN = /_(\d{13})\.(?:webm|mp4)$/;
+const VALID_VIDEO_TYPES = new Set<PackingVideoType>(['packing', 'unboxing', 'other']);
 
 interface OrderRow {
   readonly id: string;
   readonly order_sn: string;
   readonly shop_id: string;
   readonly channel: string;
+  readonly status?: string;
+  readonly warehouse_status?: string;
+  readonly buyer_name?: string | null;
+  readonly shipping_carrier?: string | null;
   readonly tracking_number: string | null;
   readonly pack_proof_video_key: string | null;
+  readonly shop_name?: string | null;
+}
+
+export function sanitizePackingVideoType(raw?: string | null): PackingVideoType {
+  const clean = String(raw ?? '').trim().toLowerCase() as PackingVideoType;
+  return VALID_VIDEO_TYPES.has(clean) ? clean : 'packing';
+}
+
+/** Normalizes scanned QR URLs or raw barcode text to a single tracking/order token. */
+export function normalizePackingCode(raw: string): string {
+  const cleaned = String(raw ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim();
+  if (!cleaned) return '';
+  const firstLine = cleaned.split(/\r?\n/).map((part) => part.trim()).find(Boolean) ?? '';
+  if (!firstLine) return '';
+  if (/^https?:\/\//i.test(firstLine)) {
+    try {
+      const parsed = new URL(firstLine);
+      for (const param of ['tracking_number', 'order_sn', 'order_id', 'waybill', 'code']) {
+        const val = parsed.searchParams.get(param);
+        if (val && val.trim()) return val.trim();
+      }
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      if (segments.length > 0) return segments[segments.length - 1].trim();
+    } catch {
+      // Fall back to trimmed token if malformed URL.
+    }
+  }
+  return firstLine;
 }
 
 function sanitizeSegment(value: string): string {
@@ -64,6 +105,10 @@ function toOrderRef(row: OrderRow): PackingOrderRef {
     orderSn: row.order_sn,
     shopId: row.shop_id,
     channel: row.channel,
+    status: row.status ?? 'UNKNOWN',
+    warehouseStatus: row.warehouse_status ?? 'UNKNOWN',
+    buyerName: row.buyer_name ?? null,
+    shippingCarrier: row.shipping_carrier ?? null,
     trackingNumber: row.tracking_number ?? null,
     packProofVideoKey: row.pack_proof_video_key ?? null,
   };
@@ -114,7 +159,7 @@ export class PackingProofService implements IPackingRecorderService {
     shopId?: string,
     scopeShopIds: ReadonlyArray<string> | null = null
   ): Promise<PackingOrderRef> {
-    const cleanCode = (code ?? '').trim();
+    const cleanCode = normalizePackingCode(code);
     if (!cleanCode) {
       throw new PackingError('PACK_CODE_REQUIRED', 400, 'Scanned code (tracking number or order_sn) is required.');
     }
@@ -125,34 +170,44 @@ export class PackingProofService implements IPackingRecorderService {
       throw new PackingError('PACK_ORDER_NOT_FOUND', 404, 'Shop scope too large to evaluate.');
     }
 
-    const clauses: string[] = ['(tracking_number = ? OR order_sn = ?)'];
-    const binds: unknown[] = [cleanCode, cleanCode];
+    const scopeClauses: string[] = [];
+    const scopeBinds: unknown[] = [];
     if (shopId && shopId.trim()) {
-      clauses.push('shop_id = ?');
-      binds.push(shopId.trim());
+      scopeClauses.push('shop_id = ?');
+      scopeBinds.push(shopId.trim());
     }
     if (scopeShopIds) {
-      clauses.push(`shop_id IN (${scopePlaceholders(scopeShopIds)})`);
-      binds.push(...scopeShopIds);
+      scopeClauses.push(`shop_id IN (${scopePlaceholders(scopeShopIds)})`);
+      scopeBinds.push(...scopeShopIds);
     }
+    const extraWhere = scopeClauses.length ? ` AND ${scopeClauses.join(' AND ')}` : '';
+    const sql = `SELECT id, order_sn, shop_id, channel, status, warehouse_status, buyer_name, shipping_carrier, tracking_number, pack_proof_video_key
+                 FROM orders WHERE (tracking_number = ? OR order_sn = ?)${extraWhere} LIMIT 10;`;
 
-    const result = await db
-      .prepare(
-        `SELECT id, order_sn, shop_id, channel, tracking_number, pack_proof_video_key
-         FROM orders WHERE ${clauses.join(' AND ')} LIMIT 3;`
-      )
-      .bind(...binds)
-      .all<OrderRow>();
-    const rows = result.results ?? [];
+    let rows = (await db.prepare(sql).bind(cleanCode, cleanCode, ...scopeBinds).all<OrderRow>()).results ?? [];
+    const upperCode = cleanCode.toUpperCase();
+    if (rows.length === 0 && upperCode !== cleanCode) {
+      rows = (await db.prepare(sql).bind(upperCode, upperCode, ...scopeBinds).all<OrderRow>()).results ?? [];
+    }
 
     if (rows.length === 0) {
       throw new PackingError('PACK_ORDER_NOT_FOUND', 404, 'No order matches the scanned code.');
     }
     if (rows.length > 1) {
+      const seen = new Set<string>();
+      const candidateShops: PackingShopOption[] = [];
+      for (const r of rows) {
+        const key = `${r.shop_id}::${r.channel}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const shopName = (await this.getShopName(db, r.shop_id, r.channel)) ?? r.shop_id;
+        candidateShops.push({ shopId: r.shop_id, shopName, channel: r.channel });
+      }
       throw new PackingError(
         'PACK_ORDER_AMBIGUOUS',
         409,
-        'Scanned code matches more than one order; specify shop_id.'
+        'Scanned code matches more than one order; specify shop_id.',
+        { candidateShops }
       );
     }
     return toOrderRef(rows[0]);
@@ -254,6 +309,7 @@ export class PackingProofService implements IPackingRecorderService {
     }
 
     const now = Date.now();
+    const videoType = sanitizePackingVideoType(params.videoType);
     const extension = contentType === 'video/mp4' ? 'mp4' : 'webm';
     const r2Key = this.buildVideoKey(order.shopId, order.orderSn, order.trackingNumber ?? order.orderSn, now, extension);
     const durationSeconds =
@@ -269,6 +325,7 @@ export class PackingProofService implements IPackingRecorderService {
           orderSn: order.orderSn,
           shopId: order.shopId,
           trackingNumber: order.trackingNumber ?? '',
+          videoType,
           operatorId,
           uploadedAt: new Date(now).toISOString(),
           durationSeconds: durationSeconds === null ? '' : String(durationSeconds),
@@ -280,7 +337,7 @@ export class PackingProofService implements IPackingRecorderService {
     }
 
     const videoId = `aud_vid_${order.orderId}_${now}`;
-    const description = `Video ${contentType} ${bytes.length} bytes at ${r2Key}${durationSeconds === null ? '' : ` (${durationSeconds}s)`}`;
+    const description = `Video [${videoType}] ${contentType} ${bytes.length} bytes at ${r2Key}${durationSeconds === null ? '' : ` (${durationSeconds}s)`}`;
 
     const linkStmt = db
       .prepare(
@@ -469,32 +526,34 @@ export class PackingProofService implements IPackingRecorderService {
       return { items: [], total: 0, page, limit };
     }
 
-    const clauses: string[] = ['pack_proof_video_key IS NOT NULL'];
+    const clauses: string[] = ['o.pack_proof_video_key IS NOT NULL'];
     const binds: unknown[] = [];
     if (query.shopId && query.shopId.trim()) {
-      clauses.push('shop_id = ?');
+      clauses.push('o.shop_id = ?');
       binds.push(query.shopId.trim());
     }
     if (query.scopeShopIds) {
-      clauses.push(`shop_id IN (${scopePlaceholders(query.scopeShopIds)})`);
+      clauses.push(`o.shop_id IN (${scopePlaceholders(query.scopeShopIds)})`);
       binds.push(...query.scopeShopIds);
     }
-    const search = (query.search ?? '').trim();
+    const search = normalizePackingCode(query.search ?? '');
     if (search) {
       const like = `${escapeLike(search)}%`;
-      clauses.push("(order_sn LIKE ? ESCAPE '\\' OR tracking_number LIKE ? ESCAPE '\\')");
+      clauses.push("(o.order_sn LIKE ? ESCAPE '\\' OR o.tracking_number LIKE ? ESCAPE '\\')");
       binds.push(like, like);
     }
     const where = clauses.join(' AND ');
 
     const countRow = await db
-      .prepare(`SELECT COUNT(*) AS total FROM orders WHERE ${where};`)
+      .prepare(`SELECT COUNT(*) AS total FROM orders o WHERE ${where};`)
       .bind(...binds)
       .first<{ total: number }>();
     const rows = await db
       .prepare(
-        `SELECT id, order_sn, shop_id, channel, tracking_number, pack_proof_video_key
-         FROM orders WHERE ${where} ORDER BY updated_at DESC LIMIT ? OFFSET ?;`
+        `SELECT o.id, o.order_sn, o.shop_id, o.channel, o.status, o.tracking_number, o.pack_proof_video_key, s.shop_name
+         FROM orders o
+         LEFT JOIN shops s ON s.shop_id = o.shop_id AND s.channel = o.channel
+         WHERE ${where} ORDER BY o.updated_at DESC LIMIT ? OFFSET ?;`
       )
       .bind(...binds, limit, offset)
       .all<OrderRow>();
@@ -506,7 +565,9 @@ export class PackingProofService implements IPackingRecorderService {
         orderId: row.id,
         orderSn: row.order_sn,
         shopId: row.shop_id,
+        shopName: row.shop_name ?? row.shop_id,
         channel: row.channel,
+        orderStatus: row.status ?? 'UNKNOWN',
         trackingNumber: row.tracking_number ?? null,
         hasVideo: key !== null,
         recordedAtEpochMs: stamp ? Number(stamp) : null,

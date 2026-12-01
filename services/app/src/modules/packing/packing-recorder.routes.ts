@@ -17,7 +17,7 @@ import {
   StandardErrorCodes,
 } from '../../../../../packages/contracts/api-envelope.contract.ts';
 import { PACKING_VIDEO_MAX_BYTES } from './packing-recorder.contract.ts';
-import { PackingError } from './packing-proof.service.ts';
+import { PackingError, sanitizePackingVideoType } from './packing-proof.service.ts';
 import type { PackingProofService } from './packing-proof.service.ts';
 
 export type PackingRouteVariables = { staffClaims?: StaffJwtClaims };
@@ -57,7 +57,10 @@ function fail(c: PackingContext, deps: PackingRouteDeps, err: unknown): Response
           : err.httpStatus === 500
             ? StandardErrorCodes.INTERNAL_ERROR
             : StandardErrorCodes.BAD_REQUEST;
-    return c.json(createErrorResponse(code, err.message, { packingCode: err.code }), err.httpStatus);
+    return c.json(
+      createErrorResponse(code, err.message, { ...(err.details ?? {}), packingCode: err.code }),
+      err.httpStatus
+    );
   }
   if (deps.isForbiddenError(err)) {
     return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, (err as Error).message), 403);
@@ -98,7 +101,7 @@ export function createPackingRoutes(deps: PackingRouteDeps) {
       const claims = requireClaims(c);
       if (!claims) return unauthorized(c);
       const env = validateCloudflareEnv(c.env);
-      const shopId = c.req.query('shop_id');
+      const shopId = c.req.query('shop_id') || undefined;
       deps.enforceRbac(c, { shopId, allowedRoles: VIEW_ROLES });
 
       const order = await deps.service.resolveOrder(env.DB, c.req.query('code') ?? '', shopId, shopScope(claims));
@@ -106,6 +109,9 @@ export function createPackingRoutes(deps: PackingRouteDeps) {
         deps.service.getOrderItems(env.DB, order.orderId),
         deps.service.getShopName(env.DB, order.shopId, order.channel),
       ]);
+      const totalQuantity = items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+      const isMultiItem = items.length > 1 || totalQuantity > 1;
+      const hasCombo = items.some((item) => /combo/i.test(item.itemName) || /combo/i.test(item.sku));
       return c.json(
         createSuccessResponse({
           orderId: order.orderId,
@@ -113,8 +119,15 @@ export function createPackingRoutes(deps: PackingRouteDeps) {
           shopId: order.shopId,
           shopName: shopName ?? order.shopId,
           channel: order.channel,
+          status: order.status,
+          warehouseStatus: order.warehouseStatus,
+          buyerName: order.buyerName,
+          shippingCarrier: order.shippingCarrier,
           trackingNumber: order.trackingNumber,
           hasVideo: order.packProofVideoKey !== null,
+          totalQuantity,
+          isMultiItem,
+          hasCombo,
           items,
         })
       );
@@ -144,6 +157,7 @@ export function createPackingRoutes(deps: PackingRouteDeps) {
       const videoBytes = new Uint8Array(await c.req.arrayBuffer());
 
       const durationMs = Number(c.req.query('duration_ms'));
+      const videoType = sanitizePackingVideoType(c.req.query('video_type'));
       const result = await deps.service.uploadPackingVideo(
         evidenceBucket(env),
         env.DB,
@@ -151,6 +165,7 @@ export function createPackingRoutes(deps: PackingRouteDeps) {
           code: c.req.query('code') ?? '',
           shopId,
           durationSeconds: Number.isFinite(durationMs) && c.req.query('duration_ms') ? durationMs / 1000 : undefined,
+          videoType,
           videoBytes,
           replaceExisting,
           expectedSha256: c.req.query('sha256') ?? undefined,
@@ -165,6 +180,7 @@ export function createPackingRoutes(deps: PackingRouteDeps) {
           orderSn: result.orderSn,
           trackingNumber: result.trackingNumber,
           shopId: result.shopId,
+          videoType,
           contentType: result.contentType,
           fileSizeBytes: result.fileSizeBytes,
           sha256: result.sha256,
