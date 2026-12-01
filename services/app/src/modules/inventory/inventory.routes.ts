@@ -648,6 +648,8 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
       channel:q.channel,shopId:q.shopId,afterItemId:q.afterItemId,afterVariantId:q.afterVariantId,
       includeStale: q.includeStale === 'false' || q.includeStale === '0' ? false : true,
       limit:q.limit===undefined?undefined:Number(q.limit),
+      search:q.search,
+      mappingState:q.mappingState,
     });
   }));
   routes.post('/catalog/retire-stale', c=>poolRequest(c,async(db,actor)=>

@@ -950,10 +950,21 @@ test('TC-R39-INV-UI-03: variant SKU recipe builder enforces mutually exclusive T
 
   await harness.controller.init();
   await harness.controller.setWorkspace('recipes');
-  harness.controller.setRecipeTargetField('itemId', 'ITEM-1');
-  harness.controller.setRecipeTargetField('variantId', 'VAR-NEW');
-  await harness.controller.loadRecipe();
+  assert.equal(harness.controller.getState().workspace, 'catalog', 'Legacy recipes route must redirect cleanly into integrated catalog workspace');
+  await harness.controller.bindCatalogVariantToRecipe('shopee', '100001', 'ITEM-1', 'VAR-NEW');
+  assert.equal(harness.controller.getState().recipes.modalOpen, true, 'Binding catalog variant must open integrated mapping modal inside catalog');
+  assert.ok(harness.getRootHtml().includes('id="r35-catalog-mapping-modal"'));
   assert.ok(harness.getRootHtml().includes('PENDING_MAPPING'));
+  assert.ok(harness.getRootHtml().includes('Phân loại:'));
+
+  // Test interactive SKU picker, mode toggle, qty stepper & copy-into-editor (preview only, 0 writes)
+  harness.controller.setMappingModalComboMode(true);
+  assert.equal(harness.controller.getState().recipes.isCombo, true);
+  harness.controller.pickWarehouseSkuForRecipe('K74');
+  harness.controller.stepRecipeRowQty(0, 2);
+  assert.equal(harness.controller.getState().recipes.components[0].masterSku, 'K74');
+  assert.equal(harness.controller.getState().recipes.components[0].quantity, '3');
+  harness.controller.updateRecipeRow(0, 'quantity', '1');
 
   // Copy into editor (preview only, 0 writes)
   const writesBeforeCopy = harness.calls.filter(c => c.method === 'POST' && c.url === '/api/v1/inventory/recipes').length;
@@ -961,6 +972,10 @@ test('TC-R39-INV-UI-03: variant SKU recipe builder enforces mutually exclusive T
   const writesAfterCopy = harness.calls.filter(c => c.method === 'POST' && c.url === '/api/v1/inventory/recipes').length;
   assert.equal(writesBeforeCopy, writesAfterCopy, 'Copy recipe must NEVER write automatically');
   assert.ok(harness.getRootHtml().includes('CHƯA LƯU'));
+  harness.controller.closeCatalogMappingModal();
+  assert.equal(harness.controller.getState().recipes.modalOpen, false);
+  await harness.controller.bindCatalogVariantToRecipe('shopee', '100001', 'ITEM-1', 'VAR-NEW');
+  await harness.controller.copyRecipeFrom({ channel: 'shopee', shopId: '100001', itemId: 'ITEM-1', variantId: 'VAR-SRC' });
 
   // Preview TOTAL, POOL, and SHOP — verify mutual exclusion
   harness.controller.setRecipePreviewField('requestedSets', '5');
@@ -1725,12 +1740,35 @@ test('TC-R39-INV-UI-09: Danh mục Sàn & Mapping SKU tab loads cursor-paginated
   assert.ok(catCalls[1].url.includes('afterItemId=9002&afterVariantId=90021'));
   assert.ok(harness.getRootHtml().includes('Sản phẩm trang 2'));
 
-  // Quick bind-to-recipe switches workspace & pre-fills target identity
+  // Integrated bind-to-recipe keeps user in catalog workspace and opens mapping modal with target identity
   await harness.controller.bindCatalogVariantToRecipe('shopee', '100001', '9003', '90031');
   const st = harness.controller.getState();
-  assert.equal(st.workspace, 'recipes');
+  assert.equal(st.workspace, 'catalog');
+  assert.equal(st.recipes.modalOpen, true);
   assert.equal(st.recipes.target.itemId, '9003');
   assert.equal(st.recipes.target.variantId, '90031');
+  const modalHtml = harness.getRootHtml();
+  assert.ok(modalHtml.includes('id="r35-catalog-mapping-modal"'));
+  assert.ok(modalHtml.includes('id="r35-sku-picker-input"'));
+  assert.ok(modalHtml.includes('id="r35-btn-recipe-save-activate"'));
+  assert.ok(modalHtml.includes('id="r35-catalog-search-input"'));
+  assert.ok(modalHtml.includes('Phân loại:'));
+
+  // Verify live catalog search sends ?search= parameter cleanly
+  harness.controller.onCatalogSearchInput('Đầu vòi');
+  await harness.controller.runCatalogSearchNow(false);
+  const searchCalls = harness.calls.filter(c => c.method === 'GET' && c.url.includes('/api/v1/inventory/catalog?') && c.url.includes('search='));
+  assert.equal(searchCalls.length, 1);
+
+  // P1-2.1 regression: closeModals() (Escape) must cleanly close mapping modal
+  harness.controller.closeModals();
+  assert.equal(harness.controller.getState().recipes.modalOpen, false);
+
+  // P1-2.4 regression: opening unlinked variant 9003/90031 with externalSku SHP-ACT-01 triggers SKU picker search even when products seeded
+  await harness.controller.bindCatalogVariantToRecipe('shopee', '100001', '9003', '90031');
+  await new Promise(r => setTimeout(r, 15));
+  assert.ok(harness.calls.some(c => c.method === 'GET' && c.url.includes('/api/v1/inventory/products?') && c.url.includes('search=SHP-ACT-01')));
+  harness.controller.closeModals();
 });
 
 test('TC-R39-INV-UI-10: Pools workspace supports dynamic Tổng kho/pool/Chưa phân bổ filter, expandable breakdown, Rename (409 conflict), and Archive (409 POOL_IN_USE)', async () => {
@@ -3822,7 +3860,7 @@ test('TC-R39-INV-SLICE1-01: ShipXanh product grid default, table toggle, collaps
   desk.controller.toggleAdvancedTools(true);
   html = desk.getRootHtml();
   assert.ok(html.includes('id="r35-advanced-tools-bar"'));
-  assert.ok(html.includes('id="r35-ws-catalog"') && html.includes('id="r35-ws-pools"') && html.includes('id="r35-ws-recipes"') && html.includes('id="r35-btn-sync-status"'));
+  assert.ok(html.includes('id="r35-ws-catalog"') && html.includes('id="r35-ws-pools"') && !html.includes('id="r35-ws-recipes"') && html.includes('id="r35-btn-sync-status"'));
   desk.controller.toggleAdvancedTools(false);
   assert.ok(!desk.getRootHtml().includes('id="r35-advanced-tools-bar"'));
 
@@ -4154,13 +4192,14 @@ test('TC-R39-INV-SLICE1C: mobile 390px renders 0 <table> across catalog/alerts/p
   assert.ok(poolHtml.includes('id="r35-pool-allocations-mobile-list"'));
   assert.ok(!poolHtml.includes('<table'), 'Mobile pools allocations must render 0 <table>');
 
-  // 4. Recipes picklist mobile cards + 0 <table>
-  await hMob.controller.setWorkspace('recipes');
+  // 4. Integrated catalog mapping modal + picklist mobile cards + 0 <table>
+  await hMob.controller.bindCatalogVariantToRecipe('shopee', 'sp-shop-1', '901', '1');
   hMob.controller.updateRecipeRow(0, 'masterSku', 'SKU-OK');
   await hMob.controller.previewRecipe();
   const recipeHtml = hMob.getRootHtml();
+  assert.ok(recipeHtml.includes('id="r35-catalog-mapping-modal"'));
   assert.ok(recipeHtml.includes('id="r35-recipe-picklist-mobile-list"'));
-  assert.ok(!recipeHtml.includes('<table'), 'Mobile recipes picklist must render 0 <table>');
+  assert.ok(!recipeHtml.includes('<table'), 'Mobile catalog mapping modal & picklist must render 0 <table>');
 
   // Round 2 checks: desktop hides activate on STALE drafts, quickCreate sends createOnly & CSS covers 1024px tablet
   assert.ok(apiCalls.some(c => c.method === 'POST' && c.url === '/api/v1/inventory/products' && c.body?.createOnly === true));

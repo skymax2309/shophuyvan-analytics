@@ -9,49 +9,24 @@
 
   function createInitialState() {
     return {
-      workspace: 'products',
-      viewMode: 'grid',
-      advancedOpen: false,
-      activePools: [],
+      workspace: 'products', viewMode: 'grid', advancedOpen: false, activePools: [],
       quickEditAlloc: { sku: '', reserved: 0, pools: [], shared: 0, touchedPools: false },
-      tab: 'all',
-      search: '',
-      category: 'all',
-      page: 1,
-      pageSize: 20,
-      total: 0,
+      tab: 'all', search: '', category: 'all', page: 1, pageSize: 20, total: 0,
       tabCounts: { all: 0, active: 0, warning: 0, out: 0, hidden: 0 },
-      products: [],
-      categories: [],
-      loading: false,
-      _loaded: false,
-      error: null,
-      lastLoadedAt: null,
-      requestSeq: 0,
-      productsAbortCtrl: null,
-      selectedSkus: new Set(),
-      lastBatchId: null,
-      lastPreviewToken: null,
+      products: [], categories: [], loading: false, _loaded: false, error: null,
+      lastLoadedAt: null, requestSeq: 0, productsAbortCtrl: null,
+      selectedSkus: new Set(), lastBatchId: null, lastPreviewToken: null,
       inlineAlertEdit: null,
       inlineImageEdit: null,
       stocktakeExporting: false,
       stocktakeMsg: null,
       catalog: {
-        loaded: false,
-        loading: false,
-        shopsLoaded: false,
-        shops: [],
-        channelFilter: 'all',
-        shopKey: '',
-        mappingFilter: 'ALL',
-        items: [],
-        nextCursor: null,
-        pageIndex: 1,
-        error: null,
-        notice: null,
-        activatingKey: null,
-        retirePending: null,
-        retiring: false,
+        loaded: false, loading: false, shopsLoaded: false, shops: [],
+        channelFilter: 'all', shopKey: '', mappingFilter: 'ALL',
+        search: '', searchDraft: '', items: [], masterSkuMeta: {},
+        nextCursor: null, pageIndex: 1, error: null, notice: null,
+        activatingKey: null, retirePending: null, retiring: false,
+        requestSeq: 0, abortCtrl: null,
       },
       ledger: {
         loaded: false,
@@ -80,100 +55,40 @@
         },
       },
       periodReport: {
-        sku: '',
-        from: '',
-        to: '',
-        loading: false,
-        loaded: false,
-        status: 'idle',
-        data: null,
-        error: null,
-        errorCode: null,
-        needsLogin: false,
-        requestSeq: 0,
-        abortCtrl: null,
-        mobileFilterOpen: false,
-        loadedFilterKey: '',
+        sku: '', from: '', to: '', loading: false, loaded: false, status: 'idle',
+        data: null, error: null, errorCode: null, needsLogin: false, requestSeq: 0,
+        abortCtrl: null, mobileFilterOpen: false, loadedFilterKey: '',
       },
       alerts: {
-        loaded: false,
-        loading: false,
-        filter: 'ALL',
-        items: [],
-        scanned: 0,
-        nextCursor: null,
-        error: null,
-        editingSku: null,
-        editValue: '',
-        expectedThreshold: 0,
-        savingSku: null,
-        notice: null,
-        opError: null,
+        loaded: false, loading: false, filter: 'ALL', items: [], scanned: 0,
+        nextCursor: null, error: null, editingSku: null, editValue: '',
+        expectedThreshold: 0, savingSku: null, notice: null, opError: null,
       },
       pools: {
-        loaded: false,
-        loading: false,
-        items: [],
-        nextCursor: null,
-        error: null,
-        scopeFilter: 'ALL',
-        expandedPoolIds: {},
-        newName: '',
-        newOpId: makeOperationId('pool_create'),
-        creating: false,
-        notice: null,
-        formError: null,
-        renamingPoolId: null,
-        renameValue: '',
-        renameOpId: makeOperationId('pool_rename'),
-        renameSaving: false,
-        renameError: null,
-        archivingPoolId: null,
-        archiveOpId: makeOperationId('pool_archive'),
-        archiveSubmitting: false,
-        archiveError: null,
-        selectedSku: '',
-        allocLoading: false,
-        allocation: null,
-        allocError: null,
+        loaded: false, loading: false, items: [], nextCursor: null, error: null,
+        scopeFilter: 'ALL', expandedPoolIds: {}, newName: '',
+        newOpId: makeOperationId('pool_create'), creating: false, notice: null, formError: null,
+        renamingPoolId: null, renameValue: '', renameOpId: makeOperationId('pool_rename'),
+        renameSaving: false, renameError: null, archivingPoolId: null,
+        archiveOpId: makeOperationId('pool_archive'), archiveSubmitting: false, archiveError: null,
+        selectedSku: '', allocLoading: false, allocation: null, allocError: null,
         transfer: {
-          fromPoolId: '',
-          toPoolId: '',
-          quantity: '1',
-          confirmed: false,
-          opId: makeOperationId('pool_xfer'),
-          submitting: false,
-          error: null,
-          notice: null,
+          fromPoolId: '', toPoolId: '', quantity: '1', confirmed: false,
+          opId: makeOperationId('pool_xfer'), submitting: false, error: null, notice: null,
         },
       },
       recipes: {
-        shopsLoaded: false,
-        shopsLoading: false,
-        shops: [],
-        shopsError: null,
-        mappingsLoaded: false,
-        mappings: [],
+        shopsLoaded: false, shopsLoading: false, shops: [], shopsError: null,
         target: { channel: '', shopId: '', itemId: '', variantId: '' },
-        recipeLoading: false,
-        recipeError: null,
-        loadedRecipe: null,
-        stateLabel: 'PENDING_MAPPING',
-        expectedVersion: 0,
+        modalOpen: false, isCombo: false, targetMeta: null, _reqSeq: 0,
+        recipeLoading: false, recipeError: null, loadedRecipe: null,
+        stateLabel: 'PENDING_MAPPING', expectedVersion: 0,
         components: [{ masterSku: '', quantity: '1' }],
         opId: makeOperationId('recipe_save'),
-        previewScope: 'TOTAL',
-        previewPoolId: '',
-        previewShopKey: '',
-        requestedSets: '1',
-        previewLoading: false,
-        previewResult: null,
-        previewError: null,
+        previewScope: 'TOTAL', previewPoolId: '', previewShopKey: '',
+        requestedSets: '1', previewLoading: false, previewResult: null, previewError: null,
         copySource: { open: false, channel: '', shopId: '', itemId: '', variantId: '', loading: false, error: null },
-        saving: false,
-        activating: false,
-        saveNotice: null,
-        saveError: null,
+        saving: false, activating: false, saveNotice: null, saveError: null,
       },
       shopPools: {
         loaded: false,
@@ -590,9 +505,12 @@
 
   function resetRecipeTargetDraft(state) {
     const rc = state.recipes;
+    rc._reqSeq = (rc._reqSeq || 0) + 1;
+    rc.recipeLoading = false;
     rc.loadedRecipe = null;
     rc.expectedVersion = 0;
     rc.stateLabel = 'PENDING_MAPPING';
+    rc.components = [{ masterSku: '', quantity: '1' }];
     rc.recipeError = null;
     rc.saveError = null;
     rc.saveNotice = null;
@@ -613,6 +531,8 @@
   function createApiActions(deps) {
     const state = deps.state;
     const renderView = deps.renderView;
+    const errMsg = (r, fb) => extractErrorInfo(r, fb).message;
+    const safeErr = (r, fb) => sanitizeOperatorText(errMsg(r, fb), fb);
 
     async function loadData(loadOpts) {
       const reqSeq = ++state.requestSeq;
@@ -849,7 +769,7 @@
               rc.previewShopKey = `${rc.shops[0].channel || ''}::${rc.shops[0].shop_id || rc.shops[0].shopId || ''}`;
             }
           } else {
-            rc.shopsError = extractErrorInfo(res, 'Không tải được danh sách shop.').message;
+            rc.shopsError = errMsg(res, 'Không tải được danh sách shop.');
           }
         } catch (err) {
           rc.shopsError = (err && err.message) || 'Lỗi kết nối khi tải danh sách shop.';
@@ -857,25 +777,21 @@
           rc.shopsLoading = false;
         }
       }
-      if (!rc.mappingsLoaded) {
-        try {
-          const res = await apiRequest('GET', '/api/v1/inventory/mappings?limit=50');
-          if (res && res.ok) {
-            const d = unwrapData(res) || {};
-            rc.mappings = Array.isArray(d.mappings) ? d.mappings : [];
-            rc.mappingsLoaded = true;
-          }
-        } catch (_) {}
-      }
       renderView();
     }
 
     async function fetchCatalogVariantsPage(cursor) {
       const cat = state.catalog;
+      const reqSeq = ++cat.requestSeq;
+      if (cat.abortCtrl) { try { cat.abortCtrl.abort(); } catch (_) {} }
+      const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+      cat.abortCtrl = abortCtrl;
       const parts = String(cat.shopKey || '').split('::');
       const ch = parts.length >= 2 ? parts[0] : '';
       const sid = parts.length >= 2 ? parts.slice(1).join('::') : '';
       if (!ch || !sid) {
+        cat.loading = false;
+        cat.abortCtrl = null;
         cat.items = [];
         cat.nextCursor = null;
         renderView();
@@ -887,25 +803,33 @@
       renderView();
       try {
         const qsParts = [`channel=${encodeURIComponent(ch)}`, `shopId=${encodeURIComponent(sid)}`, 'limit=50'];
+        if (cat.search) qsParts.push(`search=${encodeURIComponent(cat.search)}`);
+        if (cat.mappingFilter && cat.mappingFilter !== 'ALL') qsParts.push(`mappingState=${encodeURIComponent(cat.mappingFilter)}`);
         if (cursor && cursor.afterItemId && cursor.afterVariantId) {
           qsParts.push(`afterItemId=${encodeURIComponent(cursor.afterItemId)}`);
           qsParts.push(`afterVariantId=${encodeURIComponent(cursor.afterVariantId)}`);
         }
-        const res = await apiRequest('GET', `/api/v1/inventory/catalog?${qsParts.join('&')}`);
+        const res = await apiRequest('GET', `/api/v1/inventory/catalog?${qsParts.join('&')}`, abortCtrl ? { signal: abortCtrl.signal } : undefined);
+        if (reqSeq !== cat.requestSeq) return;
         if (res && res.ok) {
           const d = unwrapData(res) || {};
           cat.items = Array.isArray(d.items) ? d.items : [];
+          cat.masterSkuMeta = d.masterSkuMeta || {};
           cat.nextCursor = d.nextCursor || null;
           if (cursor) cat.pageIndex += 1;
           cat.loaded = true;
         } else {
-          cat.error = sanitizeOperatorText(extractErrorInfo(res, 'Không tải được danh mục sản phẩm sàn.').message, 'Không tải được danh mục sản phẩm sàn.');
+          cat.error = safeErr(res, 'Không tải được danh mục sản phẩm sàn.');
         }
-      } catch (_) {
+      } catch (err) {
+        if (reqSeq !== cat.requestSeq || (err && err.name === 'AbortError')) return;
         cat.error = 'Mất kết nối máy chủ khi tải danh mục sản phẩm sàn.';
       } finally {
-        cat.loading = false;
-        renderView();
+        if (reqSeq === cat.requestSeq) {
+          if (cat.abortCtrl === abortCtrl) cat.abortCtrl = null;
+          cat.loading = false;
+          renderView();
+        }
       }
     }
 
@@ -964,7 +888,7 @@
           }
           cat.notice = `Đã kích hoạt công thức ACTIVE (v${actVer}) cho biến thể ${iid}/${vid}.`;
         } else {
-          cat.error = sanitizeOperatorText(extractErrorInfo(res, 'Không kích hoạt được công thức.').message, 'Không kích hoạt được công thức.');
+          cat.error = safeErr(res, 'Không kích hoạt được công thức.');
         }
       } catch (_) {
         cat.error = 'Mất kết nối máy chủ khi kích hoạt công thức.';
@@ -1001,7 +925,7 @@
           rc.saveNotice = `Đã kích hoạt công thức biến thể lên trạng thái ACTIVE (v${actVer}).`;
           state.catalog.loaded = false;
         } else {
-          rc.saveError = extractErrorInfo(res, 'Kích hoạt công thức thất bại.').message;
+          rc.saveError = errMsg(res, 'Kích hoạt công thức thất bại.');
         }
       } catch (_) {
         rc.saveError = 'Mất kết nối máy chủ khi kích hoạt công thức.';
@@ -1039,7 +963,7 @@
           cat.notice = `Đã đánh dấu lỗi thời / ngừng bán (${formatNum(retiredCount)} biến thể sàn). SKU vật lý trong kho vẫn được giữ nguyên.`;
           if (rp.mode === 'shop') await fetchCatalogVariantsPage(null);
         } else {
-          cat.error = sanitizeOperatorText(extractErrorInfo(res, 'Không thể đánh dấu danh mục lỗi thời.').message, 'Không thể đánh dấu danh mục lỗi thời.');
+          cat.error = safeErr(res, 'Không thể đánh dấu danh mục lỗi thời.');
         }
       } catch (_) {
         cat.error = 'Mất kết nối máy chủ khi đánh dấu danh mục lỗi thời.';
@@ -1051,12 +975,14 @@
 
     async function loadRecipe() {
       const rc = state.recipes;
+      const reqSeq = rc._reqSeq = (rc._reqSeq || 0) + 1;
       const t = rc.target;
       const ch = String(t.channel || '').trim();
       const sid = String(t.shopId || '').trim();
       const iid = String(t.itemId || '').trim();
       const vid = String(t.variantId || '').trim();
       if (!ch || !sid || !iid || !vid) {
+        rc.recipeLoading = false;
         rc.recipeError = 'Cần nhập đầy đủ Sàn, Shop ID, Item ID và Variant ID.';
         renderView();
         return;
@@ -1069,6 +995,7 @@
       try {
         const qs = `?channel=${encodeURIComponent(ch)}&shopId=${encodeURIComponent(sid)}&itemId=${encodeURIComponent(iid)}&variantId=${encodeURIComponent(vid)}`;
         const res = await apiRequest('GET', `/api/v1/inventory/recipes${qs}`);
+        if (reqSeq !== rc._reqSeq) return;
         if (res && res.ok) {
           const d = unwrapData(res) || {};
           rc.loadedRecipe = d.recipe || null;
@@ -1082,13 +1009,16 @@
           rc.opId = makeOperationId('recipe_save');
           state.catalog.loaded = false;
         } else {
-          rc.recipeError = extractErrorInfo(res, 'Không tải được công thức biến thể.').message;
+          rc.recipeError = errMsg(res, 'Không tải được công thức biến thể.');
         }
       } catch (err) {
+        if (reqSeq !== rc._reqSeq) return;
         rc.recipeError = (err && err.message) || 'Lỗi kết nối khi tải công thức.';
       } finally {
-        rc.recipeLoading = false;
-        renderView();
+        if (reqSeq === rc._reqSeq) {
+          rc.recipeLoading = false;
+          renderView();
+        }
       }
     }
 
@@ -1122,7 +1052,7 @@
             rc.saveError = null;
           }
         } else {
-          rc.copySource.error = extractErrorInfo(res, 'Không đọc được công thức nguồn.').message;
+          rc.copySource.error = errMsg(res, 'Không đọc được công thức nguồn.');
         }
       } catch (err) {
         rc.copySource.error = (err && err.message) || 'Lỗi kết nối khi sao chép công thức.';
@@ -1177,7 +1107,7 @@
         if (res && res.ok) rc.previewResult = unwrapData(res);
         else {
           rc.previewResult = null;
-          rc.previewError = extractErrorInfo(res, 'Không xem trước được công thức.').message;
+          rc.previewError = errMsg(res, 'Không xem trước được công thức.');
         }
       } catch (err) {
         rc.previewResult = null;
@@ -1231,7 +1161,7 @@
           rc.opId = makeOperationId('recipe_save');
           state.catalog.loaded = false;
         } else {
-          rc.saveError = extractErrorInfo(res, 'Lưu công thức biến thể thất bại.').message;
+          rc.saveError = errMsg(res, 'Lưu công thức biến thể thất bại.');
         }
       } catch (err) {
         rc.saveError = (err && err.message) || 'Lỗi kết nối khi lưu công thức.';
@@ -1320,23 +1250,11 @@
     }
 
     return {
-      loadData,
-      fetchStockAlertsPage,
-      submitThresholdUpdate,
-      fetchPoolsPage,
-      fetchPoolAllocations,
-      ensureRecipeShopsAndPools,
-      ensureCatalogWorkspaceLoaded,
-      fetchCatalogVariantsPage,
-      activateCatalogRecipe,
-      activateCurrentRecipe,
-      confirmRetireStaleCatalog,
-      loadRecipe,
-      copyRecipeFrom,
-      previewRecipe,
-      saveRecipe,
-      submitPoolTransfer,
-      createPool,
+      loadData, fetchStockAlertsPage, submitThresholdUpdate, fetchPoolsPage,
+      fetchPoolAllocations, ensureRecipeShopsAndPools, ensureCatalogWorkspaceLoaded,
+      fetchCatalogVariantsPage, activateCatalogRecipe, activateCurrentRecipe,
+      confirmRetireStaleCatalog, loadRecipe, copyRecipeFrom, previewRecipe,
+      saveRecipe, submitPoolTransfer, createPool,
     };
   }
 
@@ -1346,8 +1264,7 @@
     const resv = Math.max(0, toFiniteNumber(p.reservedQuantity ?? p.reserved_quantity, 0));
     s.quickEditAlloc = { sku: p.sku, origStock: phys, reserved: resv, pools: [], shared: 0, touchedPools: false };
     if (!box) return;
-    const map0 = {};
-    let sum0 = 0;
+    const map0 = {}; let sum0 = 0;
     (p.poolBalances || []).forEach(b => { const q = Number(b.quantity || 0); map0[b.poolId] = q; sum0 += q; });
     const draw = (m, sh, rv, tot) => {
       if (tot !== undefined) s.quickEditAlloc.origStock = tot;
@@ -1361,8 +1278,7 @@
     req('GET', `/api/v1/inventory/pool-allocations?masterSku=${encodeURIComponent(p.sku)}`).then(r => {
       const m = el('r35-modal-inventory-quick-edit'), o = el('r35-edit-orig-sku');
       if (!r || !r.ok || !r.json || !r.json.data || !m || m.style.display === 'none' || (o && o.value) !== p.sku || s.quickEditAlloc.touchedPools) return;
-      const d = r.json.data, lm = {};
-      let lsum = 0;
+      const d = r.json.data, lm = {}; let lsum = 0;
       (d.allocations || []).forEach(a => { const q = Number(a.quantity || 0); lm[a.poolId] = q; lsum += q; });
       const lr = toFiniteNumber(d.reserved, resv), lp = toFiniteNumber(d.physical, phys);
       draw(lm, Math.max(0, toFiniteNumber(d.unallocatedAvailable, lp - lr - lsum)), lr, lp);

@@ -333,47 +333,109 @@ export class SkuMappingService {
   }
 
   /** Bounded keyset read for the mapping UI. Surfaces DRAFT, ACTIVE, PENDING_MAPPING and STALE/RETIRED states. */
-  async listCatalogVariants(db:D1Database,input:{channel:string;shopId:string;afterItemId?:string;afterVariantId?:string;limit?:number;includeStale?:boolean}){
+  async listCatalogVariants(db:D1Database,input:{channel:string;shopId:string;afterItemId?:string;afterVariantId?:string;limit?:number;includeStale?:boolean;search?:string;mappingState?:string}){
     const channel=exactIdentifier(input.channel,'channel'),shopId=exactIdentifier(input.shopId,'shopId');
     const item=input.afterItemId??'',variant=input.afterVariantId??'',limit=input.limit??50;
     const includeStale=input.includeStale!==false;
+    const rawMappingState=input.mappingState===undefined||input.mappingState===null||input.mappingState===''
+      ?'ALL':String(input.mappingState).trim().toUpperCase();
+    const searchTrimmed=typeof input.search==='string'?input.search.trim().slice(0,120):'';
     if(!['shopee','lazada','tiktok'].includes(channel)||!Number.isSafeInteger(limit)||limit<1||limit>100||
+      !['ALL','PENDING_MAPPING','DRAFT','ACTIVE','STALE'].includes(rawMappingState)||
       ((item===''||variant==='')?(item!==''||variant!==''):(!/^\d{1,64}$/.test(item)||!/^\d{1,64}$/.test(variant))))
       throw new RecipeValidationError('CATALOG_PAGE_INVALID','Invalid catalog list cursor.');
     try{
-      const staleFilter = includeStale ? '' : ' AND c.retired_at IS NULL';
+      const staleSqlExclusion = buildStaleCatalogStatusExclusionSql('c');
+      const extraClauses: string[] = [];
+      const extraBinds: unknown[] = [];
+      if (!includeStale) extraClauses.push('c.retired_at IS NULL');
+      if (rawMappingState === 'STALE') {
+        extraClauses.push(`(c.retired_at IS NOT NULL OR COALESCE((${staleSqlExclusion}), 1) = 0)`);
+      } else if (rawMappingState === 'ACTIVE') {
+        extraClauses.push(`c.retired_at IS NULL AND COALESCE((${staleSqlExclusion}), 1) = 1 AND a.recipe_version_id IS NOT NULL`);
+      } else if (rawMappingState === 'DRAFT') {
+        extraClauses.push(`c.retired_at IS NULL AND COALESCE((${staleSqlExclusion}), 1) = 1 AND a.recipe_version_id IS NULL AND dr.id IS NOT NULL`);
+      } else if (rawMappingState === 'PENDING_MAPPING') {
+        extraClauses.push(`c.retired_at IS NULL AND COALESCE((${staleSqlExclusion}), 1) = 1 AND a.recipe_version_id IS NULL AND dr.id IS NULL`);
+      }
+      if (searchTrimmed) {
+        const likePattern = `%${searchTrimmed.replace(/[\\%_]/g, '\\$&')}%`;
+        extraClauses.push(`(
+          LOWER(COALESCE(json_extract(c.content_json, '$.title'), '')) LIKE LOWER(?) ESCAPE '\\'
+          OR LOWER(COALESCE(json_extract(c.content_json, '$.variantName'), '')) LIKE LOWER(?) ESCAPE '\\'
+          OR LOWER(COALESCE(json_extract(c.content_json, '$.externalSku'), '')) LIKE LOWER(?) ESCAPE '\\'
+          OR LOWER(c.item_id) LIKE LOWER(?) ESCAPE '\\'
+          OR LOWER(c.variant_id) LIKE LOWER(?) ESCAPE '\\'
+          OR LOWER(COALESCE(mi.sku, '')) LIKE LOWER(?) ESCAPE '\\'
+          OR LOWER(COALESCE(mi.product_name, '')) LIKE LOWER(?) ESCAPE '\\'
+          OR EXISTS (
+            SELECT 1 FROM inventory_variant_recipe_components rc
+            LEFT JOIN inventory rci ON rci.sku = rc.master_sku
+            WHERE (rc.recipe_version_id = a.recipe_version_id OR rc.recipe_version_id = dr.id)
+              AND (LOWER(rc.master_sku) LIKE LOWER(?) ESCAPE '\\' OR LOWER(COALESCE(rci.product_name, '')) LIKE LOWER(?) ESCAPE '\\')
+          )
+        )`);
+        for (let k = 0; k < 9; k += 1) extraBinds.push(likePattern);
+      }
+      const extraFilter = extraClauses.length ? ` AND ${extraClauses.join(' AND ')}` : '';
       const rows=(await db.prepare(`
         SELECT c.item_id,c.variant_id,c.content_json,c.changed_at,c.retired_at,
-         (SELECT MAX(r.version) FROM inventory_variant_recipe_versions r WHERE r.channel=c.channel AND r.shop_id=c.shop_id AND r.item_id=c.item_id AND r.variant_id=c.variant_id) AS draft_version,
+         dr.id AS draft_recipe_version_id,
+         dr.version AS draft_version,
          a.recipe_version_id AS active_recipe_version_id,
          ar.version AS active_version,
          mi.sku AS matched_master_sku
         FROM inventory_catalog_variants c
         LEFT JOIN inventory_active_recipe_versions a ON a.channel=c.channel AND a.shop_id=c.shop_id AND a.item_id=c.item_id AND a.variant_id=c.variant_id
         LEFT JOIN inventory_variant_recipe_versions ar ON ar.id=a.recipe_version_id
+        LEFT JOIN inventory_variant_recipe_versions dr ON dr.channel=c.channel AND dr.shop_id=c.shop_id AND dr.item_id=c.item_id AND dr.variant_id=c.variant_id
+          AND dr.version = (SELECT MAX(r2.version) FROM inventory_variant_recipe_versions r2 WHERE r2.channel=c.channel AND r2.shop_id=c.shop_id AND r2.item_id=c.item_id AND r2.variant_id=c.variant_id)
         LEFT JOIN inventory mi ON mi.sku = CASE WHEN json_type(c.content_json, '$.externalSku') = 'text' THEN TRIM(json_extract(c.content_json, '$.externalSku')) ELSE NULL END
-        WHERE c.channel=? AND c.shop_id=? AND (c.item_id,c.variant_id)>(?,?)${staleFilter}
+        WHERE c.channel=? AND c.shop_id=? AND (c.item_id,c.variant_id)>(?,?)${extraFilter}
         ORDER BY c.item_id,c.variant_id LIMIT ?
-      `).bind(channel,shopId,item,variant,limit+1).all<{
+      `).bind(channel,shopId,item,variant,...extraBinds,limit+1).all<{
         item_id:string;variant_id:string;content_json:string;changed_at:number;retired_at:number|null;
-        draft_version:number|null;active_recipe_version_id:string|null;active_version:number|null;
+        draft_recipe_version_id:string|null;draft_version:number|null;active_recipe_version_id:string|null;active_version:number|null;
         matched_master_sku:string|null;
       }>()).results??[];
       const selected=rows.slice(0,limit),last=selected[selected.length-1];
-      const activeIds=Array.from(new Set(selected.map(r=>r.active_recipe_version_id).filter((id):id is string=>Boolean(id))));
+      const recipeIdsToFetch=Array.from(new Set(
+        selected.flatMap(r=>[r.active_recipe_version_id,r.draft_recipe_version_id]).filter((id):id is string=>Boolean(id))
+      ));
       const componentsByRecipeId=new Map<string,Array<{masterSku:string;quantity:number}>>();
-      if(activeIds.length>0){
-        const ph=activeIds.map(()=>'?').join(',');
-        const compRows=(await db.prepare(
-          `SELECT recipe_version_id,master_sku,quantity FROM inventory_variant_recipe_components WHERE recipe_version_id IN (${ph}) ORDER BY master_sku`
-        ).bind(...activeIds).all<{recipe_version_id:string;master_sku:string;quantity:number}>()).results??[];
-        for(const cr of compRows){
-          const list=componentsByRecipeId.get(cr.recipe_version_id)??[];
-          list.push({masterSku:cr.master_sku,quantity:Number(cr.quantity)});
-          componentsByRecipeId.set(cr.recipe_version_id,list);
+      if(recipeIdsToFetch.length>0){
+        for(let i=0;i<recipeIdsToFetch.length;i+=80){
+          const chunk=recipeIdsToFetch.slice(i,i+80);
+          const ph=chunk.map(()=>'?').join(',');
+          const compRows=(await db.prepare(
+            `SELECT recipe_version_id,master_sku,quantity FROM inventory_variant_recipe_components WHERE recipe_version_id IN (${ph}) ORDER BY master_sku`
+          ).bind(...chunk).all<{recipe_version_id:string;master_sku:string;quantity:number}>()).results??[];
+          for(const cr of compRows){
+            const list=componentsByRecipeId.get(cr.recipe_version_id)??[];
+            list.push({masterSku:cr.master_sku,quantity:Number(cr.quantity)});
+            componentsByRecipeId.set(cr.recipe_version_id,list);
+          }
         }
       }
-      return {channel,shopId,items:selected.map(r=>{
+      const allMasterSkus=Array.from(new Set([
+        ...Array.from(componentsByRecipeId.values()).flat().map(c=>c.masterSku),
+        ...selected.map(r=>r.matched_master_sku).filter((s):s is string=>Boolean(s)),
+      ]));
+      const masterSkuMeta:Record<string,{productName:string;available:number|null}>={};
+      for(let i=0;i<allMasterSkus.length;i+=80){
+        const chunk=allMasterSkus.slice(i,i+80);
+        const ph=chunk.map(()=>'?').join(',');
+        const invRows=(await db.prepare(
+          `SELECT sku,product_name,stock_quantity,reserved_quantity FROM inventory WHERE sku IN (${ph})`
+        ).bind(...chunk).all<{sku:string;product_name:string|null;stock_quantity:number|null;reserved_quantity:number|null}>()).results??[];
+        for(const ir of invRows){
+          masterSkuMeta[ir.sku]={
+            productName:String(ir.product_name??ir.sku),
+            available:Number(ir.stock_quantity??0)-Number(ir.reserved_quantity??0),
+          };
+        }
+      }
+      return {channel,shopId,masterSkuMeta,items:selected.map(r=>{
         const parsed = JSON.parse(r.content_json);
         const isRetired = r.retired_at !== null && r.retired_at !== undefined;
         const isStaleStatus = isStaleMarketplaceStatus(parsed.status);
@@ -391,6 +453,7 @@ export class SkuMappingService {
           activeVersion:r.active_version ?? null,
           activeRecipeVersionId:r.active_recipe_version_id ?? null,
           activeComponents:r.active_recipe_version_id?(componentsByRecipeId.get(r.active_recipe_version_id)??[]):[],
+          draftComponents:r.draft_recipe_version_id?(componentsByRecipeId.get(r.draft_recipe_version_id)??[]):[],
           matchedMasterSku:r.matched_master_sku ?? null,
           recipeState,
           mappingState,

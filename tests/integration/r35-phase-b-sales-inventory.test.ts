@@ -1559,4 +1559,97 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
       rawDb.close();
     }
   });
+
+  it('Catalog search, mappingState filter, draftComponents & masterSkuMeta roundtrip cleanly', async () => {
+    const rawDb = buildTestDb();
+    const d1 = createD1(rawDb);
+    const invSvc = new InventoryService(d1);
+    const ledger = new InventoryLedgerService();
+    const mappingSvc = new SkuMappingService();
+    rawDb.prepare(`
+      INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, created_at, updated_at)
+      VALUES ('shop-search-1', 'shopee', 'sp-search', 'Shopee Search Test', 'ACTIVE', 1700000000000, 1700000000000)
+    `).run();
+    rawDb.prepare(`
+      INSERT INTO inventory (id, sku, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, selling_price, cost_price, updated_at)
+      VALUES
+        ('inv-s1', 'SKU_KEO_50', 'Keo Chống Thấm 50ml', 'A-01', 40, 5, 5, 75000, 30000, 1700000000000),
+        ('inv-s2', 'SKU_VOI_360', 'Vòi Rửa 360 Độ Inox', 'A-02', 22, 2, 5, 45000, 20000, 1700000000000),
+        ('inv-s3', 'SKU_VOI_PRO', 'Vòi Rửa Bản Pro', 'A-03', 10, 0, 5, 69000, 32000, 1700000000000)
+    `).run();
+    await mappingSvc.saveCatalogPage(d1, {
+      channelId: 'shopee',
+      shopId: 'sp-search',
+      hasMore: false,
+      products: [
+        { externalItemId: '501', externalVariantId: '5011', externalSku: 'SKU_KEO_50', title: 'Keo đa năng', variantName: 'Tuýp 50ml', status: 'NORMAL', price: 75000, stockQuantity: 35, stockSource: 'SHOPEE_AVAILABLE', imageUrl: 'https://example.test/501.png' },
+        { externalItemId: '502', externalVariantId: '5021', externalSku: 'COMBO_KEO_2', title: 'Keo siêu dính', variantName: 'Combo 2 tuýp', status: 'NORMAL', price: 140000, stockQuantity: 10, stockSource: 'SHOPEE_AVAILABLE', imageUrl: 'https://example.test/502.png' },
+        { externalItemId: '503', externalVariantId: '5031', externalSku: 'SKU_VOI_360', title: 'Vòi nước bồn rửa', variantName: 'Inox mờ', status: 'NORMAL', price: 45000, stockQuantity: 20, stockSource: 'SHOPEE_AVAILABLE', imageUrl: 'https://example.test/503.png' },
+      ],
+    }, { operationId: 'seed-search-1', expectedRevision: 0, cursor: null });
+    // Variant 502: DRAFT (2x SKU_KEO_50)
+    await mappingSvc.saveVariantRecipe(d1, {
+      channel: 'shopee', shopId: 'sp-search', itemId: '502', variantId: '5021',
+      expectedVersion: 0, operationId: 'op-502-v1',
+      components: [{ masterSku: 'SKU_KEO_50', quantity: 2 }],
+    }, 'owner-1');
+    // Variant 503: ACTIVE v1 (1x SKU_VOI_360), then newer draft v2 (2x SKU_VOI_PRO)
+    await mappingSvc.saveVariantRecipe(d1, {
+      channel: 'shopee', shopId: 'sp-search', itemId: '503', variantId: '5031',
+      expectedVersion: 0, operationId: 'op-503-v1',
+      components: [{ masterSku: 'SKU_VOI_360', quantity: 1 }],
+    }, 'owner-1');
+    await mappingSvc.activateVariantRecipe(d1, {
+      channel: 'shopee', shopId: 'sp-search', itemId: '503', variantId: '5031',
+      version: 1, operationId: 'op-503-act',
+    }, 'owner-1');
+    await mappingSvc.saveVariantRecipe(d1, {
+      channel: 'shopee', shopId: 'sp-search', itemId: '503', variantId: '5031',
+      expectedVersion: 1, operationId: 'op-503-v2',
+      components: [{ masterSku: 'SKU_VOI_PRO', quantity: 2 }],
+    }, 'owner-1');
+
+    const app = new Hono<any>();
+    app.use('*', async (c, next) => {
+      c.set('staffClaims', { sub: 'owner-1', role: 'ADMIN', allowedShopIds: ['*'] });
+      await next();
+    });
+    app.route('/api/v1/inventory', createInventoryRoutes({
+      ledgerService: ledger, inventoryService: invSvc, skuMappingService: mappingSvc,
+      enforceRbac: () => {}, isForbiddenError: () => false,
+    }));
+
+    try {
+      // 1) Search by variantName ("Combo") filters cleanly before LIMIT and returns draftComponents + masterSkuMeta
+      const r1 = await app.request('/api/v1/inventory/catalog?channel=shopee&shopId=sp-search&search=Combo&limit=10', { method: 'GET' }, { DB: d1 });
+      assert.equal(r1.status, 200);
+      const d1Data = (await r1.json() as any).data;
+      assert.equal(d1Data.items.length, 1);
+      assert.equal(d1Data.items[0].externalItemId, '502');
+      assert.deepEqual(d1Data.items[0].draftComponents, [{ masterSku: 'SKU_KEO_50', quantity: 2 }]);
+      assert.equal(d1Data.masterSkuMeta['SKU_KEO_50'].productName, 'Keo Chống Thấm 50ml');
+      assert.equal(d1Data.masterSkuMeta['SKU_KEO_50'].available, 35);
+
+      // 2) Search by linked component SKU ("SKU_VOI_PRO") finds 503 via draft/active component join
+      const r2 = await app.request('/api/v1/inventory/catalog?channel=shopee&shopId=sp-search&search=SKU_VOI_PRO', { method: 'GET' }, { DB: d1 });
+      assert.equal(r2.status, 200);
+      const d2Data = (await r2.json() as any).data;
+      assert.equal(d2Data.items.length, 1);
+      assert.equal(d2Data.items[0].externalItemId, '503');
+      assert.deepEqual(d2Data.items[0].activeComponents, [{ masterSku: 'SKU_VOI_360', quantity: 1 }]);
+      assert.deepEqual(d2Data.items[0].draftComponents, [{ masterSku: 'SKU_VOI_PRO', quantity: 2 }]);
+      assert.equal(d2Data.masterSkuMeta['SKU_VOI_360'].available, 20);
+      assert.equal(d2Data.masterSkuMeta['SKU_VOI_PRO'].available, 10);
+
+      // 3) mappingState=PENDING_MAPPING returns strictly unmapped item 501 with matchedMasterSku meta
+      const r3 = await app.request('/api/v1/inventory/catalog?channel=shopee&shopId=sp-search&mappingState=PENDING_MAPPING', { method: 'GET' }, { DB: d1 });
+      assert.equal(r3.status, 200);
+      const d3Data = (await r3.json() as any).data;
+      assert.equal(d3Data.items.length, 1);
+      assert.equal(d3Data.items[0].externalItemId, '501');
+      assert.equal(d3Data.masterSkuMeta['SKU_KEO_50'].available, 35);
+    } finally {
+      rawDb.close();
+    }
+  });
 });

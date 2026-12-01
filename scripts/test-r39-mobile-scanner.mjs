@@ -2330,3 +2330,225 @@ test('R39-SUITE-12: Executable P1-04 Auth Boot, Teardown Wiring, Byte Parity & 5
   }
   assert.equal(mutationResults.length, 5, 'Must verify all 5 P1-04 mutants killed');
 });
+
+test('ZXing WASM ponyfill fallback + self-hosted vendor assets + iOS warning behavior', async () => {
+  const ponyfillPath = path.join(ROOT, 'apps', 'fe', 'js', 'vendor', 'barcode-detector-ponyfill.min.js');
+  const wasmPath = path.join(ROOT, 'apps', 'fe', 'js', 'vendor', 'zxing_reader.wasm');
+  const scannerPath = path.join(ROOT, 'apps', 'fe', 'js', 'scanner', 'omihub-camera-scanner.js');
+  assert.equal(fs.existsSync(ponyfillPath), true, 'Self-hosted barcode-detector-ponyfill.min.js must exist');
+  assert.equal(fs.existsSync(wasmPath), true, 'Self-hosted zxing_reader.wasm must exist');
+  assert.ok(fs.statSync(ponyfillPath).size > 10_000);
+  assert.ok(fs.statSync(wasmPath).size > 200_000);
+
+  const scannerSrc = fs.readFileSync(scannerPath, 'utf8');
+  assert.equal(/jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com/i.test(scannerSrc), false, 'Scanner must NEVER load decoder assets from external CDNs');
+
+  const vm = await import('node:vm');
+  const runWasmScenario = async (simulateWasmSuccess) => {
+    const elements = {};
+    const appendedScripts = [];
+    const mockCtx = {
+      drawImage() {},
+      getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
+      putImageData() {},
+    };
+    const mockDOM = {
+      hidden: false,
+      addEventListener() {},
+      querySelectorAll: () => [],
+      getElementById(id) {
+        if (!elements[id]) {
+          elements[id] = {
+            id, innerText: '', innerHTML: '', value: '', style: {},
+            classList: { add() {}, remove() {}, contains: () => false },
+            addEventListener() {}, removeEventListener() {},
+            play: async () => {}, pause() {}, setAttribute() {},
+          };
+        }
+        return elements[id];
+      },
+      createElement(tag) {
+        if (tag === 'canvas') {
+          return { width: 0, height: 0, getContext: () => mockCtx };
+        }
+        return {
+          tagName: String(tag).toUpperCase(),
+          src: '', async: false, onload: null, onerror: null,
+        };
+      },
+      head: {
+        appendChild(el) {
+          appendedScripts.push(el);
+          if (simulateWasmSuccess) {
+            mockWin.BarcodeDetectionAPI = {
+              setZXingModuleOverrides(opts) { mockWin.__zxingOverrides = opts; },
+              prepareZXingModule: async () => true,
+              BarcodeDetector: class WasmDetector {
+                static async getSupportedFormats() { return ['qr_code', 'code_128']; }
+                async detect() { return [{ rawValue: 'SPXVN06776305227B', format: 'code_128' }]; }
+              },
+            };
+            if (typeof el.onload === 'function') el.onload();
+          } else {
+            if (typeof el.onerror === 'function') el.onerror(new Error('load failed'));
+          }
+        },
+      },
+    };
+    const track = { readyState: 'live', stop() {}, applyConstraints: async () => {} };
+    const stream = { getTracks: () => [track], getVideoTracks: () => [track] };
+    const rafCallbacks = [];
+    const mockWin = {
+      document: mockDOM,
+      location: { href: 'https://shophuyvan-analytics.pages.dev/dashboard.html' },
+      state: { activeView: 'view-scan-packing' },
+      showToast() {},
+      requestAnimationFrame: (fn) => { rafCallbacks.push(fn); return rafCallbacks.length; },
+      setTimeout: (fn) => 1,
+      clearTimeout() {},
+      addEventListener() {},
+      URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      navigator: { mediaDevices: { getUserMedia: async () => stream } },
+      apiRequest: async () => ({ ok: false, status: 404, json: {} }),
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_spx', order_sn: '261130SPX1', tracking_number: 'SPXVN06776305227B', warehouse_status: 'CHO_XAC_NHAN' }],
+      },
+    };
+    const viewEl = mockDOM.getElementById('view-scan-packing');
+    viewEl.style.display = 'block';
+    const ctx = vm.createContext(mockWin);
+    vm.runInContext(scannerSrc, ctx);
+    const vid = mockDOM.getElementById('scanner-camera-video');
+    vid.videoWidth = 1080;
+    vid.videoHeight = 1920;
+
+    await mockWin.OmiHubScanner.startCamera();
+    return { mockWin, mockDOM, appendedScripts, rafCallbacks };
+  };
+
+  // Scenario A: iOS Safari (no native BarcodeDetector) -> loads self-hosted ZXing WASM, suppresses warning, decodes
+  const simOk = await runWasmScenario(true);
+  assert.equal(simOk.appendedScripts.length, 1);
+  assert.ok(simOk.appendedScripts[0].src.includes('js/vendor/barcode-detector-ponyfill.min.js'));
+  assert.equal(typeof simOk.mockWin.__zxingOverrides?.locateFile, 'function');
+  assert.ok(simOk.mockWin.__zxingOverrides.locateFile('zxing_reader.wasm').includes('js/vendor/zxing_reader.wasm'));
+  assert.equal(simOk.mockWin.OmiHubScanner.getState().decoderEngine, 'zxing-wasm');
+  assert.equal(simOk.mockDOM.getElementById('scanner-detector-warning-box').style.display, 'none', 'Warning MUST stay hidden when ZXing WASM active on iOS');
+  assert.equal(simOk.rafCallbacks.length, 1);
+  await simOk.rafCallbacks.shift()();
+  assert.equal(simOk.mockWin.OmiHubScanner.getState().lastScannedCode, 'SPXVN06776305227B');
+
+  // Scenario B: Both native AND WASM fail -> honest CAMERA_DECODE_UNSUPPORTED warning displayed & failed <script> removed for clean retry
+  const simFail = await runWasmScenario(false);
+  assert.equal(simFail.mockWin.OmiHubScanner.getState().decoderEngine, 'none');
+  const warnEl = simFail.mockDOM.getElementById('scanner-detector-warning-box');
+  assert.equal(warnEl.style.display, 'block');
+  assert.ok(warnEl.innerHTML.includes('CAMERA_DECODE_UNSUPPORTED'));
+
+  // Scenario C: Failed script cleanup on retry + real ponyfill bundle singleton wasmOverrides reuse + purgeZXingModule on WASM error
+  {
+    const ponyfillSrc = fs.readFileSync(ponyfillPath, 'utf8');
+    const headChildren = [];
+    const byId = {};
+    const els = {};
+    const track = { readyState: 'live', stop() {}, applyConstraints: async () => {} };
+    const stream = { getTracks: () => [track], getVideoTracks: () => [track] };
+    let scriptFailOnce = true;
+    const mockDOM = {
+      hidden: false,
+      addEventListener() {},
+      querySelectorAll: () => [],
+      getElementById(id) {
+        if (byId[id]) return byId[id];
+        if (!els[id]) {
+          els[id] = {
+            id, innerText: '', innerHTML: '', value: '', style: {},
+            classList: { add() {}, remove() {}, contains: () => false },
+            addEventListener() {}, removeEventListener() {},
+            play: async () => {}, pause() {}, setAttribute() {},
+          };
+        }
+        return els[id];
+      },
+      createElement(tag) {
+        return {
+          tagName: String(tag).toUpperCase(),
+          id: '', src: '', async: false, onload: null, onerror: null, parentNode: null,
+        };
+      },
+      head: {
+        appendChild(el) {
+          el.parentNode = mockDOM.head;
+          headChildren.push(el);
+          if (el.id) byId[el.id] = el;
+          if (scriptFailOnce) {
+            scriptFailOnce = false;
+            if (typeof el.onerror === 'function') el.onerror(new Error('net'));
+            return;
+          }
+          vm.runInContext(ponyfillSrc, ctx);
+          // Wrap real ponyfill methods to spy on singleton reference stability & prepareZXingModule failure recovery
+          const origSet = mockWin.BarcodeDetectionAPI.setZXingModuleOverrides;
+          let prepShouldFail = false;
+          let purgeCount = 0;
+          mockWin.__overrideRefs = [];
+          mockWin.__getPurgeCount = () => purgeCount;
+          mockWin.__setPrepFail = v => { prepShouldFail = v; };
+          mockWin.BarcodeDetectionAPI.setZXingModuleOverrides = (o) => { mockWin.__overrideRefs.push(o); return origSet(o); };
+          mockWin.BarcodeDetectionAPI.prepareZXingModule = async () => { if (prepShouldFail) throw new Error('wasm_404'); return true; };
+          mockWin.BarcodeDetectionAPI.purgeZXingModule = () => { purgeCount += 1; };
+          mockWin.BarcodeDetectionAPI.BarcodeDetector = class MockRealWrapped {
+            static async getSupportedFormats() { return ['qr_code', 'code_128']; }
+            async detect() { return []; }
+          };
+          if (typeof el.onload === 'function') el.onload();
+        },
+        removeChild(el) {
+          const i = headChildren.indexOf(el);
+          if (i >= 0) headChildren.splice(i, 1);
+          if (el.id && byId[el.id] === el) delete byId[el.id];
+          el.parentNode = null;
+        },
+      },
+    };
+    const mockWin = {
+      document: mockDOM,
+      location: { href: 'https://shophuyvan-analytics.pages.dev/dashboard.html' },
+      state: { activeView: 'view-scan-packing' },
+      showToast() {},
+      requestAnimationFrame: () => 1,
+      setTimeout: () => 1,
+      clearTimeout() {},
+      addEventListener() {},
+      URL: globalThis.URL, AbortController: globalThis.AbortController,
+      Date: globalThis.Date, Math: globalThis.Math, console: globalThis.console,
+      Uint8Array: globalThis.Uint8Array, Promise: globalThis.Promise,
+      navigator: { mediaDevices: { getUserMedia: async () => stream } },
+      apiRequest: async () => ({ ok: false, status: 404, json: {} }),
+      __OMIHUB_LIVE_STATE__: { orders: [] },
+    };
+    mockDOM.getElementById('view-scan-packing').style.display = 'block';
+    const ctx = vm.createContext(mockWin);
+    vm.runInContext(scannerSrc, ctx);
+    mockDOM.getElementById('scanner-camera-video').videoWidth = 640;
+
+    // 1st attempt fails on script.onerror -> script node removed cleanly (0 stale scripts)
+    await mockWin.OmiHubScanner.startCamera();
+    assert.equal(headChildren.length, 0, 'Failed ponyfill script tag must be removed on error');
+    // 2nd attempt succeeds using real ponyfill bundle; 3rd attempt (flip/restart) reuses IDENTICAL override reference!
+    await mockWin.OmiHubScanner.startCamera();
+    await mockWin.OmiHubScanner.startCamera();
+    assert.equal(headChildren.length, 1, 'Retry must not create duplicate #omihub-barcode-ponyfill-script tags');
+    assert.equal(mockWin.__overrideRefs.length, 2);
+    assert.strictEqual(mockWin.__overrideRefs[0], mockWin.__overrideRefs[1], 'WASM overrides object MUST remain reference-stable to prevent redundant 946KB fetches');
+    // Force WASM prepare error -> purgeZXingModule invoked and warning shown
+    mockWin.__setPrepFail(true);
+    await mockWin.OmiHubScanner.startCamera();
+    assert.equal(mockWin.__getPurgeCount(), 1, 'Failed WASM preparation must purge module for clean retry');
+    assert.ok(mockDOM.getElementById('scanner-detector-warning-box').innerHTML.includes('CAMERA_DECODE_UNSUPPORTED'));
+  }
+});

@@ -582,97 +582,6 @@ ${msgBox('r35-pool-transfer-error', 'r35-msg-err', '⚠️', xfer.error)}${msgBo
 </div></div></div>`;
   }
 
-  function findDuplicateComponentSkus(components) {
-    const counts = new Map();
-    for (const c of components || []) {
-      const k = String(c.masterSku || '').trim();
-      if (!k) continue;
-      counts.set(k, (counts.get(k) || 0) + 1);
-    }
-    const dups = [];
-    for (const [k, cnt] of counts.entries()) {
-      if (cnt > 1) dups.push(k);
-    }
-    return dups;
-  }
-
-  function renderRecipesWorkspace() {
-    const rc = state.recipes;
-    const t = rc.target;
-    const selectedShopKey = t.channel && t.shopId ? `${t.channel}::${t.shopId}` : '';
-    const shopOpts = shopSelectOpts(rc.shops, selectedShopKey, '-- Chọn gian hàng sàn --');
-    const previewShopOpts = shopSelectOpts(rc.shops, rc.previewShopKey, '-- Chọn shop xem theo kho (Nháp) --');
-    const mappingQuickOpts = (rc.mappings || []).length
-      ? `<select id="r35-recipe-mapping-select" class="r35-select" style="max-width:min(340px,100%);width:100%;" onchange="OmiHubInventory.applyMappingQuickPick(this.value)"><option value="">-- Chọn nhanh mapping sẵn có (${rc.mappings.length}) --</option>${rc.mappings.map(m => {
-          const extVar = m.external_variant_id || m.variant_id || '';
-          const val = JSON.stringify({ channel: m.channel || '', shopId: m.shop_id || '', itemId: m.external_item_id || '', variantId: extVar });
-          return `<option value="${escapeHtml(val)}">[${escapeHtml(m.channel)}] Item ${escapeHtml(m.external_item_id)} / ${extVar ? `Var ${escapeHtml(extVar)}` : `SKU sàn ${escapeHtml(m.external_sku)} (cần Variant ID)`} → ${escapeHtml(m.master_sku)}</option>`;
-        }).join('')}</select>`
-      : '';
-    const dupSkus = findDuplicateComponentSkus(rc.components);
-    const componentRowsHtml = rc.components.map((row, idx) =>
-      `<div class="r35-recipe-row" data-recipe-row="${idx}"><input type="text" class="r35-input r35-recipe-sku-input" list="r35-pool-sku-datalist" placeholder="Mã SKU vật lý (vd: K74)" value="${escapeHtml(row.masterSku)}" oninput="OmiHubInventory.updateRecipeRow(${idx},'masterSku',this.value)" /><input type="number" class="r35-input r35-recipe-qty-input" min="1" step="1" placeholder="SL/bộ" value="${escapeHtml(row.quantity)}" oninput="OmiHubInventory.updateRecipeRow(${idx},'quantity',this.value)" /><button type="button" class="r35-btn r35-btn-sm r35-btn-danger" ${rc.components.length <= 1 ? 'disabled' : ''} onclick="OmiHubInventory.removeRecipeRow(${idx})">Xóa</button></div>`
-    ).join('');
-
-    let previewHtml = '';
-    if (rc.previewError) {
-      previewHtml = msgBox('r35-recipe-preview-error', 'r35-banner-err', '⚠️', rc.previewError);
-    } else if (rc.previewResult) {
-      const pr = rc.previewResult;
-      const canFulfill = pr.scope === 'TOTAL' ? pr.canFulfillFromTotal : pr.canFulfillInDraft;
-      const subtabsMob = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
-      const picklistHtml = subtabsMob && typeof subtabsMob.renderRecipePicklistBody === 'function'
-        ? subtabsMob.renderRecipePicklistBody(pr, isMobileSurface())
-        : '';
-      previewHtml = `<div id="r35-recipe-preview-result" class="r35-inline-panel" style="background:#ffffff;">
-<div class="r35-flex-between" style="margin-bottom:8px;">
-<div><strong>Kết quả kiểm tra máy chủ (${escapeHtml(pr.scope === 'POOL' ? 'POOL · NHÁP' : 'TOTAL · VẬT LÝ')})</strong> <span class="r35-badge ${pr.state === 'READY' ? 'r35-badge-verified' : pr.state === 'PENDING_MAPPING' ? 'r35-badge-pending' : 'r35-badge-reconcile'}">${escapeHtml(pr.state)}</span></div>
-<div class="r35-sub" style="color:#0f172a;">Số bộ bán tối đa: <strong id="r35-recipe-sellable-sets" style="color:${canFulfill ? '#15803d' : '#b91c1c'};font-size:15px;">${pr.sellableSets == null ? 'Chưa sẵn sàng' : formatNum(pr.sellableSets)}</strong> · Đáp ứng ${formatNum(pr.requestedSets)} bộ: <strong>${canFulfill ? 'ĐỦ TỒN' : 'CHƯA ĐỦ / CHỜ MAP'}</strong>${pr.assignmentVersion != null ? ` · Assignment v${formatNum(pr.assignmentVersion)}` : ''}</div>
-</div>
-${picklistHtml}
-</div>`;
-    }
-
-    const cs = rc.copySource;
-    const copyShopKey = cs.channel && cs.shopId ? `${cs.channel}::${cs.shopId}` : '';
-    const copyShopOpts = shopSelectOpts(rc.shops, copyShopKey, '-- Chọn shop nguồn cần chép --');
-
-    return `<div id="r35-recipes-workspace-panel" style="margin-top:14px;">
-<div class="r35-draft-banner"><div><span class="r35-badge r35-badge-draft">NHÁP (DRAFT)</span><strong style="margin-left:6px;">Công thức Biến thể &amp; Combo đa SKU (Không tạo SKU combo ảo)</strong><div class="r35-sub" style="margin-top:3px;color:#312e81;">Mỗi biến thể sàn liên kết 1..50 SKU vật lý có sẵn. Tồn bán tối đa &amp; phiếu nhặt hàng được tính trực tiếp từ Core API.</div></div><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.toggleRecipeCopyPanel()">📋 Sao chép công thức</button></div>
-<div class="r35-inline-panel">
-<div class="r35-flex-between"><strong style="font-size:13.5px;color:#0f172a;">1. Biến thể gian hàng đích &amp; Phiên bản</strong><span id="r35-recipe-version-badge" class="r35-badge ${rc.loadedRecipe ? 'r35-badge-draft' : 'r35-badge-pending'}">${escapeHtml(rc.stateLabel)} (expectedVersion: ${formatNum(rc.expectedVersion)})</span></div>
-${msgBox('', 'r35-msg-err', '⚠️', rc.shopsError)}
-<div class="r35-toolbar" style="margin-top:10px;"><select id="r35-recipe-shop-select" class="r35-select" style="min-width:220px;flex:1;" onchange="OmiHubInventory.selectRecipeShopKey(this.value)">${shopOpts}</select>${mappingQuickOpts}</div>
-<div class="r35-grid-2">
-<div class="r35-form-group" style="margin-bottom:0;"><label class="r35-label" for="r35-recipe-channel">Sàn (Channel)</label><input type="text" id="r35-recipe-channel" class="r35-input" placeholder="shopee | lazada | tiktok" value="${escapeHtml(t.channel)}" oninput="OmiHubInventory.setRecipeTargetField('channel',this.value)" /></div>
-<div class="r35-form-group" style="margin-bottom:0;"><label class="r35-label" for="r35-recipe-shop-id">Shop ID chuẩn</label><input type="text" id="r35-recipe-shop-id" class="r35-input" placeholder="100001" value="${escapeHtml(t.shopId)}" oninput="OmiHubInventory.setRecipeTargetField('shopId',this.value)" /></div>
-<div class="r35-form-group" style="margin-bottom:0;"><label class="r35-label" for="r35-recipe-item-id">Item ID sàn *</label><input type="text" id="r35-recipe-item-id" class="r35-input" placeholder="vd: ITEM-001" value="${escapeHtml(t.itemId)}" oninput="OmiHubInventory.setRecipeTargetField('itemId',this.value)" /></div>
-<div class="r35-form-group" style="margin-bottom:0;"><label class="r35-label" for="r35-recipe-variant-id">Variant ID sàn *</label><input type="text" id="r35-recipe-variant-id" class="r35-input" placeholder="vd: VAR-01 hoặc default" value="${escapeHtml(t.variantId)}" oninput="OmiHubInventory.setRecipeTargetField('variantId',this.value)" /></div>
-</div>
-<div class="r35-flex-wrap" style="margin-top:10px;"><button type="button" id="r35-btn-recipe-load" class="r35-btn" ${rc.recipeLoading ? 'disabled' : ''} onclick="OmiHubInventory.loadRecipe()">${rc.recipeLoading ? 'Đang tải...' : '🔍 Tải công thức hiện tại'}</button>${rc.recipeError ? `<span id="r35-recipe-load-error" class="r35-msg-err" style="margin-top:0;">⚠️ ${escapeHtml(rc.recipeError)}</span>` : ''}</div>
-</div>
-${cs.open ? `<div id="r35-recipe-copy-panel" class="r35-inline-panel" style="border-color:#93c5fd;"><div style="font-weight:700;font-size:13px;color:#1e40af;margin-bottom:8px;">📋 Nạp bản sao công thức từ biến thể khác (Chỉ đưa vào trình soạn thảo — chưa ghi vào shop)</div><div class="r35-toolbar"><select id="r35-copy-shop-select" class="r35-select" style="min-width:200px;flex:1;" onchange="OmiHubInventory.selectCopySourceShopKey(this.value)">${copyShopOpts}</select><input type="text" id="r35-copy-item-id" class="r35-input" placeholder="Item ID nguồn" value="${escapeHtml(cs.itemId)}" oninput="OmiHubInventory.setCopySourceField('itemId',this.value)" /><input type="text" id="r35-copy-variant-id" class="r35-input" placeholder="Variant ID nguồn" value="${escapeHtml(cs.variantId)}" oninput="OmiHubInventory.setCopySourceField('variantId',this.value)" /><button type="button" id="r35-btn-copy-load" class="r35-btn r35-btn-primary" ${cs.loading ? 'disabled' : ''} onclick="OmiHubInventory.copyRecipeFrom()">${cs.loading ? 'Đang chép...' : 'Nạp bản sao vào editor'}</button></div>${msgBox('', 'r35-msg-err', '⚠️', cs.error)}</div>` : ''}
-<div class="r35-inline-panel">
-<div class="r35-flex-between" style="margin-bottom:8px;"><strong style="font-size:13.5px;color:#0f172a;">2. Thành phần SKU vật lý trong 1 đơn vị bán</strong><button type="button" id="r35-btn-recipe-add-row" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.addRecipeRow()">+ Thêm SKU thành phần</button></div>
-${componentRowsHtml}
-${dupSkus.length ? `<div id="r35-recipe-dup-warn" class="r35-msg-warn">⚠️ SKU trùng lặp (${escapeHtml(dupSkus.join(', '))}): máy chủ sẽ tự động cộng gộp số lượng khi xem trước/lưu.</div>` : ''}
-<div style="margin-top:12px;padding-top:12px;border-top:1px solid #e2e8f0;">
-<div style="font-weight:700;font-size:12.5px;color:#334155;margin-bottom:8px;">3. Kiểm tra tồn khả dụng &amp; Danh sách nhặt hàng (Số liệu từ Core API)</div>
-<div class="r35-toolbar" style="margin-bottom:0;">
-<select id="r35-recipe-preview-scope" class="r35-select" onchange="OmiHubInventory.setRecipePreviewField('previewScope',this.value)"><option value="TOTAL" ${rc.previewScope === 'TOTAL' ? 'selected' : ''}>Tổng tồn kho vật lý (TOTAL)</option><option value="POOL" ${rc.previewScope === 'POOL' ? 'selected' : ''}>Theo kho phụ cụ thể (POOL · NHÁP)</option><option value="SHOP" ${rc.previewScope === 'SHOP' ? 'selected' : ''}>Theo kho của shop (SHOP · NHÁP)</option></select>
-${rc.previewScope === 'POOL' ? `<select id="r35-recipe-preview-pool" class="r35-select" onchange="OmiHubInventory.setRecipePreviewField('previewPoolId',this.value)">${renderPoolOptions(rc.previewPoolId)}</select>` : rc.previewScope === 'SHOP' ? `<select id="r35-recipe-preview-shop" class="r35-select" onchange="OmiHubInventory.setRecipePreviewField('previewShopKey',this.value)">${previewShopOpts}</select>` : ''}
-<label class="r35-label" for="r35-recipe-requested-sets">Số bộ thử nhặt:</label>
-<input type="number" id="r35-recipe-requested-sets" class="r35-input" style="width:90px;min-height:36px;" min="1" step="1" value="${escapeHtml(rc.requestedSets)}" oninput="OmiHubInventory.setRecipePreviewField('requestedSets',this.value)" />
-<button type="button" id="r35-btn-recipe-preview" class="r35-btn" ${rc.previewLoading ? 'disabled' : ''} onclick="OmiHubInventory.previewRecipe()">${rc.previewLoading ? 'Đang kiểm tra...' : '👁️ Xem trước từ máy chủ'}</button>
-<button type="button" id="r35-btn-recipe-save" class="r35-btn r35-btn-primary" ${rc.saving ? 'disabled' : ''} onclick="OmiHubInventory.saveRecipe()">${rc.saving ? 'Đang lưu...' : '💾 Lưu công thức (Nháp)'}</button>
-${rc.loadedRecipe ? `<button type="button" id="r35-btn-recipe-activate" class="r35-btn r35-btn-warn" ${rc.activating ? 'disabled' : ''} onclick="OmiHubInventory.activateCurrentRecipe()">${rc.activating ? 'Đang kích hoạt...' : '⚡ Kích hoạt (ACTIVE)'}</button>` : ''}
-</div>
-${msgBox('r35-recipe-save-error', 'r35-msg-err', '⚠️', rc.saveError, ' <button type="button" class="r35-btn r35-btn-sm" style="margin-left:6px;" onclick="OmiHubInventory.loadRecipe()">Tải lại</button>')}
-${msgBox('r35-recipe-save-notice', 'r35-msg-ok', '✅', rc.saveNotice)}
-${previewHtml}
-</div></div></div>`;
-  }
-
   function renderAlertsWorkspace() {
     const al = state.alerts;
     const collisionMap = buildSkuCaseCollisionMap((state.products || []).concat(al.items || []));
@@ -710,26 +619,35 @@ ${alertsContentHtml}
     const activeChannel = parts.length >= 2 ? parts[0] : '';
     const activeShopId = parts.length >= 2 ? parts.slice(1).join('::') : '';
     const subtabsMob = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+    const isMob = isMobileSurface();
     const catalogBodyHtml = subtabsMob && typeof subtabsMob.renderCatalogBody === 'function'
-      ? subtabsMob.renderCatalogBody(cat, activeChannel, activeShopId, visibleItems, isMobileSurface())
+      ? subtabsMob.renderCatalogBody(cat, activeChannel, activeShopId, visibleItems, isMob)
+      : '';
+    const catalogModalHtml = subtabsMob && typeof subtabsMob.renderCatalogMappingModal === 'function'
+      ? subtabsMob.renderCatalogMappingModal({ state, isMobile: isMob, renderPoolOptions })
       : '';
 
     const rp = cat.retirePending;
     return `<div id="r35-catalog-workspace-panel" style="margin-top:14px;">
 <div class="r35-draft-banner" style="background:#f0fdf4;border-color:#bbf7d0;color:#14532d;">
-<div><strong>🗂️ Liên kết SKU Sàn &amp; Tự động khớp 1:1</strong><div class="r35-sub" style="color:#14532d;margin-top:3px;">Mã SKU sàn trùng mã kho OmiHub sẽ tự động khớp &amp; kích hoạt; chỉ cần gán tay khi lệch mã hoặc bán Combo.</div></div>
+<div><strong>🗂️ Liên kết SKU Sàn &amp; Combo phân loại</strong><div class="r35-sub" style="color:#14532d;margin-top:3px;">Mã SKU sàn trùng mã kho tự động khớp 1:1; bấm <strong>Liên kết / Combo</strong> ở từng phân loại để chọn sản phẩm kho hoặc ghép Combo nhiều SKU.</div></div>
 <div class="r35-flex-wrap"><button type="button" id="r35-btn-catalog-auto-activate" class="r35-btn r35-btn-sm r35-btn-primary" ${cat.autoActivating ? 'disabled' : ''} onclick="OmiHubInventory.autoActivateCatalogExact()">${cat.autoActivating ? 'Đang khớp...' : '⚡ Khớp tự động SKU trùng mã'}</button><button type="button" id="r35-btn-catalog-refresh" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.loadCatalogVariants(null)">🔄 Tải lại danh mục</button>${activeShopId ? '<button type="button" id="r35-btn-catalog-retire-shop" class="r35-btn r35-btn-sm r35-btn-danger" onclick="OmiHubInventory.requestRetireStaleCatalog(\'shop\')">🗃️ Đánh dấu tin lỗi thời</button>' : ''}</div>
 </div>
 <div class="r35-toolbar">
+<div class="shv-cat-search-wrap">
+<input type="search" id="r35-catalog-search-input" class="r35-input" style="flex:1;min-width:190px;" placeholder="Tìm tên SP, tên phân loại, SKU sàn hoặc SKU kho..." value="${escapeHtml(cat.searchDraft || '')}" oninput="OmiHubInventory.onCatalogSearchInput(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();OmiHubInventory.runCatalogSearchNow(false);}" />
+${cat.searchDraft ? '<button type="button" class="r35-btn r35-btn-sm" aria-label="Xóa tìm kiếm" onclick="OmiHubInventory.runCatalogSearchNow(true)">✕</button>' : ''}
+</div>
 <select id="r35-catalog-channel-filter" class="r35-select" onchange="OmiHubInventory.setCatalogChannelFilter(this.value)"><option value="all" ${cat.channelFilter === 'all' ? 'selected' : ''}>Tất cả sàn</option><option value="shopee" ${cat.channelFilter === 'shopee' ? 'selected' : ''}>Shopee</option><option value="lazada" ${cat.channelFilter === 'lazada' ? 'selected' : ''}>Lazada</option><option value="tiktok" ${cat.channelFilter === 'tiktok' ? 'selected' : ''}>TikTok Shop</option></select>
-<select id="r35-catalog-shop-filter" class="r35-select" style="flex:1;min-width:200px;" onchange="OmiHubInventory.setCatalogShopKey(this.value)">${shopOpts}</select>
+<select id="r35-catalog-shop-filter" class="r35-select" style="flex:1;min-width:190px;" onchange="OmiHubInventory.setCatalogShopKey(this.value)">${shopOpts}</select>
 <select id="r35-catalog-mapping-filter" class="r35-select" onchange="OmiHubInventory.setCatalogMappingFilter(this.value)"><option value="ALL" ${cat.mappingFilter === 'ALL' ? 'selected' : ''}>Mọi trạng thái</option><option value="PENDING_MAPPING" ${cat.mappingFilter === 'PENDING_MAPPING' ? 'selected' : ''}>Chưa khớp (PENDING_MAPPING)</option><option value="DRAFT" ${cat.mappingFilter === 'DRAFT' ? 'selected' : ''}>Bản nháp (DRAFT)</option><option value="ACTIVE" ${cat.mappingFilter === 'ACTIVE' ? 'selected' : ''}>Đã khớp (ACTIVE)</option><option value="STALE" ${cat.mappingFilter === 'STALE' ? 'selected' : ''}>Ngừng bán (STALE)</option></select>
 </div>
 ${rp ? `<div id="r35-catalog-retire-confirm" class="r35-banner-warn"><div>⚠️ Xác nhận đánh dấu Lỗi thời / Ngừng bán (${rp.mode === 'single' ? `Biến thể ${escapeHtml(rp.itemId)} / ${escapeHtml(rp.variantId)}` : `Gian hàng ${escapeHtml(rp.shopId)}`})? Không xóa SKU vật lý hay lịch sử kho.</div><div class="r35-flex-wrap" style="margin-top:8px;"><button type="button" id="r35-btn-catalog-retire-confirm" class="r35-btn r35-btn-sm r35-btn-danger" ${cat.retiring ? 'disabled' : ''} onclick="OmiHubInventory.confirmRetireStaleCatalog()">${cat.retiring ? 'Đang xử lý...' : 'Xác nhận đánh dấu lỗi thời'}</button><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.cancelRetireStaleCatalog()">Hủy</button></div></div>` : ''}
 ${msgBox('r35-catalog-error', 'r35-banner-err', '⚠️', cat.error)}
 ${msgBox('r35-catalog-notice', 'r35-banner-ok', '✅', cat.notice)}
 ${catalogBodyHtml}
-<div id="r35-catalog-pagination" class="r35-flex-between r35-sub" style="margin-top:12px;"><div>Trang danh mục: <strong>${formatNum(cat.pageIndex)}</strong> · Hiển thị <strong>${formatNum(visibleItems.length)}</strong> biến thể</div><div class="r35-flex-wrap">${cat.pageIndex > 1 ? '<button type="button" id="r35-btn-catalog-first" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.loadCatalogVariants(null)">← Về trang đầu</button>' : ''}${cat.nextCursor ? `<button type="button" id="r35-btn-catalog-next" class="r35-btn r35-btn-sm r35-btn-primary" ${cat.loading ? 'disabled' : ''} onclick="OmiHubInventory.loadNextCatalogPage()">${cat.loading ? 'Đang tải...' : 'Trang tiếp theo →'}</button>` : '<span class="r35-muted">Đã đến cuối trang danh mục.</span>'}</div></div>
+<div id="r35-catalog-pagination" class="r35-flex-between r35-sub" style="margin-top:12px;"><div>Trang danh mục: <strong>${formatNum(cat.pageIndex)}</strong> · Hiển thị <strong>${formatNum(visibleItems.length)}</strong> phân loại</div><div class="r35-flex-wrap">${cat.pageIndex > 1 ? '<button type="button" id="r35-btn-catalog-first" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.loadCatalogVariants(null)">← Về trang đầu</button>' : ''}${cat.nextCursor ? `<button type="button" id="r35-btn-catalog-next" class="r35-btn r35-btn-sm r35-btn-primary" ${cat.loading ? 'disabled' : ''} onclick="OmiHubInventory.loadNextCatalogPage()">${cat.loading ? 'Đang tải...' : 'Trang tiếp theo →'}</button>` : '<span class="r35-muted">Đã đến cuối trang danh mục.</span>'}</div></div>
+${catalogModalHtml}
 </div>`;
   }
 
@@ -770,10 +688,9 @@ ${catalogBodyHtml}
     const root = ensureRootContainer();
     if (root) {
       ensureModals();
-      const ws = state.workspace || 'products';
+      const ws = state.workspace === 'recipes' ? 'catalog' : (state.workspace || 'products');
       const bodyHtml = ws === 'catalog' ? renderCatalogWorkspace()
         : ws === 'pools' ? renderPoolsWorkspace()
-        : ws === 'recipes' ? renderRecipesWorkspace()
         : ws === 'ledger' ? ledgerMod.renderLedgerWorkspace()
         : ws === 'alerts' ? renderAlertsWorkspace()
         : renderProductsWorkspace();
@@ -785,9 +702,8 @@ ${catalogBodyHtml}
       const advTabs = [
         ['catalog', '🗂️ Liên kết SKU sàn'],
         ['pools', '🏬 Kho phụ (Nháp)'],
-        ['recipes', '🧩 Công thức Combo (Nháp)'],
       ];
-      const showAdv = Boolean(state.advancedOpen || ws === 'catalog' || ws === 'pools' || ws === 'recipes');
+      const showAdv = Boolean(state.advancedOpen || ws === 'catalog' || ws === 'pools');
       const advBarHtml = showAdv
         ? `<div id="r35-advanced-tools-bar" class="shv-sx-adv-bar">${advTabs.map(t => `<button type="button" id="r35-ws-${t[0]}" class="r35-workspace-tab ${ws === t[0] ? 'active' : ''}" onclick="OmiHubInventory.setWorkspace('${t[0]}')">${t[1]}</button>`).join('')}<button type="button" id="r35-btn-sync-status" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.openSyncModal()">⚡ Đồng bộ tồn sàn</button></div>`
         : '';
@@ -944,9 +860,10 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       return state.advancedOpen;
     },
     setWorkspace: function (ws) {
-      const allowed = ['products', 'catalog', 'pools', 'recipes', 'ledger', 'alerts'];
-      state.workspace = allowed.includes(ws) ? ws : 'products';
-      if (state.workspace === 'catalog' || state.workspace === 'pools' || state.workspace === 'recipes') {
+      const normalized = ws === 'recipes' ? 'catalog' : ws;
+      const allowed = ['products', 'catalog', 'pools', 'ledger', 'alerts'];
+      state.workspace = allowed.includes(normalized) ? normalized : 'products';
+      if (state.workspace === 'catalog' || state.workspace === 'pools') {
         state.advancedOpen = true;
       }
       renderView();
@@ -955,9 +872,6 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       }
       if (state.workspace === 'pools' && !state.pools.loaded && !state.pools.loading) {
         return fetchPoolsPage(null);
-      }
-      if (state.workspace === 'recipes') {
-        return ensureRecipeShopsAndPools();
       }
       if (state.workspace === 'ledger') {
         return ledgerMod.fetchLedgerEntries();
@@ -1173,7 +1087,10 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       }
     },
     setCatalogChannelFilter: function (ch) {
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.cancelCatalogSearchTimer === 'function') m.cancelCatalogSearchTimer();
       const cat = state.catalog;
+      cat.search = String(cat.searchDraft || '').trim();
       cat.channelFilter = String(ch || 'all').toLowerCase();
       const matching = (cat.shops || []).filter(s => cat.channelFilter === 'all' || String(s.channel || '').toLowerCase() === cat.channelFilter);
       if (matching.length > 0 && !matching.some(s => getShopCatalogKey(s.channel, s.shop_id || s.shopId) === cat.shopKey)) {
@@ -1185,6 +1102,9 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       return fetchCatalogVariantsPage(null);
     },
     setCatalogShopKey: function (key) {
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.cancelCatalogSearchTimer === 'function') m.cancelCatalogSearchTimer();
+      state.catalog.search = String(state.catalog.searchDraft || '').trim();
       state.catalog.shopKey = String(key || '').trim();
       state.catalog.loaded = false;
       state.catalog.notice = null;
@@ -1192,8 +1112,29 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       return fetchCatalogVariantsPage(null);
     },
     setCatalogMappingFilter: function (val) {
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.cancelCatalogSearchTimer === 'function') m.cancelCatalogSearchTimer();
+      state.catalog.search = String(state.catalog.searchDraft || '').trim();
       state.catalog.mappingFilter = String(val || 'ALL').toUpperCase();
+      state.catalog.pageIndex = 1;
+      if (state.catalog.shopKey) {
+        return fetchCatalogVariantsPage(null);
+      }
       renderView();
+      return Promise.resolve();
+    },
+    onCatalogSearchInput: function (val) {
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.onCatalogSearchInput === 'function') {
+        m.onCatalogSearchInput({ state: state, renderView: renderView, fetchCatalogVariantsPage: fetchCatalogVariantsPage }, val);
+      }
+    },
+    runCatalogSearchNow: function (clearFlag) {
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.runCatalogSearchNow === 'function') {
+        return m.runCatalogSearchNow({ state: state, renderView: renderView, fetchCatalogVariantsPage: fetchCatalogVariantsPage }, clearFlag);
+      }
+      return Promise.resolve();
     },
     loadCatalogVariants: function (cursor) {
       return fetchCatalogVariantsPage(cursor || null);
@@ -1217,15 +1158,62 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       return Promise.resolve();
     },
     bindCatalogVariantToRecipe: function (channel, shopId, itemId, variantId) {
-      const rc = state.recipes;
-      rc.target.channel = String(channel || '').trim();
-      rc.target.shopId = String(shopId || '').trim();
-      rc.target.itemId = String(itemId || '').trim();
-      rc.target.variantId = String(variantId || '').trim();
-      resetRecipeTargetDraft();
-      state.workspace = 'recipes';
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.openCatalogMappingModal === 'function') {
+        return m.openCatalogMappingModal({
+          state: state, renderView: renderView, ensureRecipeShopsAndPools: ensureRecipeShopsAndPools, loadRecipe: apiActions.loadRecipe,
+        }, channel, shopId, itemId, variantId);
+      }
+      state.workspace = 'catalog';
+      state.advancedOpen = true;
       renderView();
-      return ensureRecipeShopsAndPools().then(() => window.OmiHubWarehouseInventory.loadRecipe());
+      return ensureCatalogWorkspaceLoaded();
+    },
+    closeCatalogMappingModal: function () {
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.closeCatalogMappingModal === 'function') m.closeCatalogMappingModal({ state: state, renderView: renderView });
+    },
+    setMappingModalComboMode: function (isCombo) {
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.setMappingModalComboMode === 'function') m.setMappingModalComboMode({ state: state, renderView: renderView }, isCombo);
+    },
+    pickWarehouseSkuForRecipe: function (sku) {
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.pickWarehouseSkuForRecipe === 'function') m.pickWarehouseSkuForRecipe({ state: state, renderView: renderView }, sku);
+    },
+    stepRecipeRowQty: function (idx, delta) {
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.stepRecipeRowQty === 'function') m.stepRecipeRowQty({ state: state, renderView: renderView }, idx, delta);
+    },
+    onSkuPickerSearchInput: function (val) {
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.onSkuPickerSearchInput === 'function') m.onSkuPickerSearchInput({ state: state, renderView: renderView }, val);
+    },
+    searchWarehouseSkusNow: function () {
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.searchWarehouseSkus === 'function') return m.searchWarehouseSkus({ state: state, renderView: renderView }, undefined, true);
+      return Promise.resolve();
+    },
+    saveCatalogMapping: function (activateNow) {
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.saveCatalogMapping === 'function') {
+        return m.saveCatalogMapping({
+          state: state, renderView: renderView, saveRecipe: apiActions.saveRecipe,
+          activateCurrentRecipe: apiActions.activateCurrentRecipe, fetchCatalogVariantsPage: fetchCatalogVariantsPage,
+        }, activateNow);
+      }
+      return Promise.resolve();
+    },
+    toggleSkuPickerCopy: function () {
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.toggleSkuPickerCopy === 'function') m.toggleSkuPickerCopy({ state: state, renderView: renderView });
+    },
+    copyRecipeFromVariantJson: function (jsonStr) {
+      const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+      if (m && typeof m.copyRecipeFromVariantJson === 'function') {
+        return m.copyRecipeFromVariantJson({ state: state, renderView: renderView, copyRecipeFrom: apiActions.copyRecipeFrom }, jsonStr);
+      }
+      return Promise.resolve();
     },
     activateCatalogRecipe: function (channel, shopId, itemId, variantId, version) {
       return apiActions.activateCatalogRecipe(channel, shopId, itemId, variantId, version);
@@ -1647,62 +1635,12 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
     submitPoolTransfer: function () {
       return apiActions.submitPoolTransfer();
     },
-    selectRecipeShopKey: function (key) {
-      const parts = String(key || '').split('::');
-      if (parts.length >= 2) {
-        const nextChannel = parts[0];
-        const nextShopId = parts.slice(1).join('::');
-        if (state.recipes.target.channel !== nextChannel || state.recipes.target.shopId !== nextShopId) {
-          state.recipes.target.channel = nextChannel;
-          state.recipes.target.shopId = nextShopId;
-          resetRecipeTargetDraft();
-          renderView();
-        }
-      }
-    },
-    applyMappingQuickPick: function (jsonStr) {
-      if (!jsonStr) return;
-      try {
-        const picked = JSON.parse(jsonStr);
-        state.recipes.target.channel = String(picked.channel || '').trim();
-        state.recipes.target.shopId = String(picked.shopId || '').trim();
-        state.recipes.target.itemId = String(picked.itemId || '').trim();
-        state.recipes.target.variantId = String(picked.variantId || '').trim();
-        resetRecipeTargetDraft();
-        renderView();
-        if (
-          state.recipes.target.channel &&
-          state.recipes.target.shopId &&
-          state.recipes.target.itemId &&
-          state.recipes.target.variantId
-        ) {
-          return this.loadRecipe();
-        }
-        state.recipes.saveNotice = 'Đã điền Shop & Item ID từ mapping — vui lòng nhập chính xác Variant ID sàn rồi bấm Tải công thức hiện tại.';
-        renderView();
-      } catch (_) {}
-    },
     setRecipeTargetField: function (field, val) {
       const next = String(val ?? '');
       if (state.recipes.target[field] !== next) {
         state.recipes.target[field] = next;
         resetRecipeTargetDraft();
       }
-    },
-    toggleRecipeCopyPanel: function () {
-      state.recipes.copySource.open = !state.recipes.copySource.open;
-      state.recipes.copySource.error = null;
-      renderView();
-    },
-    selectCopySourceShopKey: function (key) {
-      const parts = String(key || '').split('::');
-      if (parts.length >= 2) {
-        state.recipes.copySource.channel = parts[0];
-        state.recipes.copySource.shopId = parts.slice(1).join('::');
-      }
-    },
-    setCopySourceField: function (field, val) {
-      state.recipes.copySource[field] = String(val ?? '');
     },
     loadRecipe: function () {
       return apiActions.loadRecipe();
@@ -1888,6 +1826,15 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
         document.querySelectorAll('.r35-modal-backdrop').forEach(el => {
           if (el && el.style) el.style.display = 'none';
         });
+      }
+      if (state.recipes && state.recipes.modalOpen) {
+        const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+        if (m && typeof m.closeCatalogMappingModal === 'function') {
+          m.closeCatalogMappingModal({ state: state, renderView: renderView });
+        } else {
+          state.recipes.modalOpen = false;
+          renderView();
+        }
       }
     },
     syncQuickEditTotal: function (src) {

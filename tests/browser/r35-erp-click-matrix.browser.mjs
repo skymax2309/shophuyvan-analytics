@@ -54,6 +54,7 @@ const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
+  '.wasm': 'application/wasm',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.json': 'application/json'
@@ -2452,21 +2453,27 @@ try {
     }
 
     await page.evaluate(async () => {
-      if (window.OmiHubWarehouseInventory?.setWorkspace) {
-        await window.OmiHubWarehouseInventory.setWorkspace('recipes');
+      if (window.OmiHubWarehouseInventory?.bindCatalogVariantToRecipe) {
+        await window.OmiHubWarehouseInventory.bindCatalogVariantToRecipe('shopee', 'shop-A', '1001', '2001');
         window.OmiHubWarehouseInventory.updateRecipeRow?.(0, 'masterSku', 'H148_DEN');
         await window.OmiHubWarehouseInventory.previewRecipe?.();
       }
     });
+    await page.waitForSelector('#r35-catalog-mapping-modal', { state: 'attached', timeout: 5000 });
     await page.waitForSelector('#r35-recipe-picklist-mobile-list', { state: 'attached', timeout: 5000 });
     const mobRecipes = await page.evaluate(() => ({
+      modalCount: document.querySelectorAll('#r35-catalog-mapping-modal').length,
+      pickerCount: document.querySelectorAll('#r35-sku-picker-input').length,
       listCount: document.querySelectorAll('#r35-recipe-picklist-mobile-list').length,
-      tableCount: document.querySelectorAll('#r35-recipes-workspace-panel table').length,
+      tableCount: document.querySelectorAll('#r35-catalog-mapping-modal table').length,
       scrollWidth: document.documentElement.scrollWidth,
     }));
-    if (mobRecipes.listCount !== 1 || mobRecipes.tableCount !== 0 || mobRecipes.scrollWidth > 392) {
-      fail(`mobile recipes 390px subtab check failed: ${JSON.stringify(mobRecipes)}`);
+    if (mobRecipes.modalCount !== 1 || mobRecipes.pickerCount !== 1 || mobRecipes.listCount !== 1 || mobRecipes.tableCount !== 0 || mobRecipes.scrollWidth > 392) {
+      fail(`mobile catalog mapping modal 390px subtab check failed: ${JSON.stringify(mobRecipes)}`);
     }
+    await page.evaluate(() => {
+      window.OmiHubWarehouseInventory?.closeCatalogMappingModal?.();
+    });
 
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.evaluate(async () => {
