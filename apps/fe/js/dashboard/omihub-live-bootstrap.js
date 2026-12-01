@@ -429,16 +429,21 @@
       }
     }
 
-    if (resolvedViewId === 'view-order-list' && window.OmiHubOrderPeriodHistory && window.OmiHubOrderPeriodHistory.init) {
-      window.OmiHubOrderPeriodHistory.init();
+    if (resolvedViewId === 'view-order-list' && window.OmiHubOrderPeriodHistory) {
+      if (typeof window.OmiHubOrderPeriodHistory.init === 'function') {
+        window.OmiHubOrderPeriodHistory.init();
+      }
+      if (typeof window.OmiHubOrderPeriodHistory.ensureLoaded === 'function') {
+        window.OmiHubOrderPeriodHistory.ensureLoaded();
+      }
     }
     if (resolvedViewId === 'view-organization-members' && window.OmiHubOwnerAccess && window.OmiHubOwnerAccess.refreshProfile) {
       window.OmiHubOwnerAccess.refreshProfile();
     }
-    if (typeof window.showToast === 'function' && resolvedViewId === viewId) {
+    if (routeOpts && routeOpts.fromHistory && typeof window.showToast === 'function' && resolvedViewId === viewId) {
       window.showToast('Đang mở: ' + (title || meta.title || resolvedViewId));
     }
-    try { if (typeof window.scrollTo === 'function') window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) {}
+    try { if (typeof window.scrollTo === 'function') window.scrollTo(0, 0); } catch (_) {}
   }
   window.switchMainView = switchMainView;
 
@@ -773,19 +778,21 @@
     }
   }
 
-  async function hydrateFromLiveApi() {
+  async function hydrateFromLiveApi(options) {
+    var hydrateOpts = options && typeof options === 'object' ? options : {};
     try {
-      var healthRes = await apiRequest('GET', '/health');
-      if (!healthRes.ok) {
-        updateConnectionBadge(false);
-        return window.__OMIHUB_LIVE_STATE__;
-      }
-
-      window.__OMIHUB_LIVE_STATE__.connected = true;
-      window.__OMIHUB_LIVE_STATE__.lastHealth = healthRes.json.data;
-      updateConnectionBadge(true, 'Live Edge API: ONLINE (' + (healthRes.json.data.region || 'APAC') + ')');
-
-      if (window.OmiHubOrderPeriodHistory && window.OmiHubOrderPeriodHistory.init) {
+      var ordersAllowed = isViewAllowed('view-order-list');
+      var periodHistoryLoading = Boolean(
+        window.OmiHubOrderPeriodHistory &&
+        typeof window.OmiHubOrderPeriodHistory.isLoading === 'function' &&
+        window.OmiHubOrderPeriodHistory.isLoading()
+      );
+      var shouldFetchOrders = Boolean(
+        ordersAllowed &&
+        !periodHistoryLoading &&
+        (hydrateOpts.includeOrders || state.activeView === 'view-order-list' || window.__OMIHUB_LIVE_STATE__?.ordersLoadedOnce)
+      );
+      if (ordersAllowed && state.activeView === 'view-order-list' && window.OmiHubOrderPeriodHistory && window.OmiHubOrderPeriodHistory.init) {
         window.OmiHubOrderPeriodHistory.init();
       }
       var periodQuery = (window.OmiHubOrderPeriodHistory && window.OmiHubOrderPeriodHistory.getActiveQuery)
@@ -793,19 +800,30 @@
         : { scope: 'current_month', page: 1, limit: 100 };
 
       var reqPromises = [
+        apiRequest('GET', '/health'),
         isViewAllowed('view-sales-statistics') ? apiRequest('GET', '/api/v1/dashboard/stats') : Promise.resolve({ ok: false, skipped: true }),
         (isViewAllowed('view-shop-list') || isViewAllowed('view-order-list') || isViewAllowed('view-sales-statistics'))
           ? apiRequest('GET', '/api/v1/shops')
           : Promise.resolve({ ok: false, skipped: true }),
-        isViewAllowed('view-order-list') ? apiRequest('GET', '/api/v1/orders', { query: periodQuery }) : Promise.resolve({ ok: false, skipped: true }),
+        shouldFetchOrders ? apiRequest('GET', '/api/v1/orders', { query: periodQuery }) : Promise.resolve({ ok: false, skipped: true }),
         isViewAllowed('view-auto-bot') ? apiRequest('GET', '/api/v1/ai/bots') : Promise.resolve({ ok: false, skipped: true }),
       ];
 
       var results = await Promise.all(reqPromises);
-      var statsRes = results[0];
-      var shopsRes = results[1];
-      var ordersRes = results[2];
-      var botsRes = results[3];
+      var healthRes = results[0];
+      var statsRes = results[1];
+      var shopsRes = results[2];
+      var ordersRes = results[3];
+      var botsRes = results[4];
+
+      if (healthRes && healthRes.ok && healthRes.json && healthRes.json.data) {
+        window.__OMIHUB_LIVE_STATE__.connected = true;
+        window.__OMIHUB_LIVE_STATE__.lastHealth = healthRes.json.data;
+        updateConnectionBadge(true, 'Live Edge API: ONLINE (' + (healthRes.json.data.region || 'APAC') + ')');
+      } else {
+        window.__OMIHUB_LIVE_STATE__.connected = Boolean(statsRes.ok || shopsRes.ok || ordersRes.ok);
+        updateConnectionBadge(window.__OMIHUB_LIVE_STATE__.connected);
+      }
 
       if (statsRes.status === 401 || shopsRes.status === 401 || ordersRes.status === 401 || botsRes.status === 401) {
         handleUnauthorizedSession();
@@ -932,6 +950,7 @@
 
       if (ordersRes.ok && Array.isArray(ordersRes.json && ordersRes.json.data)) {
         window.__OMIHUB_LIVE_STATE__.orders = ordersRes.json.data;
+        window.__OMIHUB_LIVE_STATE__.ordersLoadedOnce = true;
         if (typeof window.renderOrdersTable === 'function') window.renderOrdersTable(ordersRes.json.data);
         if (typeof window.updateOrderTabCounters === 'function') window.updateOrderTabCounters(ordersRes.json.data);
         if (window.OmiHubOrderPeriodHistory && window.OmiHubOrderPeriodHistory.refreshSummary) {

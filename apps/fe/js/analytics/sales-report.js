@@ -1448,19 +1448,48 @@
     const o = opts || {};
     const append = Boolean(o.append);
     const force = Boolean(o.force);
+    const deferRender = Boolean(o.deferRender);
     if (!force && !supportsOrderSettlementsEndpoint()) {
       state.orderItems = [];
       state.orderTotal = 0;
       state.orderHasMore = false;
       state.orderLoadedOnce = true;
       state.orderApiUnavailable = true;
-      renderView();
+      if (!deferRender) renderView();
       return state.orderItems;
     }
-    state.orderLoading = true;
-    renderView();
     const baseQuery = buildBaseQuery();
     const offset = append ? state.orderOffset : 0;
+    const settlementCacheKey = [
+      'settlements',
+      baseQuery.preset || '7d',
+      baseQuery.from || '',
+      baseQuery.to || '',
+      baseQuery.shopId || 'all',
+      baseQuery.channel || 'all',
+      state.settlementTab || 'ALL',
+      state.orderSearch || ''
+    ].join('|');
+
+    if (!append && !force) {
+      const cached = getValidSectionCacheEntry(settlementCacheKey);
+      if (cached && cached.json && cached.json.data) {
+        const d = cached.json.data;
+        const incoming = Array.isArray(d.items) ? d.items : [];
+        state.orderItems = incoming;
+        state.orderTotal = Number(d.total ?? incoming.length);
+        state.orderHasMore = Boolean(d.hasMore);
+        state.orderOffset = Number(d.nextOffset ?? incoming.length);
+        state.orderApiUnavailable = false;
+        state.orderLoadedOnce = true;
+        state.orderLoading = false;
+        if (!deferRender) renderView();
+        return state.orderItems;
+      }
+    }
+
+    state.orderLoading = true;
+    if (!deferRender) renderView();
     try {
       const res = await apiRequest('GET', '/api/v1/analytics/order-settlements', {
         query: {
@@ -1480,6 +1509,13 @@
         state.orderOffset = Number(d.nextOffset ?? state.orderItems.length);
         state.orderApiUnavailable = false;
         state.orderLoadedOnce = true;
+        if (!append) {
+          if (sectionCache.size >= MAX_SECTION_CACHE_ENTRIES) {
+            const oldestKey = sectionCache.keys().next().value;
+            if (oldestKey !== undefined) sectionCache.delete(oldestKey);
+          }
+          sectionCache.set(settlementCacheKey, { json: res.json, cachedAt: Date.now() });
+        }
       } else {
         if (!append) state.orderItems = [];
         state.orderHasMore = false;
@@ -1493,7 +1529,7 @@
       state.orderLoadedOnce = true;
     } finally {
       state.orderLoading = false;
-      renderView();
+      if (!deferRender) renderView();
     }
     return state.orderItems;
   }
@@ -1518,6 +1554,10 @@
     const needCashflow = !mobile || state.mobileSection === 'cashflow';
     const needTopProducts = (mobile && state.mobileSection === 'more') || (!mobile && state.desktopBottomTab === 'products');
     const needStaffPacking = (mobile && state.mobileSection === 'more') || (!mobile && state.desktopBottomTab === 'packing');
+    const viewingOrders = (mobile && state.mobileSection === 'orders') || (!mobile && state.desktopBottomTab === 'orders');
+    const canProbeOrdersInParallel = Boolean(
+      viewingOrders && (state.overview !== null || state.cashflow !== null) && supportsOrderSettlementsEndpoint()
+    );
 
     const ovKey = sectionFilterKey('overview', baseQuery);
     const cfKey = sectionFilterKey('cashflow', baseQuery);
@@ -1541,6 +1581,9 @@
           : Promise.resolve(null),
         needStaffPacking && !isFresh('staffPacking', staffKey)
           ? fetchSectionCached(staffKey, () => apiRequest('GET', '/api/v1/analytics/staff-packing', { query: baseQuery }), force)
+          : Promise.resolve(null),
+        canProbeOrdersInParallel
+          ? loadOrderSettlements({ append: false, force, deferRender: true })
           : Promise.resolve(null)
       ]);
 
@@ -1581,9 +1624,8 @@
       renderView();
     }
 
-    const viewingOrders = (isMobileViewport() && state.mobileSection === 'orders') || (!isMobileViewport() && state.desktopBottomTab === 'orders');
-    if (viewingOrders && supportsOrderSettlementsEndpoint()) {
-      await loadOrderSettlements({ append: false });
+    if (viewingOrders && !canProbeOrdersInParallel && supportsOrderSettlementsEndpoint()) {
+      await loadOrderSettlements({ append: false, force });
     }
     return state;
   }

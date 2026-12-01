@@ -420,11 +420,7 @@
 
     /* VIEW PANELS */
     .view-panel {
-      animation: fadeIn 0.2s ease-in-out;
-    }
-    @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(4px); }
-      to { opacity: 1; transform: translateY(0); }
+      contain: style;
     }
 
     /* COMMON COMPONENTS ACROSS FEATURES */
@@ -2220,4 +2216,13 @@ body[data-shell-surface="mobile"].shv-keyboard-open .toast-container {
 .r35-modal,
 .r35-modal-box {
   z-index: 2810 !important;
+}
+
+/* Performance containment: skip off-screen row & card layout/paint until scrolled near viewport */
+#orders-table-tbody tr,
+#r35-products-grid > *,
+#r35-products-mobile-list > *,
+.shv-ord-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 84px;
 }

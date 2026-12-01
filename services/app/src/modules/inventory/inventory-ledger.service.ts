@@ -11,7 +11,11 @@
  */
 
 import { createHash } from 'node:crypto';
-import { SkuMappingService } from './sku-mapping.service.ts';
+import {
+  SkuMappingService,
+  getInventoryReadRevision,
+  bumpInventoryReadRevision,
+} from './sku-mapping.service.ts';
 import { catalogImageUrl } from '../../../../../packages/contracts/channel-connector.contract.ts';
 import type { InventoryEntity } from './inventory.service.ts';
 
@@ -96,6 +100,26 @@ function normalizeScopeShopIds(scopeShopIds: unknown): ReadonlyArray<string> | n
 const ledgerPoolColumnCache = new WeakSet<object>();
 const productOwnerImageColumnCache = new WeakSet<object>();
 const orderItemsMarketplaceColCache = new WeakSet<object>();
+
+const LIST_PRODUCTS_TAB_COUNTS_TTL_MS = 15_000;
+const LIST_PRODUCTS_THUMBNAIL_TTL_MS = 120_000;
+const tabCountsCacheByDb = new WeakMap<object, { cachedAt: number; revision: number; row: any }>();
+const thumbnailCacheByDb = new WeakMap<
+  object,
+  Map<string, { resolved: { url: string; source: ProductImageSource } | null; cachedAt: number; revision: number }>
+>();
+
+function invalidateInventoryProductReadCaches(db: D1Database, sku?: string): void {
+  if (!db || typeof db !== 'object') return;
+  const key = db as unknown as object;
+  bumpInventoryReadRevision(db);
+  tabCountsCacheByDb.delete(key);
+  const thumbMap = thumbnailCacheByDb.get(key);
+  if (thumbMap) {
+    if (sku) thumbMap.delete(sku);
+    else thumbMap.clear();
+  }
+}
 
 async function hasTableColumnCached(
   db: D1Database,
@@ -940,6 +964,8 @@ export class InventoryLedgerService {
           );
         }
 
+        invalidateInventoryProductReadCaches(db);
+
         return {
           id: ledgerId,
           ledgerId,
@@ -1258,6 +1284,7 @@ export class InventoryLedgerService {
             );
           }
         }
+        invalidateInventoryProductReadCaches(db);
         return { posCode: cleanPosCode, poolId: effectivePoolId, replayed: false, deductedCount: entries.length };
       } catch (err: unknown) {
         if (err instanceof InventoryLedgerError) throw err;
@@ -1655,11 +1682,32 @@ export class InventoryLedgerService {
       LEFT JOIN inventory_products p ON p.sku = i.sku;
     `;
 
-    const [itemsRes, countRes, tabCountsRes] = await Promise.all([
+    const cacheNowMs = Date.now();
+    const dbRevision = getInventoryReadRevision(db);
+    const dbCacheKey = db && typeof db === 'object' ? (db as unknown as object) : null;
+    const isSearchFiltered = Boolean(params.search?.trim() || params.categoryTag?.trim());
+    const cachedTabEntry = dbCacheKey && isSearchFiltered ? tabCountsCacheByDb.get(dbCacheKey) : undefined;
+    const hasWarmTabCounts = Boolean(
+      cachedTabEntry &&
+        cachedTabEntry.revision === dbRevision &&
+        cacheNowMs - cachedTabEntry.cachedAt < LIST_PRODUCTS_TAB_COUNTS_TTL_MS
+    );
+    const canReuseTotalFromTabCounts = tab === 'ALL' && !isSearchFiltered;
+
+    const [itemsRes, countResRaw, tabCountsResRaw] = await Promise.all([
       db.prepare(listQuery).bind(...tabBinds, limit, offset).all<any>(),
-      db.prepare(countQuery).bind(...tabBinds).first<{ total: number }>(),
-      db.prepare(tabCountsQuery).first<any>(),
+      canReuseTotalFromTabCounts
+        ? Promise.resolve(null)
+        : db.prepare(countQuery).bind(...tabBinds).first<{ total: number }>(),
+      hasWarmTabCounts ? Promise.resolve(cachedTabEntry!.row) : db.prepare(tabCountsQuery).first<any>(),
     ]);
+    const tabCountsRes = tabCountsResRaw;
+    if (dbCacheKey && !hasWarmTabCounts && tabCountsRes) {
+      tabCountsCacheByDb.set(dbCacheKey, { cachedAt: cacheNowMs, revision: dbRevision, row: tabCountsRes });
+    }
+    const countRes = canReuseTotalFromTabCounts
+      ? { total: Number(tabCountsRes?.count_all || 0) }
+      : countResRaw;
 
     // Page-scoped 4-tier thumbnail resolution (Spec §5):
     // (1) owner_image_url -> (2) catalog variant imageUrl -> (3) catalog itemImageUrl -> (4) verified order_items.image_url -> null
@@ -1683,6 +1731,12 @@ export class InventoryLedgerService {
       } else {
         unresolvedForCatalog.push(r.sku);
       }
+    }
+
+    let thumbMap = dbCacheKey ? thumbnailCacheByDb.get(dbCacheKey) : undefined;
+    if (dbCacheKey && !thumbMap) {
+      thumbMap = new Map();
+      thumbnailCacheByDb.set(dbCacheKey, thumbMap);
     }
 
     if (unresolvedForCatalog.length > 0) {
@@ -1762,7 +1816,22 @@ export class InventoryLedgerService {
       }
 
       // Tier 4: Verified order_items.image_url fallback for remaining unresolved SKUs on this page (indexed via idx_order_items_sku)
-      const unresolvedForOrders = unresolvedForCatalog.filter((sku) => !resolvedImages.has(sku));
+      const unresolvedForOrdersAll = unresolvedForCatalog.filter((sku) => !resolvedImages.has(sku));
+      const unresolvedForOrders: string[] = [];
+      for (const sku of unresolvedForOrdersAll) {
+        const cachedOrderThumb = thumbMap?.get(sku);
+        if (
+          cachedOrderThumb &&
+          cachedOrderThumb.revision === dbRevision &&
+          cacheNowMs - cachedOrderThumb.cachedAt < LIST_PRODUCTS_THUMBNAIL_TTL_MS
+        ) {
+          if (cachedOrderThumb.resolved) {
+            resolvedImages.set(sku, cachedOrderThumb.resolved);
+          }
+        } else {
+          unresolvedForOrders.push(sku);
+        }
+      }
       if (unresolvedForOrders.length > 0) {
         try {
           const hasOrderItemIds = await hasTableColumnCached(
@@ -1839,6 +1908,19 @@ export class InventoryLedgerService {
           }
         } catch (err) {
           if (!isMissingTableError(err)) throw err;
+        }
+        if (thumbMap) {
+          for (const sku of unresolvedForOrders) {
+            if (thumbMap.size >= 500) {
+              const firstKey = thumbMap.keys().next().value;
+              if (firstKey !== undefined) thumbMap.delete(firstKey);
+            }
+            thumbMap.set(sku, {
+              resolved: resolvedImages.get(sku) ?? null,
+              cachedAt: cacheNowMs,
+              revision: dbRevision,
+            });
+          }
         }
       }
     }
@@ -2001,6 +2083,7 @@ export class InventoryLedgerService {
       );
 
     await db.batch([upsertStmt, auditStmt]);
+    invalidateInventoryProductReadCaches(db, cleanSku);
 
     const refreshed = await this.listProducts(db, { search: cleanSku, limit: 50 });
     const match = refreshed.items.find((item) => item.sku === cleanSku);
@@ -2116,6 +2199,7 @@ export class InventoryLedgerService {
         throw err;
       }
 
+      invalidateInventoryProductReadCaches(db, cleanSku);
       return { success: true, sku: cleanSku };
     }
 
@@ -2197,6 +2281,7 @@ export class InventoryLedgerService {
       throw err;
     }
 
+    invalidateInventoryProductReadCaches(db, cleanSku);
     return { success: true, sku: cleanSku };
   }
 
@@ -2601,6 +2686,9 @@ export class InventoryLedgerService {
       throw err;
     }
 
+    invalidateInventoryProductReadCaches(db, cleanSku);
+    if (targetSku !== cleanSku) invalidateInventoryProductReadCaches(db, targetSku);
+
     return {
       success: true,
       sku: targetSku,
@@ -2658,6 +2746,7 @@ export class InventoryLedgerService {
         }
         throw err;
       }
+      invalidateInventoryProductReadCaches(db, cleanSku);
       return { success: true, action: 'DELETED' };
     }
 
@@ -2678,6 +2767,7 @@ export class InventoryLedgerService {
       throw err;
     }
 
+    invalidateInventoryProductReadCaches(db, cleanSku);
     return { success: true, action: 'HIDDEN' };
   }
 
@@ -3607,6 +3697,7 @@ export class InventoryLedgerService {
           }
         }
       }
+      invalidateInventoryProductReadCaches(db);
     } catch (err: unknown) {
       if (err instanceof InventoryLedgerError) throw err;
       if (isMissingTableError(err)) {
@@ -3923,6 +4014,7 @@ export class InventoryLedgerService {
             throw new InventoryLedgerError('INSUFFICIENT_STOCK', 409, `CAS rollback conflict on SKU ${chk.sku}.`);
           }
         }
+        invalidateInventoryProductReadCaches(db);
         return { batchId: cleanBatchId, rolledBackCount: rows.length };
       } catch (err: unknown) {
         if (err instanceof InventoryLedgerError) throw err;
@@ -3985,6 +4077,7 @@ export class InventoryLedgerService {
     if(!current) throw new InventoryLedgerError('SKU_NOT_FOUND',404,'Physical SKU not found.');
     if(current.min_stock_alert!==raw.threshold)
       throw new InventoryLedgerError('STOCK_ALERT_THRESHOLD_CONFLICT',409,'Threshold changed; reload before saving.');
+    if(row) invalidateInventoryProductReadCaches(db, raw.masterSku);
     return {masterSku:current.sku,threshold:current.min_stock_alert,replayed:!row,
       available:current.stock_quantity-current.reserved_quantity};
   }
@@ -4227,6 +4320,7 @@ export class InventoryLedgerService {
       .bind(now, cleanPoId)
       .run();
 
+    invalidateInventoryProductReadCaches(db);
     return {
       success: true,
       poId: cleanPoId,

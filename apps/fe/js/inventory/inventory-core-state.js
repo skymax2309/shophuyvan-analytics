@@ -1,11 +1,4 @@
-/**
- * =========================================================================
- * OMIHUB ERP — INVENTORY CORE STATE, TRANSPORT & DATA ACTIONS
- * File: analytics/apps/fe/js/inventory/inventory-core-state.js
- * Shared authenticated state factory, normalizers, error taxonomy,
- * and API actions for warehouse inventory modules.
- * =========================================================================
- */
+/* OMIHUB ERP — INVENTORY CORE STATE, TRANSPORT & DATA ACTIONS */
 (function (window) {
   'use strict';
 
@@ -35,6 +28,7 @@
       error: null,
       lastLoadedAt: null,
       requestSeq: 0,
+      productsAbortCtrl: null,
       selectedSkus: new Set(),
       lastBatchId: null,
       lastPreviewToken: null,
@@ -620,8 +614,11 @@
     const state = deps.state;
     const renderView = deps.renderView;
 
-    async function loadData() {
+    async function loadData(loadOpts) {
       const reqSeq = ++state.requestSeq;
+      if (state.productsAbortCtrl) { try { state.productsAbortCtrl.abort(); } catch (_) {} }
+      const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+      state.productsAbortCtrl = abortCtrl;
       state._loaded = true;
       state.loading = true;
       state.error = null;
@@ -634,7 +631,8 @@
         const queryParts = [`tab=${encodeURIComponent(tabParam)}`, `limit=${limit}`, `offset=${offset}`];
         if (state.search) queryParts.push(`search=${encodeURIComponent(state.search)}`);
         if (state.category && state.category !== 'all') queryParts.push(`categoryTag=${encodeURIComponent(state.category)}`);
-        const res = await apiRequest('GET', `/api/v1/inventory/products?${queryParts.join('&')}`);
+        const sig = (loadOpts && loadOpts.signal) || (abortCtrl && abortCtrl.signal);
+        const res = await apiRequest('GET', `/api/v1/inventory/products?${queryParts.join('&')}`, sig ? { signal: sig } : undefined);
         if (reqSeq !== state.requestSeq) return;
 
         if (res && res.ok && res.json && res.json.data) {
@@ -652,9 +650,7 @@
             hidden: toFiniteNumber(tc.hidden, state.tabCounts.hidden),
           };
           const catSet = new Set(state.categories || []);
-          for (const item of state.products) {
-            if (item.categoryTag && item.categoryTag !== 'all') catSet.add(item.categoryTag);
-          }
+          for (const item of state.products) { if (item.categoryTag && item.categoryTag !== 'all') catSet.add(item.categoryTag); }
           state.categories = Array.from(catSet);
           state.error = null;
           state.lastLoadedAt = Date.now();
@@ -668,29 +664,22 @@
               state.inlineAlertEdit.error = null;
             }
           }
-          if (!state.pools.selectedSku && state.products[0]) {
-            state.pools.selectedSku = state.products[0].sku;
-          }
+          if (!state.pools.selectedSku && state.products[0]) state.pools.selectedSku = state.products[0].sku;
         } else {
           const status = res && typeof res.status === 'number' ? res.status : 0;
           const errObj = (res && res.json && res.json.error) || {};
-          state.products = [];
-          state.total = 0;
-          state.error = {
-            status: status,
-            code: errObj.code || (status === 401 ? 'UNAUTHORIZED' : status === 403 ? 'FORBIDDEN' : status === 404 ? 'NOT_FOUND' : 'API_ERROR'),
-            message: errObj.message || (status === 401 ? 'Phiên đăng nhập đã hết hạn hoặc thiếu token xác thực.' : status === 403 ? 'Tài khoản hiện tại không có quyền truy cập dữ liệu sản phẩm kho.' : 'Không tải được dữ liệu sản phẩm kho từ Core API.'),
-            needsLogin: status === 401 || status === 403,
-          };
+          state.products = []; state.total = 0;
+          state.error = { status, code: errObj.code || (status === 401 ? 'UNAUTHORIZED' : status === 403 ? 'FORBIDDEN' : status === 404 ? 'NOT_FOUND' : 'API_ERROR'), message: errObj.message || (status === 401 ? 'Phiên đăng nhập đã hết hạn hoặc thiếu token xác thực.' : status === 403 ? 'Tài khoản hiện tại không có quyền truy cập dữ liệu sản phẩm kho.' : 'Không tải được dữ liệu sản phẩm kho từ Core API.'), needsLogin: status === 401 || status === 403 };
         }
       } catch (err) {
-        if (reqSeq !== state.requestSeq) return;
+        if (reqSeq !== state.requestSeq || (err && err.name === 'AbortError')) return;
         console.error('Failed to load inventory data:', err);
         state.products = [];
         state.total = 0;
         state.error = { status: 0, code: 'NETWORK_ERROR', message: (err && err.message) || 'Lỗi kết nối tới Core API sản phẩm kho.', needsLogin: false };
       } finally {
         if (reqSeq === state.requestSeq) {
+          if (state.productsAbortCtrl === abortCtrl) state.productsAbortCtrl = null;
           state.loading = false;
           renderView();
         }
@@ -1461,46 +1450,15 @@
   }
 
   window.OmiHubInventoryCoreState = {
-    createInitialState,
-    makeOperationId,
-    toFiniteNumber,
-    normalizeSafeImageUrl,
-    normalizeInventoryProduct,
-    describeImageSource,
-    formatDateTimeVn,
-    sanitizeOperatorText,
-    escapeHtml,
-    buildSkuCaseCollisionMap,
-    renderSkuCaseWarnBadge,
-    escapeCsvCell,
-    STOCKTAKE_CSV_HEADERS,
-    buildStocktakeCsv,
-    formatVnd,
-    formatNum,
-    getAuthToken,
-    apiRequest,
-    unwrapData,
-    INVENTORY_ERROR_MESSAGES,
-    extractErrorInfo,
-    getCurrentStaffRole,
-    el,
-    thumbHtml,
-    msgBox,
-    formatShopOptionLabel,
-    shopSelectOpts,
-    getActivePools,
-    getPoolDisplayName,
-    syncModalPoolSelectors,
-    resetRecipeTargetDraft,
-    isCatalogEligibleShop,
-    getShopCatalogKey,
-    formatCardPoolChips,
-    hydrateQuickEditPools,
-    getQuickEditPoolList,
-    renderQuickEditPoolsHtml,
-    readQuickEditPoolInputs,
-    syncQuickEditTotal,
-    buildQuickEditPayload,
+    createInitialState, makeOperationId, toFiniteNumber, normalizeSafeImageUrl,
+    normalizeInventoryProduct, describeImageSource, formatDateTimeVn, sanitizeOperatorText,
+    escapeHtml, buildSkuCaseCollisionMap, renderSkuCaseWarnBadge, escapeCsvCell,
+    STOCKTAKE_CSV_HEADERS, buildStocktakeCsv, formatVnd, formatNum, getAuthToken,
+    apiRequest, unwrapData, INVENTORY_ERROR_MESSAGES, extractErrorInfo, getCurrentStaffRole,
+    el, thumbHtml, msgBox, formatShopOptionLabel, shopSelectOpts, getActivePools,
+    getPoolDisplayName, syncModalPoolSelectors, resetRecipeTargetDraft, isCatalogEligibleShop,
+    getShopCatalogKey, formatCardPoolChips, hydrateQuickEditPools, getQuickEditPoolList,
+    renderQuickEditPoolsHtml, readQuickEditPoolInputs, syncQuickEditTotal, buildQuickEditPayload,
     createApiActions,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -567,4 +567,256 @@ describe('R39 D1 Performance Remediation — Unit Suite', () => {
     assert.match(omsTabsSrc, /stopPollingTimers/);
     assert.match(omsTabsSrc, /__omsRealtimeUpdatedAt/);
   });
+
+  it('TC-R39-PERF-U06: boot loader loads scripts in parallel ordered mode, bootstrap defers off-view orders, and inventory search debounces with abort signal', async () => {
+    const bootJs = fs.readFileSync(
+      path.resolve(process.cwd(), 'apps/fe/js/dashboard/omihub-gate-boot.js'),
+      'utf8'
+    );
+    const bootstrapJs = fs.readFileSync(
+      path.resolve(process.cwd(), 'apps/fe/js/dashboard/omihub-live-bootstrap.js'),
+      'utf8'
+    );
+    const shellCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'apps/fe/css/omihub-dashboard-shell.css'),
+      'utf8'
+    );
+    const fulfillmentJs = fs.readFileSync(
+      path.resolve(process.cwd(), 'apps/fe/js/orders/order-fulfillment.js'),
+      'utf8'
+    );
+    const invStateJs = fs.readFileSync(
+      path.resolve(process.cwd(), 'apps/fe/js/inventory/inventory-core-state.js'),
+      'utf8'
+    );
+    const invMainJs = fs.readFileSync(
+      path.resolve(process.cwd(), 'apps/fe/js/inventory/warehouse-inventory.js'),
+      'utf8'
+    );
+
+    assert.match(bootJs, /loadScriptsParallelOrdered/);
+    assert.match(bootJs, /rel['"]?\s*,\s*['"]preconnect['"]|preconnect/);
+    assert.match(bootstrapJs, /OmiHubOrderPeriodHistory\.ensureLoaded\(\)/);
+    assert.match(bootstrapJs, /shouldFetchOrders/);
+    assert.match(shellCss, /#orders-table-tbody tr[\s\S]*content-visibility:\s*auto/);
+    assert.match(shellCss, /\.view-panel\s*\{\s*contain:\s*style;\s*\}/);
+    assert.doesNotMatch(shellCss, /contain:\s*layout/);
+    assert.doesNotMatch(shellCss, /\.view-panel\s*\{\s*animation:\s*fadeIn/);
+    assert.match(bootstrapJs, /OmiHubOrderPeriodHistory\.isLoading/);
+    assert.match(fulfillmentJs, /createDocumentFragment/);
+    assert.match(invStateJs, /productsAbortCtrl/);
+    assert.match(invMainJs, /onSearchInput:\s*function/);
+    assert.match(invMainJs, /oninput="OmiHubInventory\.onSearchInput\(this\.value\)"/);
+
+    // Functional check: onSearchInput debounces multiple rapid keystrokes into a single API request with AbortController signal
+    const requestedUrls: Array<{ url: string; signalAbortedAtEnd?: boolean }> = [];
+    const signals: AbortSignal[] = [];
+    const { documentObj } = createFeDomStub();
+    const invWin: any = {
+      localStorage: { getItem: () => 'tok' },
+      OmiHubAdminGate: null,
+      omihubLiveApi: {
+        request: async (_m: string, url: string, opts: any) => {
+          if (opts?.signal) signals.push(opts.signal);
+          requestedUrls.push({ url });
+          return {
+            ok: true,
+            status: 200,
+            json: {
+              success: true,
+              data: { items: [], total: 0, tabCounts: { all: 0, active: 0, lowStock: 0, outOfStock: 0, hidden: 0 } },
+            },
+          };
+        },
+      },
+      OmiHubInventoryLedger: {
+        createLedgerModule: () => ({ bindResizeListener: () => {}, fetchLedgerEntries: async () => {} }),
+      },
+      OmiHubInventorySubtabsMobile: {
+        renderLedgerWorkspace: () => '',
+        renderAlertsBody: () => '',
+        renderCatalogBody: () => '',
+      },
+    };
+    invWin.window = invWin;
+    vm.runInNewContext(invStateJs, {
+      window: invWin,
+      document: documentObj,
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      URLSearchParams,
+      URL,
+      Set,
+      Map,
+      Array,
+      Promise,
+      Object,
+      Number,
+      String,
+      Boolean,
+      Date,
+      Math,
+      encodeURIComponent,
+      console,
+    });
+    vm.runInNewContext(invMainJs, {
+      window: invWin,
+      document: documentObj,
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      URLSearchParams,
+      URL,
+      Set,
+      Map,
+      Array,
+      Promise,
+      Object,
+      Number,
+      String,
+      Boolean,
+      Date,
+      Math,
+      encodeURIComponent,
+      console,
+    });
+
+    invWin.OmiHubWarehouseInventory.onSearchInput('p');
+    invWin.OmiHubWarehouseInventory.onSearchInput('ph');
+    invWin.OmiHubWarehouseInventory.onSearchInput('phí');
+    invWin.OmiHubWarehouseInventory.onSearchInput('phích');
+    assert.equal(requestedUrls.length, 0, 'Rapid keystrokes must debounce instead of firing immediate queries');
+    await new Promise((r) => setTimeout(r, 420));
+    assert.equal(requestedUrls.length, 1, 'Debounced search must coalesce keystrokes into 1 request');
+    assert.match(requestedUrls[0].url, /search=ph%C3%ADch/);
+    assert.equal(signals.length, 1, 'Search request must pass AbortSignal');
+  });
+
+  it('TC-R39-PERF-U07: InventoryLedgerService caches tabCounts & resolved thumbnails per db and invalidates on writes', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const { InventoryLedgerService } = await import('../../services/app/src/modules/inventory/inventory-ledger.service.ts');
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE inventory (
+        id TEXT PRIMARY KEY, sku TEXT UNIQUE NOT NULL, barcode TEXT, product_name TEXT NOT NULL,
+        shelf_location TEXT, stock_quantity INTEGER NOT NULL DEFAULT 0, reserved_quantity INTEGER NOT NULL DEFAULT 0,
+        min_stock_alert INTEGER NOT NULL DEFAULT 10, cost_price INTEGER NOT NULL DEFAULT 0,
+        selling_price INTEGER NOT NULL DEFAULT 0, daily_sales_velocity REAL NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE inventory_products (
+        id TEXT PRIMARY KEY, sku TEXT UNIQUE NOT NULL, parent_sku TEXT, variant_name TEXT, category_tag TEXT,
+        owner_image_url TEXT, status TEXT NOT NULL DEFAULT 'ACTIVE', unit_price INTEGER NOT NULL DEFAULT 0,
+        cost_price INTEGER NOT NULL DEFAULT 0, weight_g INTEGER NOT NULL DEFAULT 0, lead_time_days INTEGER NOT NULL DEFAULT 7,
+        safety_buffer INTEGER NOT NULL DEFAULT 5, updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE stock_movements_ledger (
+        id TEXT PRIMARY KEY, idempotency_key TEXT UNIQUE NOT NULL, sku TEXT, shop_id TEXT, order_sn TEXT,
+        batch_id TEXT, movement_type TEXT NOT NULL, delta_physical INTEGER NOT NULL, delta_reserved INTEGER NOT NULL,
+        physical_after INTEGER NOT NULL, reserved_after INTEGER NOT NULL, operator_id TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL
+      );
+      CREATE TABLE audit_logs (
+        id TEXT PRIMARY KEY, operator_id TEXT NOT NULL, action TEXT NOT NULL, target_type TEXT NOT NULL,
+        target_id TEXT, description TEXT, created_at INTEGER NOT NULL
+      );
+      CREATE TABLE orders (id TEXT PRIMARY KEY, channel TEXT NOT NULL, shop_id TEXT NOT NULL);
+      CREATE TABLE shops (channel TEXT NOT NULL, shop_id TEXT NOT NULL);
+      CREATE TABLE order_items (
+        id TEXT PRIMARY KEY, order_id TEXT NOT NULL, sku TEXT NOT NULL, image_url TEXT,
+        marketplace_item_id TEXT, marketplace_variant_id TEXT, created_at INTEGER NOT NULL
+      );
+      CREATE TABLE inventory_active_recipe_versions (
+        channel TEXT NOT NULL, shop_id TEXT NOT NULL, item_id TEXT NOT NULL, variant_id TEXT NOT NULL, recipe_version_id TEXT NOT NULL
+      );
+      CREATE TABLE inventory_variant_recipe_components (
+        recipe_version_id TEXT NOT NULL, master_sku TEXT NOT NULL, quantity INTEGER NOT NULL
+      );
+      INSERT INTO shops VALUES ('shopee', 'shopA');
+      INSERT INTO orders VALUES ('ord_1', 'shopee', 'shopA');
+      INSERT INTO order_items VALUES ('oi_1', 'ord_1', 'SKU_FAST', 'https://cf.shopee.vn/file/fast.jpg', '100', '1', 1000);
+      INSERT INTO inventory VALUES ('inv_1', 'SKU_FAST', '8931', 'San pham test', 'A-01', 10, 2, 3, 10000, 25000, 0, 1000);
+      INSERT INTO inventory_products VALUES ('prod_1', 'SKU_FAST', NULL, NULL, NULL, NULL, 'ACTIVE', 25000, 10000, 0, 7, 5, 1000);
+    `);
+
+    const sqlLog: string[] = [];
+    const wrapStmt = (sql: string) => ({
+      sql,
+      args: [] as any[],
+      bind(...args: any[]) {
+        this.args = args;
+        return this;
+      },
+      async all() {
+        sqlLog.push(sql);
+        return { success: true, results: sqlite.prepare(sql).all(...this.args) };
+      },
+      async first() {
+        sqlLog.push(sql);
+        return sqlite.prepare(sql).get(...this.args) ?? null;
+      },
+      async run() {
+        sqlLog.push(sql);
+        const info = sqlite.prepare(sql).run(...this.args);
+        return { success: true, meta: { changes: info.changes } };
+      },
+    });
+    const d1Db = {
+      prepare: (sql: string) => wrapStmt(sql),
+      async batch(stmts: any[]) {
+        const out = [];
+        for (const st of stmts) out.push(await st.run());
+        return out;
+      },
+    } as unknown as D1Database;
+
+    const ledger = new InventoryLedgerService();
+    const res1 = await ledger.listProducts(d1Db, { tab: 'ALL', limit: 20 });
+    assert.equal(res1.total, 1);
+    assert.equal(res1.tabCounts.all, 1);
+    assert.equal(res1.items[0].image_url, 'https://cf.shopee.vn/file/fast.jpg');
+
+    const sqlCountAfterFirst = sqlLog.length;
+    const res2 = await ledger.listProducts(d1Db, { tab: 'ALL', limit: 20, search: 'SKU_FAST' });
+    assert.equal(res2.items[0].image_url, 'https://cf.shopee.vn/file/fast.jpg');
+    const secondRunSqls = sqlLog.slice(sqlCountAfterFirst);
+    assert.equal(
+      secondRunSqls.some((s) => s.includes('count_all')),
+      false,
+      'Warm tabCounts cache must skip redundant full-table tabCountsQuery on search'
+    );
+    assert.equal(
+      secondRunSqls.some((s) => s.includes('JOIN order_items oi')),
+      false,
+      'Warm thumbnail cache must skip heavy order_items JOIN on search'
+    );
+
+    // Threshold update invalidates warm tabCounts cache immediately (warning count increases 0 -> 1)
+    await ledger.updateStockAlertThreshold(d1Db, {
+      masterSku: 'SKU_FAST',
+      threshold: 20,
+      expectedThreshold: 3,
+    });
+    const afterThreshold = await ledger.listProducts(d1Db, { tab: 'ALL', limit: 20, search: 'SKU_FAST' });
+    assert.equal(afterThreshold.tabCounts.warning, 1, 'updateStockAlertThreshold must invalidate cached tabCounts');
+
+    // createOnly upsert invalidates warm tabCounts cache immediately
+    await ledger.upsertProduct(d1Db, {
+      sku: 'SKU_NEW',
+      productName: 'San pham moi',
+      stockQuantity: 5,
+      createOnly: true,
+    });
+    const afterCreate = await ledger.listProducts(d1Db, { tab: 'ALL', limit: 20, search: 'SKU_FAST' });
+    assert.equal(afterCreate.tabCounts.all, 2, 'upsertProduct createOnly must invalidate cached tabCounts');
+
+    // Owner image override invalidates cache immediately
+    await ledger.setProductOwnerImage(d1Db, {
+      sku: 'SKU_FAST',
+      imageUrl: 'https://cdn.example.com/override.jpg',
+      operatorId: 'owner',
+    });
+    const res3 = await ledger.listProducts(d1Db, { tab: 'ALL', limit: 20, search: 'SKU_FAST' });
+    assert.equal(res3.items[0].image_url, 'https://cdn.example.com/override.jpg');
+    sqlite.close();
+  });
 });

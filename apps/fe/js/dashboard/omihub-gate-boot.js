@@ -25,6 +25,14 @@
         document.head.appendChild(meta);
       }
     }
+    var resolvedApi = gate && typeof gate.resolveApiBaseUrl === 'function' ? gate.resolveApiBaseUrl() : '';
+    if (resolvedApi && (!document.head.querySelector || !document.head.querySelector('link[rel="preconnect"][href="' + resolvedApi + '"]'))) {
+      var preconnect = document.createElement('link');
+      preconnect.setAttribute('rel', 'preconnect');
+      preconnect.setAttribute('href', resolvedApi);
+      preconnect.setAttribute('crossorigin', 'anonymous');
+      document.head.appendChild(preconnect);
+    }
   }
   ensureMobileWebAppMeta();
 
@@ -57,15 +65,19 @@
     './js/dashboard/omihub-live-hydrate.js',
   ];
 
-  function loadScriptSequential(src) {
-    return new Promise(function (resolve, reject) {
-      var script = document.createElement('script');
-      script.src = src;
-      script.async = false;
-      script.onload = function () { resolve(); };
-      script.onerror = function () { reject(new Error('Failed to load module: ' + src)); };
-      document.body.appendChild(script);
-    });
+  function loadScriptsParallelOrdered(sources) {
+    return Promise.all(
+      sources.map(function (src) {
+        return new Promise(function (resolve, reject) {
+          var script = document.createElement('script');
+          script.src = src;
+          script.async = false;
+          script.onload = function () { resolve(); };
+          script.onerror = function () { reject(new Error('Failed to load module: ' + src)); };
+          document.body.appendChild(script);
+        });
+      })
+    );
   }
 
   function showBootFailure(message) {
@@ -147,9 +159,7 @@
     host.hidden = false;
 
     try {
-      for (var i = 0; i < AUTHENTICATED_SCRIPTS.length; i++) {
-        await loadScriptSequential(AUTHENTICATED_SCRIPTS[i]);
-      }
+      await loadScriptsParallelOrdered(AUTHENTICATED_SCRIPTS);
       if (
         window.OmiHubDashboardBootstrap &&
         typeof window.OmiHubDashboardBootstrap.mountAndStart === 'function'

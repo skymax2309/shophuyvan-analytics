@@ -30,6 +30,7 @@
     lastSummaryToken: '',
     lastPeriodMeta: null,
     lastSilentRefreshAt: 0,
+    initialLoaded: false,
   };
   var silentRefreshInFlight = false;
   var silentRefreshBackoffUntil = 0;
@@ -469,6 +470,8 @@
       var orders = mergeOrdersByKey([], [res.json.data]);
       if (!window.__OMIHUB_LIVE_STATE__) window.__OMIHUB_LIVE_STATE__ = {};
       window.__OMIHUB_LIVE_STATE__.orders = orders;
+      window.__OMIHUB_LIVE_STATE__.ordersLoadedOnce = true;
+      activeState.initialLoaded = true;
 
       var meta = res.json.meta || {};
       syncPaginationFromMeta(meta, true, orders.length);
@@ -600,6 +603,8 @@
       var orders = mergeOrdersByKey([], [res.json.data]);
       if (!window.__OMIHUB_LIVE_STATE__) window.__OMIHUB_LIVE_STATE__ = {};
       window.__OMIHUB_LIVE_STATE__.orders = orders;
+      window.__OMIHUB_LIVE_STATE__.ordersLoadedOnce = true;
+      activeState.initialLoaded = true;
 
       var meta = res.json.meta || {};
       syncPaginationFromMeta(meta, true, orders.length);
@@ -1005,8 +1010,23 @@
     });
   }
 
+  function ensureLoaded() {
+    ensureToolbarMounted();
+    if (
+      activeState.initialLoaded ||
+      activeState.loading ||
+      getLoadedOrders().length > 0 ||
+      Boolean(window.__OMIHUB_LIVE_STATE__ && window.__OMIHUB_LIVE_STATE__.ordersLoadedOnce)
+    ) {
+      return Promise.resolve(getLoadedOrders());
+    }
+    return selectPeriod(activeState.scope || 'current_month', activeState.month || '');
+  }
+
   window.OmiHubOrderPeriodHistory = {
     init: ensureToolbarMounted,
+    ensureLoaded: ensureLoaded,
+    isLoading: function () { return Boolean(activeState.loading); },
     getActiveQuery: getActiveQuery,
     selectPeriod: selectPeriod,
     refreshSummary: refreshSummary,

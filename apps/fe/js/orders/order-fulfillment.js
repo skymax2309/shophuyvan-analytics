@@ -2058,15 +2058,18 @@
       }
 
       if (match) {
-        r.style.display = 'table-row';
+        if (r.style.display !== 'table-row') r.style.display = 'table-row';
         visibleCount++;
       } else {
-        r.style.display = 'none';
+        if (r.style.display !== 'none') r.style.display = 'none';
       }
     });
 
     if (filterEmptyRow) {
-      filterEmptyRow.style.display = visibleCount === 0 ? 'table-row' : 'none';
+      const nextEmptyDisp = visibleCount === 0 ? 'table-row' : 'none';
+      if (filterEmptyRow.style.display !== nextEmptyDisp) {
+        filterEmptyRow.style.display = nextEmptyDisp;
+      }
     }
     maybeScheduleOrderServerSearch(rawSearchQuery, visibleCount);
     notifyOrdersMobile('sync');
@@ -2597,6 +2600,9 @@
     const validOrders = Array.isArray(orders)
       ? orders.filter(o => !/^(SHP_|LZD_|TTS_)\d+$/.test(o.order_sn || ''))
       : [];
+    if (validOrders.length > 0 && window.__OMIHUB_LIVE_STATE__) {
+      window.__OMIHUB_LIVE_STATE__.ordersLoadedOnce = true;
+    }
 
     const selCountEl = document.getElementById('selected-orders-count');
     if (selCountEl && selCountEl.parentElement) {
@@ -2612,6 +2618,9 @@
     if (emptyRow) emptyRow.style.display = 'none';
 
     const shopMap = buildOrderShopNameMap();
+    const rowBatchContainer = typeof document.createDocumentFragment === 'function'
+      ? document.createDocumentFragment()
+      : tbody;
 
     validOrders.forEach((order, idx) => {
       const tr = document.createElement('tr');
@@ -2767,8 +2776,12 @@
         </td>
       `;
 
-      tbody.appendChild(tr);
+      rowBatchContainer.appendChild(tr);
     });
+
+    if (rowBatchContainer !== tbody) {
+      tbody.appendChild(rowBatchContainer);
+    }
 
     applyOrderFilters();
     syncSelectionScopeTransparency();

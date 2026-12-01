@@ -5,6 +5,23 @@
 
 import { catalogImageUrl, type NormalizedProductPage } from '../../../../../packages/contracts/channel-connector.contract.ts';
 
+const inventoryReadRevisionByDb = new WeakMap<object, number>();
+
+/** Returns the current per-D1 read-cache revision without leaking across DB instances. */
+export function getInventoryReadRevision(db: D1Database): number {
+  if (!db || typeof db !== 'object') return 0;
+  return inventoryReadRevisionByDb.get(db as unknown as object) ?? 0;
+}
+
+/** Increments the per-D1 read-cache revision on catalog, recipe, or inventory mutations. */
+export function bumpInventoryReadRevision(db: D1Database): number {
+  if (!db || typeof db !== 'object') return 0;
+  const key = db as unknown as object;
+  const next = (inventoryReadRevisionByDb.get(key) ?? 0) + 1;
+  inventoryReadRevisionByDb.set(key, next);
+  return next;
+}
+
 export interface SkuChannelMappingEntity {
   readonly id: string;
   readonly tenant_id: string;
@@ -290,6 +307,7 @@ export class SkuMappingService {
       const skippedCount = Math.max(0, products.length - changedCount);
       const saved=await receipt();
       if(!saved)throw new RecipeValidationError('CATALOG_READBACK_FAILED','Catalog page commit could not be verified.',503);
+      bumpInventoryReadRevision(db);
       return verify(saved,false,{changedCount,skippedCount});
     }catch(err){
       if(/no such table:.*inventory_catalog_/i.test(String(err)))throw new RecipeValidationError('MIGRATION_0016_REQUIRED','Catalog storage not ready.',503);
@@ -932,6 +950,7 @@ export class SkuMappingService {
     await flushPending();
 
     if (activatedCount > 0) {
+      bumpInventoryReadRevision(db);
       await db.prepare(`
         INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
         VALUES (?, ?, 'RECIPE_AUTO_ACTIVATE_EXACT', 'INVENTORY_RECIPE', ?, ?, ?)
@@ -1084,6 +1103,7 @@ export class SkuMappingService {
         ),
       ]);
 
+      bumpInventoryReadRevision(db);
       return { channel, shopId, retiredCount: targets.length, retiredVariants: targets };
     } catch (err) {
       if (err instanceof RecipeValidationError) throw err;
@@ -1261,6 +1281,7 @@ export class SkuMappingService {
         throw new RecipeValidationError('RECIPE_COMPONENT_NOT_FOUND', 'Recipe activation failed validation or component check.', 409);
       }
 
+      bumpInventoryReadRevision(db);
       return {
         recipe: { ...targetDraft, activationState: 'ACTIVE' },
         activeRecipeVersionId: targetDraft.id,
@@ -1352,6 +1373,7 @@ export class SkuMappingService {
     const saved = await this.readDraft(db, key, {operationId});
     if (!saved) throw new RecipeValidationError('RECIPE_READBACK_FAILED', 'Recipe save could not be verified.', 503);
     const verified = verifyReplay(saved);
+    bumpInventoryReadRevision(db);
     return { recipe: verified.recipe, replayed: false };
   }
 

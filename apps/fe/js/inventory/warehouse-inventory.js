@@ -439,7 +439,7 @@ ${renderSkuCaseWarnBadge(p.sku, collisionMap)}
     return `<div id="r35-products-workspace-panel" data-products-surface="${isMob ? 'mobile' : (isTable ? 'desktop-table' : 'desktop-grid')}">
 <div class="feature-tabs-bar shv-sx-status-tabs" style="margin-top:12px;">${tabs.map(t => `<button type="button" data-tab="${t[0]}" class="feature-tab-btn ${state.tab === t[0] ? 'active' : ''}" onclick="OmiHubInventory.setTab('${t[0]}')">${t[1]} <span class="tab-counter" ${t[3] ? `style="${t[3]}"` : ''}>${formatNum(t[2])}</span></button>`).join('')}</div>
 <div class="r35-toolbar" style="margin-top:10px;">
-<div class="shv-inv-search-row"><input type="text" id="r35-product-search" class="r35-input" style="flex:1;min-width:200px;" placeholder="🔍 Tìm tên, mã SKU, barcode..." value="${escapeHtml(state.search)}" oninput="OmiHubInventory.onSearch(this.value)" onkeyup="if(event.key==='Enter')OmiHubInventory.onSearch(this.value)" /><button type="button" class="r35-btn" onclick="OmiHubInventory.onSearch(document.getElementById('r35-product-search').value)">Tìm kiếm</button></div>
+<div class="shv-inv-search-row"><input type="text" id="r35-product-search" class="r35-input" style="flex:1;min-width:200px;" placeholder="🔍 Tìm tên, mã SKU, barcode..." value="${escapeHtml(state.searchInputDraft !== undefined ? state.searchInputDraft : state.search)}" oninput="OmiHubInventory.onSearchInput(this.value)" onkeyup="if(event.key==='Enter')OmiHubInventory.onSearch(this.value)" /><button type="button" class="r35-btn" onclick="OmiHubInventory.onSearch(document.getElementById('r35-product-search').value)">Tìm kiếm</button></div>
 <div class="shv-inv-filter-row"><select id="r35-category-filter" class="r35-select" onchange="OmiHubInventory.setCategory(this.value)">${renderCategoryOptions()}</select><button type="button" id="r35-btn-stocktake-csv" class="r35-btn" ${state.stocktakeExporting ? 'disabled' : ''} onclick="OmiHubInventory.exportStocktakeCsv()">${state.stocktakeExporting ? '⏳ Đang xuất...' : '📋 Phiếu kiểm kê'}</button></div>
 ${viewToggleHtml}
 </div>
@@ -971,7 +971,30 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       state.page = 1;
       return loadData();
     },
+    onSearchInput: function (val) {
+      const rawVal = String(val ?? '');
+      const nextVal = rawVal.trim();
+      state.searchInputDraft = rawVal;
+      if (state.searchDebounceTimer) {
+        clearTimeout(state.searchDebounceTimer);
+        state.searchDebounceTimer = null;
+      }
+      if (nextVal === state.search && state._loaded) {
+        return;
+      }
+      state.searchDebounceTimer = setTimeout(() => {
+        state.searchDebounceTimer = null;
+        state.search = nextVal;
+        state.page = 1;
+        loadData();
+      }, 350);
+    },
     onSearch: function (val) {
+      if (state.searchDebounceTimer) {
+        clearTimeout(state.searchDebounceTimer);
+        state.searchDebounceTimer = null;
+      }
+      state.searchInputDraft = undefined;
       state.search = (val || '').trim();
       state.page = 1;
       return loadData();
