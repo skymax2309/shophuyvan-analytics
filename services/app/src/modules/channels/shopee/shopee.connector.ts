@@ -465,7 +465,8 @@ export class ShopeeConnector implements IChannelConnector {
     listUrl.searchParams.set('access_token', accessToken);
     listUrl.searchParams.set('shop_id', shopId);
     listUrl.searchParams.set('sign', listSign);
-    listUrl.searchParams.set('time_range_field', 'update_time');
+    const timeRangeField = filter.timeRangeField === 'create_time' ? 'create_time' : 'update_time';
+    listUrl.searchParams.set('time_range_field', timeRangeField);
     listUrl.searchParams.set('time_from', String(timeFrom));
     listUrl.searchParams.set('time_to', String(nowSec));
     listUrl.searchParams.set('page_size', String(pageSize));
@@ -490,38 +491,44 @@ export class ShopeeConnector implements IChannelConnector {
       return { orders: [], nextCursor, hasMore };
     }
 
-    // Step 2: Hydrate order details in batch (max 50 per Shopee spec)
+    // Step 2: Hydrate order details in chunks of 50 per Shopee spec
     const detailPath = '/api/v2/order/get_order_detail';
-    const detailTimestamp = Math.floor(Date.now() / 1000);
-    const detailSign = await signShopeeShopApi({
-      partnerId,
-      partnerKey,
-      path: detailPath,
-      timestamp: detailTimestamp,
-      accessToken,
-      shopId,
-    });
+    const rawOrders: any[] = [];
+    for (let i = 0; i < orderList.length; i += SHOPEE_DETAIL_BATCH_SIZE) {
+      const chunk = orderList.slice(i, i + SHOPEE_DETAIL_BATCH_SIZE);
+      if (chunk.length === 0) continue;
+      const detailTimestamp = Math.floor(Date.now() / 1000);
+      const detailSign = await signShopeeShopApi({
+        partnerId,
+        partnerKey,
+        path: detailPath,
+        timestamp: detailTimestamp,
+        accessToken,
+        shopId,
+      });
 
-    const orderSnBatch = orderList.slice(0, 50).map((o) => o.order_sn).join(',');
-    const detailUrl = new URL(`${baseUrl}${detailPath}`);
-    detailUrl.searchParams.set('partner_id', partnerId);
-    detailUrl.searchParams.set('timestamp', String(detailTimestamp));
-    detailUrl.searchParams.set('access_token', accessToken);
-    detailUrl.searchParams.set('shop_id', shopId);
-    detailUrl.searchParams.set('sign', detailSign);
-    detailUrl.searchParams.set('order_sn_list', orderSnBatch);
-    detailUrl.searchParams.set(
-      'response_optional_fields',
-      'buyer_username,item_list,package_list,shipping_carrier,total_amount,currency,payment_method,pay_time'
-    );
+      const orderSnBatch = chunk.map((o) => o.order_sn).join(',');
+      const detailUrl = new URL(`${baseUrl}${detailPath}`);
+      detailUrl.searchParams.set('partner_id', partnerId);
+      detailUrl.searchParams.set('timestamp', String(detailTimestamp));
+      detailUrl.searchParams.set('access_token', accessToken);
+      detailUrl.searchParams.set('shop_id', shopId);
+      detailUrl.searchParams.set('sign', detailSign);
+      detailUrl.searchParams.set('order_sn_list', orderSnBatch);
+      detailUrl.searchParams.set(
+        'response_optional_fields',
+        'buyer_username,item_list,package_list,shipping_carrier,total_amount,currency,payment_method,pay_time'
+      );
 
-    const detailRes = await this.fetcher(detailUrl.toString(), { method: 'GET' });
-    const detailJson = (await detailRes.json()) as any;
-    if (!detailRes.ok || detailJson?.error) {
-      throw new Error(`SHOPEE_FETCH_ORDER_DETAIL_FAILED: ${detailJson?.error || detailRes.status} - ${detailJson?.message || 'Unknown error'}`);
+      const detailRes = await this.fetcher(detailUrl.toString(), { method: 'GET' });
+      const detailJson = (await detailRes.json()) as any;
+      if (!detailRes.ok || detailJson?.error) {
+        throw new Error(`SHOPEE_FETCH_ORDER_DETAIL_FAILED: ${detailJson?.error || detailRes.status} - ${detailJson?.message || 'Unknown error'}`);
+      }
+
+      const chunkOrders: any[] = detailJson.response?.order_list ?? [];
+      rawOrders.push(...chunkOrders);
     }
-
-    const rawOrders: any[] = detailJson.response?.order_list ?? [];
     const existingTrackingMap = filter.existingTrackingByOrderSn ?? {};
     let trackingLookupBudget = MAX_SHOPEE_TRACKING_HYDRATION_PER_PAGE;
     const TRACKING_ELIGIBLE_STATUSES = new Set([

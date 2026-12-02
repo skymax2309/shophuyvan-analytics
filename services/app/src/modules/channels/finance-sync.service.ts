@@ -215,6 +215,212 @@ export function extractShopeeEscrowBreakdown(income: any) {
   };
 }
 
+
+function addOptionalVnd(cur: number | null, delta: number | null): number | null {
+  if (delta === null || !Number.isSafeInteger(delta)) return cur;
+  return (cur ?? 0) + delta;
+}
+
+export function isLazadaLineItemTx(tx: any): boolean {
+  if (!tx || typeof tx !== 'object') return false;
+  return Boolean(
+    (typeof tx.fee_name === 'string' && tx.fee_name.trim() !== '') ||
+    (typeof tx.transaction_type === 'string' && tx.transaction_type.trim() !== '') ||
+    (typeof tx.fee_type === 'string' && tx.fee_type.trim() !== '') ||
+    (typeof tx.paid_status === 'string' && tx.paid_status.trim() !== '')
+  );
+}
+
+export function isLazadaTxPaid(tx: any): boolean {
+  const ps = String(tx?.paid_status ?? '').trim().toLowerCase();
+  return ps === '' || ps === 'paid' || ps === 'settled';
+}
+
+export function aggregateLazadaTransactionLines(txRows: ReadonlyArray<any>) {
+  let productDiscount: number | null = null;
+  let shopVoucher: number | null = null;
+  let platformVoucher: number | null = null;
+  let fixedFee: number | null = null;
+  let serviceFee: number | null = null;
+  let paymentFee: number | null = null;
+  let affiliateFee: number | null = null;
+  let otherFees: number | null = null;
+  let vat: number | null = null;
+  let pit: number | null = null;
+  let shipping: number | null = null;
+  let refund: number | null = null;
+  let buyerSalesCredit: number | null = null;
+  let netAmountVnd = 0;
+  let hasAnyAmount = false;
+  let maxOccurredAt = 0;
+  let firstTxNo = '';
+  let statementLabel = '';
+  const feeTree: Array<{ id: string; parentId: null; sourceCode: string; amountVnd: number }> = [];
+  const lineSignatures: string[] = [];
+
+  for (let idx = 0; idx < txRows.length; idx++) {
+    const tx = txRows[idx];
+    const parsedAmt = parseLazadaSignedAmount(tx?.amount);
+    if (!parsedAmt.present || parsedAmt.value === null) continue;
+    const amt = parsedAmt.value;
+    hasAnyAmount = true;
+    netAmountVnd += amt;
+
+    const rawTxDate = tx?.transaction_date ?? tx?.created_at;
+    const parsedTs = rawTxDate ? new Date(rawTxDate).getTime() : NaN;
+    if (Number.isSafeInteger(parsedTs) && parsedTs > maxOccurredAt) {
+      maxOccurredAt = parsedTs;
+    }
+
+    const txNo = String(tx?.transaction_number ?? '').trim();
+    if (!firstTxNo && txNo) firstTxNo = txNo;
+    if (!statementLabel && typeof tx?.statement === 'string' && tx.statement.trim()) {
+      statementLabel = tx.statement.trim();
+    }
+
+    const feeType = String(tx?.fee_type ?? '').trim();
+    const feeName = String(tx?.fee_name ?? '').trim();
+    const txType = String(tx?.transaction_type ?? '').trim();
+    const lowerName = feeName.toLowerCase();
+    const lowerTxType = txType.toLowerCase();
+    const itemNo = String(tx?.orderItem_no ?? tx?.order_item_no ?? '').trim();
+    const paidStatus = String(tx?.paid_status ?? '').trim().toLowerCase();
+    lineSignatures.push(`${txNo}|${itemNo}|${feeType}|${feeName}|${amt}|${paidStatus}`);
+
+    const slug = (feeName || txType || feeType || 'lazada_line')
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 64) || 'lazada_line';
+    if (feeTree.length < 128) {
+      feeTree.push({
+        id: `lzd_${idx + 1}`,
+        parentId: null,
+        sourceCode: slug,
+        amountVnd: amt,
+      });
+    }
+
+    if (
+      feeType === '5250' ||
+      lowerName.includes('withholding tax - vat') ||
+      (lowerTxType.includes('withholding') && lowerName.includes('vat'))
+    ) {
+      vat = addOptionalVnd(vat, amt);
+    } else if (
+      feeType === '5252' ||
+      lowerName.includes('withholding tax - pit') ||
+      (lowerTxType.includes('withholding') && (lowerName.includes('pit') || lowerName.includes('income')))
+    ) {
+      pit = addOptionalVnd(pit, amt);
+    } else if (
+      (feeType === '13' || lowerName === 'item price credit' || lowerTxType === 'orders-sales') &&
+      !lowerName.includes('refund') &&
+      !lowerName.includes('reversal') &&
+      !lowerName.includes('voucher') &&
+      !lowerName.includes('discount') &&
+      !lowerName.includes('shipping') &&
+      amt >= 0
+    ) {
+      buyerSalesCredit = addOptionalVnd(buyerSalesCredit, amt);
+    } else if (
+      lowerName.includes('refund') ||
+      lowerName.includes('reversal') ||
+      lowerTxType.includes('return') ||
+      lowerTxType.includes('refund')
+    ) {
+      refund = addOptionalVnd(refund, amt);
+    } else if (
+      lowerName.includes('free shipping') ||
+      lowerName.includes('freeship') ||
+      lowerName.includes('lazcoin') ||
+      lowerName.includes('cashback') ||
+      lowerName.includes('service fee') ||
+      lowerName.includes('voucher max') ||
+      lowerName.includes('bonus')
+    ) {
+      serviceFee = addOptionalVnd(serviceFee, amt);
+    } else if (
+      lowerName.includes('shipping fee') ||
+      lowerName.includes('shipping charge') ||
+      lowerName === 'shipping' ||
+      lowerTxType.includes('shipping')
+    ) {
+      shipping = addOptionalVnd(shipping, amt);
+    } else if (lowerName.includes('affiliate') || lowerName.includes('kol')) {
+      affiliateFee = addOptionalVnd(affiliateFee, amt);
+    } else if (feeType === '16' || lowerName.includes('commission')) {
+      fixedFee = addOptionalVnd(fixedFee, amt);
+    } else if (feeType === '3' || lowerName.includes('payment fee') || lowerName.includes('transaction fee')) {
+      paymentFee = addOptionalVnd(paymentFee, amt);
+    } else if (
+      lowerName.includes('seller voucher') ||
+      lowerName.includes('flexi combo') ||
+      lowerName.includes('co-fund') ||
+      lowerName.includes('seller discount')
+    ) {
+      shopVoucher = addOptionalVnd(shopVoucher, amt);
+    } else if (
+      lowerName.includes('platform voucher') ||
+      lowerName.includes('lazada voucher') ||
+      lowerName.includes('lazada subsidy')
+    ) {
+      platformVoucher = addOptionalVnd(platformVoucher, amt);
+    } else if (lowerName.includes('discount') && amt < 0) {
+      productDiscount = addOptionalVnd(productDiscount, amt);
+    } else {
+      otherFees = addOptionalVnd(otherFees, amt);
+    }
+  }
+
+  const taxWithheld = vat !== null || pit !== null ? (vat ?? 0) + (pit ?? 0) : null;
+  const hasAnyFeeOrTax =
+    fixedFee !== null ||
+    serviceFee !== null ||
+    paymentFee !== null ||
+    affiliateFee !== null ||
+    otherFees !== null ||
+    shipping !== null ||
+    taxWithheld !== null;
+  const totalFees = hasAnyFeeOrTax
+    ? (fixedFee ?? 0) +
+      (serviceFee ?? 0) +
+      (paymentFee ?? 0) +
+      (affiliateFee ?? 0) +
+      (otherFees ?? 0) +
+      (shipping ?? 0) +
+      (taxWithheld ?? 0)
+    : null;
+
+  lineSignatures.sort();
+  return {
+    hasAnyAmount,
+    netAmountVnd,
+    buyerSalesCredit,
+    maxOccurredAt,
+    firstTxNo,
+    statementLabel,
+    lineSignatureHash: createHash('sha256').update(lineSignatures.join('\n')).digest('hex').slice(0, 16),
+    details: {
+      productDiscount,
+      shopVoucher,
+      platformVoucher,
+      fixedFee,
+      serviceFee,
+      paymentFee,
+      affiliateFee,
+      otherFees,
+      totalFees,
+      vat,
+      pit,
+      taxWithheld,
+      shipping,
+      refund,
+    },
+    feeTree,
+  };
+}
+
 export class FinanceSyncService {
   private readonly analyticsService: AnalyticsService;
   private readonly shopeeConnector: ShopeeConnector;
@@ -1275,39 +1481,136 @@ export class FinanceSyncService {
         tokens: decrypted.tokens,
       };
 
-      const probe = await this.lazadaConnector.probeFinancePermission(authCtx);
-      if (!probe.granted) {
-        return {
-          shopId: cleanShopId,
-          channel: 'lazada',
-          syncStatus: 'PERMISSION_BLOCKED',
-          authority: probe.status,
-          syncedCount: 0,
-          replayedCount: 0,
-          observationCount: 0,
-          skippedUnsettledCount: 0,
-          skippedMissingOrderCount: 0,
-          missingPermissions: [probe.code || 'ACCESS_DENIED'],
-          blockers: [
-            {
-              code: 'PERMISSION_BLOCKED',
-              message: probe.message || 'Lazada finance API permission not granted to this partner app.',
-              shopId: cleanShopId,
-              missingPermission: probe.code,
-            },
-          ],
-        };
+      if (params.skipPermissionProbe !== true) {
+        const probe = await this.lazadaConnector.probeFinancePermission(authCtx);
+        if (!probe.granted) {
+          return {
+            shopId: cleanShopId,
+            channel: 'lazada',
+            syncStatus: 'PERMISSION_BLOCKED',
+            authority: probe.status,
+            syncedCount: 0,
+            replayedCount: 0,
+            observationCount: 0,
+            skippedUnsettledCount: 0,
+            skippedMissingOrderCount: 0,
+            missingPermissions: [probe.code || 'ACCESS_DENIED'],
+            blockers: [
+              {
+                code: 'PERMISSION_BLOCKED',
+                message: probe.message || 'Lazada finance API permission not granted to this partner app.',
+                shopId: cleanShopId,
+                missingPermission: probe.code,
+              },
+            ],
+          };
+        }
       }
 
       try {
-        const txRes = await this.lazadaConnector.fetchTransactionDetails(authCtx, {
-          startTime: range.from,
-          endTime: range.to,
-          limit: maxLimit,
-        });
+        const dedupedTx: any[] = [];
+        const seenTxOccurrenceKey = new Set<string>();
+        const appendBatchWithOccDedup = (rows: ReadonlyArray<any>) => {
+          const batchOcc = new Map<string, number>();
+          for (const tx of rows) {
+            const orderSn = String(tx?.trade_order_id ?? tx?.order_no ?? '').trim();
+            const txNo = String(tx?.transaction_number ?? '').trim();
+            if (!orderSn || !txNo) continue;
+            const baseKey = [
+              orderSn,
+              txNo,
+              String(tx?.orderItem_no ?? tx?.order_item_no ?? ''),
+              String(tx?.fee_type ?? ''),
+              String(tx?.fee_name ?? ''),
+              String(tx?.transaction_type ?? ''),
+              String(tx?.amount ?? ''),
+              String(tx?.paid_status ?? ''),
+              String(tx?.transaction_date ?? tx?.created_at ?? ''),
+            ].join('|');
+            const occ = (batchOcc.get(baseKey) ?? 0) + 1;
+            batchOcc.set(baseKey, occ);
+            const occKey = `${baseKey}#${occ}`;
+            if (seenTxOccurrenceKey.has(occKey)) continue;
+            seenTxOccurrenceKey.add(occKey);
+            dedupedTx.push(tx);
+          }
+        };
 
-        const txList = Array.isArray(txRes?.data) ? txRes.data : [];
-        for (const tx of txList) {
+        const pageLimit = 100;
+        for (let pageIdx = 0; pageIdx < 4; pageIdx++) {
+          const offset = pageIdx * pageLimit;
+          const txRes = await this.lazadaConnector.fetchTransactionDetails(authCtx, {
+            startTime: range.from,
+            endTime: range.to,
+            limit: pageLimit,
+            ...(pageIdx > 0 ? { offset } : {}),
+          });
+          const batchRows = Array.isArray(txRes?.data) ? txRes.data : [];
+          if (batchRows.length === 0) break;
+          appendBatchWithOccDedup(batchRows);
+          if (batchRows.length < pageLimit) break;
+        }
+
+        const seenOrderSns = new Set<string>(
+          dedupedTx
+            .map((tx) => String(tx?.trade_order_id ?? tx?.order_no ?? '').trim())
+            .filter(Boolean)
+        );
+        if (params.includePendingEstimates) {
+          try {
+            const pendingLzdRows = (
+              await db
+                .prepare(
+                  `SELECT o.order_sn
+                     FROM orders o
+                     LEFT JOIN order_financials f ON f.channel = o.channel AND f.shop_id = o.shop_id AND f.order_sn = o.order_sn
+                    WHERE o.channel = 'lazada' AND o.shop_id = ? AND o.currency = 'VND'
+                      AND o.created_at >= ? AND o.created_at < ?
+                      AND o.status NOT IN ('CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED')
+                      AND (f.finance_revision IS NULL OR f.finance_revision = 0 OR f.actual_income_vnd IS NULL)
+                    ORDER BY o.created_at DESC
+                    LIMIT 12`
+                )
+                .bind(cleanShopId, range.fromEpochMs, range.toEpochMsExclusive)
+                .all<{ order_sn: string }>()
+            )?.results ?? [];
+            let tradeLookups = 0;
+            for (const row of pendingLzdRows) {
+              const sn = String(row?.order_sn || '').trim();
+              if (!sn || seenOrderSns.has(sn)) continue;
+              if (tradeLookups >= 8) break;
+              tradeLookups++;
+              const orderTxRes = await this.lazadaConnector.fetchTransactionDetails(authCtx, {
+                startTime: range.from,
+                endTime: range.to,
+                tradeOrderId: sn,
+                limit: 50,
+              });
+              const orderTxRows = Array.isArray(orderTxRes?.data) ? orderTxRes.data : [];
+              if (orderTxRows.length > 0) {
+                appendBatchWithOccDedup(orderTxRows);
+                seenOrderSns.add(sn);
+              }
+            }
+          } catch (_) {
+            // Non-fatal bounded per-order pending scan
+          }
+        }
+
+        const legacySimpleTxs: any[] = [];
+        const lineTxsByOrder = new Map<string, any[]>();
+        for (const tx of dedupedTx) {
+          const orderSn = String(tx.trade_order_id ?? tx.order_no ?? '').trim();
+          if (isLazadaLineItemTx(tx)) {
+            const arr = lineTxsByOrder.get(orderSn) ?? [];
+            arr.push(tx);
+            lineTxsByOrder.set(orderSn, arr);
+          } else {
+            legacySimpleTxs.push(tx);
+          }
+        }
+
+        for (const tx of legacySimpleTxs) {
           const orderSn = String(tx.trade_order_id ?? tx.order_no ?? '').trim();
           const txNo = String(tx.transaction_number ?? '').trim();
           if (!orderSn || !txNo) continue;
@@ -1407,6 +1710,318 @@ export class FinanceSyncService {
             });
           }
         }
+
+        // Grouped real Lazada transaction lines per orderSn (settled paid lines + unpaid estimates)
+        for (const [orderSn, orderLines] of lineTxsByOrder.entries()) {
+          const d1Order = await db.prepare(
+            "SELECT updated_at FROM orders WHERE channel = 'lazada' AND shop_id = ? AND order_sn = ? AND currency = 'VND' LIMIT 1"
+          ).bind(cleanShopId, orderSn).first<{ updated_at?: number }>();
+
+          if (!d1Order) {
+            skippedMissingOrderCount++;
+            blockers.push({
+              code: 'ORDER_NOT_FOUND',
+              message: `Order ${orderSn} not found in D1 orders table; skipped.`,
+              orderSn,
+              shopId: cleanShopId,
+            });
+            continue;
+          }
+
+          try {
+            const paidLines = orderLines.filter((tx) => isLazadaTxPaid(tx));
+            const unpaidLines = orderLines.filter((tx) => !isLazadaTxPaid(tx));
+
+            if (paidLines.length > 0) {
+              const groupsByStatement = new Map<string, any[]>();
+              for (const tx of paidLines) {
+                const stKey =
+                  [tx.statement, tx.transaction_date, tx.transaction_number]
+                    .map((v) => String(v ?? '').trim())
+                    .find(Boolean) || 'default';
+                const list = groupsByStatement.get(stKey) ?? [];
+                list.push(tx);
+                groupsByStatement.set(stKey, list);
+              }
+              const parsedGroups = Array.from(groupsByStatement.entries())
+                .map(([statementKey, lines]) => ({
+                  statementKey,
+                  stmtKeyHash: createHash('sha256').update(statementKey).digest('hex').slice(0, 8),
+                  agg: aggregateLazadaTransactionLines(lines),
+                }))
+                .filter((g) => g.agg.hasAnyAmount)
+                .sort((a, b) => a.agg.maxOccurredAt - b.agg.maxOccurredAt);
+
+              for (const grp of parsedGroups) {
+                const { agg, stmtKeyHash } = grp;
+                if (agg.maxOccurredAt <= 0) {
+                  skippedUnsettledCount++;
+                  blockers.push({
+                    code: 'MISSING_SOURCE_TIMESTAMP',
+                    message: `Missing transaction_date for Lazada order ${orderSn}; skipped fail-closed.`,
+                    orderSn,
+                    shopId: cleanShopId,
+                  });
+                  continue;
+                }
+
+                const finRow = await db.prepare(
+                  'SELECT finance_revision, actual_income_vnd, finance_event_at, source_vat_vnd, source_pit_vnd, source_tax_withheld_vnd FROM order_financials WHERE shop_id = ? AND order_sn = ?'
+                ).bind(cleanShopId, orderSn).first<{
+                  finance_revision: number;
+                  actual_income_vnd: number | null;
+                  finance_event_at: number | null;
+                  source_vat_vnd: number | null;
+                  source_pit_vnd: number | null;
+                  source_tax_withheld_vnd: number | null;
+                }>();
+                const expectedRevision = finRow ? Number(finRow.finance_revision) : 0;
+                const hasBase =
+                  finRow !== null &&
+                  finRow !== undefined &&
+                  finRow.actual_income_vnd !== null &&
+                  finRow.actual_income_vnd !== undefined;
+
+                const stmtPrefix = `lazada_stmtgrp_${orderSn}_${stmtKeyHash}_`;
+                const sourceEventId = `${stmtPrefix}${agg.lineSignatureHash}`;
+                const existingEv = await db.prepare(
+                  "SELECT event_kind FROM finance_source_events WHERE channel = 'lazada' AND shop_id = ? AND order_sn = ? AND source_event_id = ? LIMIT 1"
+                ).bind(cleanShopId, orderSn, sourceEventId).first<{ event_kind: 'INITIAL_SETTLEMENT' | 'ADJUSTMENT' }>();
+
+                let writeAmountVnd = agg.netAmountVnd;
+                let writeDetails: any = agg.details;
+                let writeOccurredAt = agg.maxOccurredAt;
+                const eventKind: 'INITIAL_SETTLEMENT' | 'ADJUSTMENT' = existingEv
+                  ? existingEv.event_kind
+                  : hasBase
+                    ? 'ADJUSTMENT'
+                    : 'INITIAL_SETTLEMENT';
+
+                if (!existingEv && hasBase) {
+                  const priorSameStmtRows = (
+                    await db
+                      .prepare(
+                        `SELECT amount_vnd,
+                                source_product_discount_vnd, source_shop_voucher_vnd, source_platform_voucher_vnd,
+                                source_fixed_fee_vnd, source_service_fee_vnd, source_payment_fee_vnd,
+                                source_affiliate_fee_vnd, source_other_fees_vnd, source_total_fees_vnd,
+                                source_vat_vnd, source_pit_vnd, source_tax_withheld_vnd,
+                                source_shipping_vnd, source_refund_vnd
+                           FROM finance_source_events
+                          WHERE channel = 'lazada' AND shop_id = ? AND order_sn = ? AND source_event_id LIKE ?`
+                      )
+                      .bind(cleanShopId, orderSn, `${stmtPrefix}%`)
+                      .all<Record<string, number | null>>()
+                  )?.results ?? [];
+
+                  if (priorSameStmtRows.length > 0) {
+                    // Late line posted under an already-synced statement: emit delta only so statement totals never double-count.
+                    let prevAmt = 0;
+                    const sumCol = (col: string) =>
+                      priorSameStmtRows.reduce<number | null>((acc, r) => {
+                        const v = r[col];
+                        return v !== null && v !== undefined ? (acc ?? 0) + Number(v) : acc;
+                      }, null);
+                    for (const r of priorSameStmtRows) prevAmt += Number(r.amount_vnd ?? 0);
+                    writeAmountVnd = agg.netAmountVnd - prevAmt;
+                    const deltaField = (val: number | null, col: string) => {
+                      if (val === null) return null;
+                      const prev = sumCol(col);
+                      return prev === null ? val : val - prev;
+                    };
+                    writeDetails = {
+                      productDiscount: deltaField(agg.details.productDiscount, 'source_product_discount_vnd'),
+                      shopVoucher: deltaField(agg.details.shopVoucher, 'source_shop_voucher_vnd'),
+                      platformVoucher: deltaField(agg.details.platformVoucher, 'source_platform_voucher_vnd'),
+                      fixedFee: deltaField(agg.details.fixedFee, 'source_fixed_fee_vnd'),
+                      serviceFee: deltaField(agg.details.serviceFee, 'source_service_fee_vnd'),
+                      paymentFee: deltaField(agg.details.paymentFee, 'source_payment_fee_vnd'),
+                      affiliateFee: deltaField(agg.details.affiliateFee, 'source_affiliate_fee_vnd'),
+                      otherFees: deltaField(agg.details.otherFees, 'source_other_fees_vnd'),
+                      totalFees: deltaField(agg.details.totalFees, 'source_total_fees_vnd'),
+                      vat: deltaField(agg.details.vat, 'source_vat_vnd'),
+                      pit: deltaField(agg.details.pit, 'source_pit_vnd'),
+                      taxWithheld: deltaField(agg.details.taxWithheld, 'source_tax_withheld_vnd'),
+                      shipping: deltaField(agg.details.shipping, 'source_shipping_vnd'),
+                      refund: deltaField(agg.details.refund, 'source_refund_vnd'),
+                    };
+                  } else {
+                    const priorGroupedEv = await db.prepare(
+                      "SELECT 1 FROM finance_source_events WHERE channel = 'lazada' AND shop_id = ? AND order_sn = ? AND (source_event_id LIKE 'lazada_stmtgrp_%' OR source_event_id LIKE 'lazada_ord_%') LIMIT 1"
+                    ).bind(cleanShopId, orderSn).first();
+                    if (!priorGroupedEv) {
+                      // Self-heal order where earlier ungrouped lazada_stmt_<txNo> collided mid-order
+                      writeAmountVnd = agg.netAmountVnd - Number(finRow!.actual_income_vnd ?? 0);
+                      writeDetails = {
+                        ...(finRow!.source_vat_vnd !== null && agg.details.vat !== null
+                          ? { vat: agg.details.vat - Number(finRow!.source_vat_vnd) }
+                          : {}),
+                        ...(finRow!.source_pit_vnd !== null && agg.details.pit !== null
+                          ? { pit: agg.details.pit - Number(finRow!.source_pit_vnd) }
+                          : {}),
+                        ...(finRow!.source_tax_withheld_vnd !== null && agg.details.taxWithheld !== null
+                          ? { taxWithheld: agg.details.taxWithheld - Number(finRow!.source_tax_withheld_vnd) }
+                          : {}),
+                      };
+                    }
+                  }
+                  if (finRow!.finance_event_at && writeOccurredAt <= Number(finRow!.finance_event_at)) {
+                    writeOccurredAt = Number(finRow!.finance_event_at) + 1;
+                  }
+                }
+
+                const refToken = agg.firstTxNo || agg.lineSignatureHash;
+                const sourceRef = `lazada_statement:${refToken}`;
+                const sourceDigest = createHash('sha256')
+                  .update(JSON.stringify({
+                    channel: 'lazada',
+                    shopId: cleanShopId,
+                    orderSn,
+                    sourceEventId,
+                    amountVnd: writeAmountVnd,
+                    details: writeDetails,
+                    occurredAt: writeOccurredAt,
+                  }))
+                  .digest('hex');
+
+                const res = await this.analyticsService.recordSourceSettlementEvent(db, {
+                  channel: 'lazada',
+                  shopId: cleanShopId,
+                  orderSn,
+                  sourceEventId,
+                  sourceDigest,
+                  sourceRef,
+                  eventKind,
+                  amountVnd: writeAmountVnd,
+                  occurredAt: writeOccurredAt,
+                  expectedRevision,
+                  scopeShopIds: [cleanShopId],
+                  details: writeDetails,
+                  feeTree: agg.feeTree,
+                });
+                if (res.applied) syncedCount++;
+                if (res.replayed) replayedCount++;
+
+                if (agg.buyerSalesCredit !== null && agg.buyerSalesCredit > 0) {
+                  const buyerRow = await db.prepare(
+                    "SELECT amount_vnd, observed_at, expected_revision FROM finance_order_observations WHERE channel = 'lazada' AND shop_id = ? AND order_sn = ? AND observation_kind = 'BUYER_PAYMENT' ORDER BY expected_revision DESC LIMIT 1"
+                  ).bind(cleanShopId, orderSn).first<{ amount_vnd: number | null; observed_at: number; expected_revision: number }>();
+                  if (!buyerRow || buyerRow.amount_vnd !== agg.buyerSalesCredit) {
+                    const bRev = (buyerRow?.expected_revision ?? -1) + 1;
+                    const bObsAt = Math.max(1, writeOccurredAt, (buyerRow?.observed_at ?? 0) + 1, Date.now());
+                    const bObsRes = await this.analyticsService.recordSourceFinanceObservation(db, {
+                      channel: 'lazada',
+                      shopId: cleanShopId,
+                      orderSn,
+                      observationKind: 'BUYER_PAYMENT',
+                      sourceEventId: `lazada_buyer_${orderSn}_r${bRev}`,
+                      sourceDigest: createHash('sha256').update(`lazada_buyer:${cleanShopId}:${orderSn}:${agg.buyerSalesCredit}:${bRev}`).digest('hex'),
+                      sourceRef: `lazada_order:${orderSn}`,
+                      amountVnd: agg.buyerSalesCredit,
+                      observedAt: bObsAt,
+                      expectedRevision: bRev,
+                      scopeShopIds: [cleanShopId],
+                    });
+                    if (bObsRes.applied) observationCount++;
+                  }
+                }
+              }
+            } else if (unpaidLines.length > 0 && params.includePendingEstimates !== false) {
+              const finRow = await db.prepare(
+                'SELECT finance_revision, actual_income_vnd, source_ref FROM order_financials WHERE shop_id = ? AND order_sn = ?'
+              ).bind(cleanShopId, orderSn).first<{ finance_revision: number; actual_income_vnd: number | null; source_ref: string | null }>();
+              if (finRow && finRow.actual_income_vnd !== null && finRow.actual_income_vnd !== undefined) {
+                continue;
+              }
+              const agg = aggregateLazadaTransactionLines(unpaidLines);
+              if (!agg.hasAnyAmount) {
+                skippedUnsettledCount++;
+                continue;
+              }
+              const baseObsAt = agg.maxOccurredAt > 0 ? agg.maxOccurredAt : Number(d1Order.updated_at || Date.now());
+              let anyEstRecorded = false;
+
+              const canRecordEstimate = agg.netAmountVnd > 0 || (agg.buyerSalesCredit !== null && agg.buyerSalesCredit > 0 && agg.netAmountVnd !== 0);
+              if (canRecordEstimate) {
+                const estRow = await db.prepare(
+                  "SELECT amount_vnd, observed_at, expected_revision FROM finance_order_observations WHERE channel = 'lazada' AND shop_id = ? AND order_sn = ? AND observation_kind = 'SELLER_ESTIMATE' ORDER BY expected_revision DESC LIMIT 1"
+                ).bind(cleanShopId, orderSn).first<{ amount_vnd: number | null; observed_at: number; expected_revision: number }>();
+                if (!estRow || estRow.amount_vnd !== agg.netAmountVnd) {
+                  const eRev = (estRow?.expected_revision ?? -1) + 1;
+                  const eObsAt = Math.max(1, baseObsAt, (estRow?.observed_at ?? 0) + 1, Date.now());
+                  const estObs = await this.analyticsService.recordSourceFinanceObservation(db, {
+                    channel: 'lazada',
+                    shopId: cleanShopId,
+                    orderSn,
+                    observationKind: 'SELLER_ESTIMATE',
+                    sourceEventId: `lazada_est_${orderSn}_r${eRev}`,
+                    sourceDigest: createHash('sha256').update(`lazada_est:${cleanShopId}:${orderSn}:${agg.netAmountVnd}:${eRev}`).digest('hex'),
+                    sourceRef: `lazada_estimate:${orderSn}`,
+                    amountVnd: agg.netAmountVnd,
+                    observedAt: eObsAt,
+                    expectedRevision: eRev,
+                    scopeShopIds: [cleanShopId],
+                  });
+                  if (estObs.applied) anyEstRecorded = true;
+                }
+              }
+
+              if (agg.buyerSalesCredit !== null && agg.buyerSalesCredit > 0) {
+                const buyerRow = await db.prepare(
+                  "SELECT amount_vnd, observed_at, expected_revision FROM finance_order_observations WHERE channel = 'lazada' AND shop_id = ? AND order_sn = ? AND observation_kind = 'BUYER_PAYMENT' ORDER BY expected_revision DESC LIMIT 1"
+                ).bind(cleanShopId, orderSn).first<{ amount_vnd: number | null; observed_at: number; expected_revision: number }>();
+                if (!buyerRow || buyerRow.amount_vnd !== agg.buyerSalesCredit) {
+                  const bRev = (buyerRow?.expected_revision ?? -1) + 1;
+                  const bObsAt = Math.max(1, baseObsAt, (buyerRow?.observed_at ?? 0) + 1, Date.now());
+                  const bObs = await this.analyticsService.recordSourceFinanceObservation(db, {
+                    channel: 'lazada',
+                    shopId: cleanShopId,
+                    orderSn,
+                    observationKind: 'BUYER_PAYMENT',
+                    sourceEventId: `lazada_buyer_${orderSn}_r${bRev}`,
+                    sourceDigest: createHash('sha256').update(`lazada_buyer:${cleanShopId}:${orderSn}:${agg.buyerSalesCredit}:${bRev}`).digest('hex'),
+                    sourceRef: `lazada_order:${orderSn}`,
+                    amountVnd: agg.buyerSalesCredit,
+                    observedAt: bObsAt,
+                    expectedRevision: bRev,
+                    scopeShopIds: [cleanShopId],
+                  });
+                  if (bObs.applied) observationCount++;
+                }
+              }
+
+              const hasBreakdown = Object.values(agg.details).some((v) => v !== null && v !== undefined);
+              if (hasBreakdown) {
+                const bdRes = await this.analyticsService.recordEstimatedOrderBreakdown(db, {
+                  channel: 'lazada',
+                  shopId: cleanShopId,
+                  orderSn,
+                  estimatedIncomeVnd: canRecordEstimate ? agg.netAmountVnd : null,
+                  details: agg.details,
+                  observedAt: Math.max(1, baseObsAt, Date.now()),
+                  scopeShopIds: [cleanShopId],
+                });
+                if (bdRes.updated) anyEstRecorded = true;
+              }
+
+              if (anyEstRecorded) {
+                estimatedSyncedCount++;
+              } else {
+                skippedUnsettledCount++;
+              }
+            } else {
+              skippedUnsettledCount++;
+            }
+          } catch (txErr: any) {
+            if (txErr instanceof AnalyticsError && txErr.httpStatus === 503) throw txErr;
+            blockers.push({
+              code: txErr?.code || 'LAZADA_ORDER_SYNC_ERROR',
+              message: txErr?.message || 'Lazada transaction write failed',
+              orderSn,
+              shopId: cleanShopId,
+            });
+          }
+        }
       } catch (err: any) {
         if (err instanceof AnalyticsError && err.httpStatus === 503) throw err;
         blockers.push({ code: 'LAZADA_TX_FETCH_FAILED', message: err.message, shopId: cleanShopId });
@@ -1415,13 +2030,14 @@ export class FinanceSyncService {
       return {
         shopId: cleanShopId,
         channel: 'lazada',
-        syncStatus: blockers.length > 0 && syncedCount === 0 && replayedCount === 0 ? 'PARTIAL' : 'OK',
+        syncStatus: blockers.length > 0 && syncedCount === 0 && replayedCount === 0 && estimatedSyncedCount === 0 ? 'PARTIAL' : 'OK',
         authority: 'GRANTED',
         syncedCount,
         replayedCount,
         observationCount,
         skippedUnsettledCount,
         skippedMissingOrderCount,
+        estimatedSyncedCount,
         missingPermissions,
         blockers,
       };

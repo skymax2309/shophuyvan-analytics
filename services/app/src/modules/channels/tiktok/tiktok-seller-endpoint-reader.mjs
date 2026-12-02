@@ -1803,12 +1803,14 @@ export async function readFinanceViaAuthorizedSession(request, {
   const settledPayload = await readJson(settledPath, 'GET');
   const settledOrders = parseSellerCenterFinanceOrderList(settledPayload).orders;
 
-  // 4. Optionally read unsettled pending orders (status=1, page_type=10, terminal_type=1)
+  // 4. Always read unsettled pending orders (status=1, page_type=10, terminal_type=1) when requested,
+  // even when historical settledOrders fill maxLimit, so active unsettled orders never get starved.
   let pendingOrders = [];
   const detailErrors = [];
-  if (includeUnsettled && settledOrders.length < maxLimit) {
+  if (includeUnsettled) {
     try {
-      const pendingPath = `${TIKTOK_SELLER_FINANCE_ORDER_LIST}?page_type=10&terminal_type=1&settlement_status=1&statement_version=${statementVersion}&size=${maxLimit - settledOrders.length}`;
+      const pendingSize = Math.min(25, maxLimit);
+      const pendingPath = `${TIKTOK_SELLER_FINANCE_ORDER_LIST}?page_type=10&terminal_type=1&settlement_status=1&statement_version=${statementVersion}&size=${pendingSize}`;
       const pendingPayload = await readJson(pendingPath, 'GET');
       pendingOrders = parseSellerCenterFinanceOrderList(pendingPayload).orders;
     } catch (err) {
@@ -1822,7 +1824,9 @@ export async function readFinanceViaAuthorizedSession(request, {
     }
   }
 
-  const allCandidateOrders = [...settledOrders, ...pendingOrders].slice(0, maxLimit);
+  const pendingQuota = includeUnsettled && pendingOrders.length > 0 ? pendingOrders.slice(0, Math.min(25, maxLimit)) : [];
+  const settledQuota = settledOrders.slice(0, Math.max(0, maxLimit - pendingQuota.length));
+  const allCandidateOrders = [...pendingQuota, ...settledQuota];
   const parsedTransactions = [];
   const pendingEstimates = [];
   const buyerObservations = [];
@@ -1858,6 +1862,7 @@ export async function readFinanceViaAuthorizedSession(request, {
               statementDetailId: estDetailId,
               settlementStatus: detail.settlementStatus ?? cand.settlementStatus,
               estimatedAmountVnd: estRaw,
+              details: detail.details ?? null,
               observedAt: detail.occurredAt || cand.placedTimeMs || Date.now(),
               sourceEventId: `tiktok_est_${estOrderSn}_${estRaw}`,
               sourceRef: `tiktok_estimate:${estDetailId || estOrderSn}`,

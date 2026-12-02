@@ -2498,6 +2498,7 @@ export function createTikTokLocalLauncher({
             shopId: cleanShopId,
             statementVersion: financeResult.statementVersion,
             parsedTransactions: financeResult.parsedTransactions,
+            pendingEstimates: Array.isArray(financeResult?.pendingEstimates) ? financeResult.pendingEstimates : [],
             buyerObservations: financeResult.buyerObservations,
           });
 

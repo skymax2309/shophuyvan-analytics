@@ -2212,4 +2212,128 @@ await (async () => {
       }
     });
   });
+
+  d1QuotaIt('Slice 2: loginWithPassword retries once on transient D1_ERROR, returns 200 on recovery, returns 503 if persistent, and never retries INVALID_CREDENTIALS', async () => {
+    const auth = new StaffAuthService('test-transient-d1-retry-secret-32chars!');
+    const hash = await auth.hashPassword('Pass@123456');
+    const mockUser = {
+      id: 'usr_retry_1',
+      tenant_id: 'default',
+      email: 'retry@shophuyvan.vn',
+      password_hash: hash,
+      full_name: 'Retry Tester',
+      role: 'ADMIN' as const,
+      allowed_shop_ids_json: '["*"]',
+      status: 'ACTIVE' as const,
+      created_at: 1700000000000,
+      updated_at: 1700000000000,
+    };
+
+    const makeMockDb = (opts: { failUserOnce?: boolean; failUserAlways?: boolean; failCtrlOnce?: boolean }) => {
+      const counts = { users: 0, ctrl: 0 };
+      const db = {
+        prepare(sql: string) {
+          return {
+            bind() { return this; },
+            async first() {
+              if (sql.includes('FROM users')) {
+                counts.users++;
+                if (opts.failUserAlways || (opts.failUserOnce && counts.users === 1)) {
+                  throw new Error('D1_ERROR: Network connection lost.');
+                }
+                return mockUser;
+              }
+              if (sql.includes('staff_session_controls')) {
+                counts.ctrl++;
+                if (opts.failCtrlOnce && counts.ctrl === 1) {
+                  throw new Error('D1_ERROR: internal error; reference = abc123');
+                }
+                return { token_version: 2, revoked_permanently: 0 };
+              }
+              return null;
+            },
+            async all() { return { results: [] }; },
+            async run() { return { success: true, meta: { changes: 0 } }; },
+          };
+        },
+      };
+      return { db, counts };
+    };
+
+    const retryEnv = (db: any) => ({
+      DB: db,
+      BUCKET: createR2().bucket,
+      OMIHUB_MASTER_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      OMIHUB_JWT_SECRET: 'test-transient-d1-retry-secret-32chars!',
+    } as any);
+
+    const ok1 = makeMockDb({ failUserOnce: true });
+    const res1 = await app.fetch(
+      new Request('https://omihub.test/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'retry@shophuyvan.vn', password: 'Pass@123456' }),
+      }),
+      retryEnv(ok1.db)
+    );
+    d1QuotaAssert.equal(res1.status, 200);
+    d1QuotaAssert.equal(ok1.counts.users, 2);
+
+    const ok2 = makeMockDb({ failCtrlOnce: true });
+    const res2 = await auth.loginWithPassword(ok2.db as any, 'retry@shophuyvan.vn', 'Pass@123456');
+    d1QuotaAssert.ok(res2.token.length > 20);
+    d1QuotaAssert.equal(ok2.counts.ctrl, 2);
+
+    const persistentFail = makeMockDb({ failUserAlways: true });
+    const res3 = await app.fetch(
+      new Request('https://omihub.test/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'retry@shophuyvan.vn', password: 'Pass@123456' }),
+      }),
+      retryEnv(persistentFail.db)
+    );
+    d1QuotaAssert.equal(res3.status, 503);
+    d1QuotaAssert.equal(persistentFail.counts.users, 2);
+
+    const badPass = makeMockDb({});
+    const res4 = await app.fetch(
+      new Request('https://omihub.test/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'retry@shophuyvan.vn', password: 'WrongPassword!' }),
+      }),
+      retryEnv(badPass.db)
+    );
+    d1QuotaAssert.equal(res4.status, 401);
+    d1QuotaAssert.equal(badPass.counts.users, 1);
+
+    const lockedCounts = { users: 0 };
+    const lockedDb = {
+      prepare(sql: string) {
+        return {
+          bind() { return this; },
+          async first() {
+            if (sql.includes('FROM users')) {
+              lockedCounts.users++;
+              return { ...mockUser, status: 'LOCKED' as const };
+            }
+            return null;
+          },
+          async all() { return { results: [] }; },
+          async run() { return { success: true, meta: { changes: 0 } }; },
+        };
+      },
+    };
+    const resLocked = await app.fetch(
+      new Request('https://omihub.test/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'retry@shophuyvan.vn', password: 'Pass@123456' }),
+      }),
+      retryEnv(lockedDb)
+    );
+    d1QuotaAssert.equal(resLocked.status, 401);
+    d1QuotaAssert.equal(lockedCounts.users, 1);
+  });
 })();

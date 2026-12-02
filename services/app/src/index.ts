@@ -29,6 +29,7 @@ import {
 import { TokenManagerService } from './modules/auth/token-manager.service.ts';
 import {
   StaffAuthService,
+  isTransientD1ConnectionError,
   verifyActiveSession,
   type StaffJwtClaims,
   type StaffRole,
@@ -448,6 +449,15 @@ app.post('/api/v1/auth/login', async (c) => {
     return c.json(createSuccessResponse(result));
   } catch (err: any) {
     c.header('Cache-Control', 'no-store');
+    if (isTransientD1ConnectionError(err)) {
+      return c.json(
+        createErrorResponse(
+          'DATABASE_TEMPORARILY_UNAVAILABLE',
+          'Kết nối cơ sở dữ liệu tạm thời gián đoạn, vui lòng thử đăng nhập lại.'
+        ),
+        503
+      );
+    }
     return c.json(createErrorResponse(StandardErrorCodes.UNAUTHORIZED, err.message), 401);
   }
 });

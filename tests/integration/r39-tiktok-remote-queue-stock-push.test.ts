@@ -1580,6 +1580,191 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
     }
   });
 
+  it('Slice 2: TikTok readFinanceViaAuthorizedSession fetches pending orders even when settledOrders fills maxLimit and /finance-batch records est_breakdown_v1 without setting actual_income_vnd', async () => {
+    const SHOP_S2_BD = '7494533412491856699';
+    const requestedUrls: string[] = [];
+    const settled50 = Array.from({ length: 50 }, (_, idx) => ({
+      statement_detail_id: 'det_settled_' + idx,
+      reference_id: 'TT_OLD_' + idx,
+      settlement_status: 2,
+      settlement_amount: '50000',
+      earning_amount: '60000',
+      placed_time: 1795800000 + idx,
+      settlement_time: 1795850000 + idx,
+    }));
+    const mockReq = async ({ path: urlPath }: { path: string }) => {
+      requestedUrls.push(urlPath);
+      if (urlPath.includes('/api/v1/seller/workbench/get_all_sellers')) {
+        return {
+          status: 200,
+          data: {
+            code: 0,
+            data: {
+              sellers_data: {
+                [SHOP_S2_BD]: { global_seller: { seller_map: [{ seller_id: SHOP_S2_BD, region: 'VN', is_visible: true, seller_name: 'Shop Huy Van' }] } },
+              },
+            },
+          },
+        };
+      }
+      if (urlPath.includes('/api/v1/pay/settlement/settings')) {
+        return { status: 200, data: { code: 0, data: { statement_version: { value: 2 } } } };
+      }
+      if (urlPath.includes('settlement_status=2')) {
+        return { status: 200, data: { code: 0, data: { order_records: settled50, total_record: 50, search_next_has_more: false } } };
+      }
+      if (urlPath.includes('settlement_status=1')) {
+        return {
+          status: 200,
+          data: {
+            code: 0,
+            data: {
+              order_records: [
+                { statement_detail_id: 'det_pend_full', reference_id: 'TT_PEND_BREAKDOWN', settlement_status: 1, settlement_amount: '0', earning_amount: '70000', placed_time: 1796100000 },
+              ],
+            },
+          },
+        };
+      }
+      if (urlPath.includes('statement_detail_id=det_pend_full')) {
+        return {
+          status: 200,
+          data: {
+            code: 0,
+            data: {
+              order_record: {
+                statement_detail_id: 'det_pend_full',
+                reference_id: 'TT_PEND_BREAKDOWN',
+                seller_id: SHOP_S2_BD,
+                settlement_status: 1,
+                settlement_amount: { amount: '0' },
+                earning_amount: { amount: '70000' },
+                fees: { amount: '-30000' },
+                placed_time: 1796100000,
+                in_come: { amount: { amount: '100000' }, fee_list: [{ type: 'subtotal_after_discount', amount: { amount: '100000' } }] },
+                out_come: {
+                  amount: { amount: '-30000' },
+                  fee_list: [
+                    { type: 'platform_commission', amount: { amount: '-15000' } },
+                    { type: 'total_transaction_fee', amount: { amount: '-5000' } },
+                    { type: 'affiliate_commission', amount: { amount: '-5000' } },
+                    { type: 'vn_fix_infrastructure_fee', amount: { amount: '-3000' } },
+                    { type: 'withholding_vat', amount: { amount: '-1300' } },
+                    { type: 'withholding_pit', amount: { amount: '-700' } },
+                  ],
+                },
+              },
+            },
+          },
+        };
+      }
+      if (urlPath.includes('statement_detail_id=det_settled_')) {
+        const idx = urlPath.split('det_settled_')[1]?.split('&')[0] || '0';
+        return {
+          status: 200,
+          data: {
+            code: 0,
+            data: {
+              order_record: {
+                statement_detail_id: 'det_settled_' + idx,
+                reference_id: 'TT_OLD_' + idx,
+                seller_id: SHOP_S2_BD,
+                settlement_status: 2,
+                settlement_amount: { amount: '50000' },
+                placed_time: 1795800000,
+                settlement_time: 1795850000,
+                in_come: { fee_list: [] },
+                out_come: { fee_list: [] },
+              },
+            },
+          },
+        };
+      }
+      return { status: 404, data: {} };
+    };
+
+    const finRes = await readFinanceViaAuthorizedSession(mockReq, {
+      expectedShopId: SHOP_S2_BD,
+      limit: 50,
+      includeUnsettled: true,
+      includeBuyerOrders: false,
+      sleepFn: async () => {},
+    });
+    assert.ok(requestedUrls.some((u) => u.includes('settlement_status=1')), 'Must STILL fetch unsettled orders even when settledOrders reaches maxLimit 50');
+    assert.equal(finRes.pendingEstimatesCount, 1);
+    assert.equal(finRes.pendingEstimates[0].orderSn, 'TT_PEND_BREAKDOWN');
+    assert.equal(finRes.pendingEstimates[0].details?.fixedFee, -18000);
+    assert.equal(finRes.pendingEstimates[0].details?.affiliateFee, -5000);
+    assert.equal(finRes.pendingEstimates[0].details?.taxWithheld, -2000);
+
+    const raw = buildDb();
+    try {
+      const now = Date.now();
+      seedShopAndCatalogRecipes(raw, now);
+      raw.exec(
+        "INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at) VALUES ('row_tt_s2_bd', '" + SHOP_S2_BD + "', 'tiktok', 'Shop Huy Van', 'ACTIVE', " + now + ", " + now + ");" +
+        "INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES ('ord_tt_bd_s2', '" + SHOP_S2_BD + "', 'TT_PEND_BREAKDOWN', 'tiktok', 'SHIPPED', 'DA_GUI_HANG', 100000, 'VND', " + now + ", " + now + ");"
+      );
+      const d1 = createD1(raw);
+      const env = { DB: d1, OMIHUB_JWT_SECRET: JWT_SECRET, OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY, TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET, TIKTOK_CATALOG_BRIDGE_SECRET: CATALOG_SECRET };
+      const att = makeSellerAttestation(SHOP_S2_BD, 'Shop Huy Van', now);
+      const pollSigned = signCollectorHeaders(CATALOG_SECRET, { shopId: SHOP_S2_BD, hostLabel: 'TEST_PC', enableAutoFinance: true, sellerCenterEndpointAttestation: att.attestation });
+      const pollJson = (await (await app.fetch(new Request('https://omihub.test/api/internal/tiktok-bridge/commands/poll', { method: 'POST', headers: pollSigned.headers, body: pollSigned.rawBody }), env)).json()) as any;
+      const cmdId = pollJson.data.command.id;
+
+      const batchSigned = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: SHOP_S2_BD,
+        commandId: cmdId,
+        parsedTransactions: [],
+        pendingEstimates: finRes.pendingEstimates,
+        buyerObservations: [],
+      });
+      const bRes = await app.fetch(new Request('https://omihub.test/api/internal/tiktok-bridge/finance-batch', { method: 'POST', headers: batchSigned.headers, body: batchSigned.rawBody }), env);
+      assert.equal(bRes.status, 200);
+      const bJson = (await bRes.json()) as any;
+      assert.equal(bJson.data.estimatedSyncedCount, 1);
+
+      const proj = raw.prepare("SELECT actual_income_vnd, finance_revision, settlement_status, fixed_fee, payment_fee, service_fee, affiliate_fee, tax_withheld, source_ref FROM order_financials WHERE shop_id = ? AND order_sn = 'TT_PEND_BREAKDOWN'").get(SHOP_S2_BD) as any;
+      assert.equal(proj.actual_income_vnd, null);
+      assert.equal(proj.finance_revision, 0);
+      assert.equal(proj.settlement_status, 'ESTIMATED');
+      assert.equal(proj.fixed_fee, -18000);
+      assert.equal(proj.payment_fee, -5000);
+      assert.equal(proj.service_fee, 0);
+      assert.equal(proj.affiliate_fee, -5000);
+      assert.equal(proj.tax_withheld, -2000);
+      assert.ok(String(proj.source_ref).startsWith('est_breakdown_v1:'));
+
+      const settledSigned = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: SHOP_S2_BD,
+        commandId: cmdId,
+        parsedTransactions: [
+          {
+            statementDetailId: 'det_pend_full',
+            orderSn: 'TT_PEND_BREAKDOWN',
+            settlementStatus: 2,
+            settlementAmountVnd: 70000,
+            occurredAt: now + 5000,
+            details: finRes.pendingEstimates[0].details,
+            feeTree: [],
+          },
+        ],
+        pendingEstimates: [],
+        buyerObservations: [],
+      });
+      const sRes = await app.fetch(new Request('https://omihub.test/api/internal/tiktok-bridge/finance-batch', { method: 'POST', headers: settledSigned.headers, body: settledSigned.rawBody }), env);
+      assert.equal(sRes.status, 200);
+      const sJson = (await sRes.json()) as any;
+      assert.equal(sJson.data.syncedCount, 1);
+      const afterSettle = raw.prepare("SELECT actual_income_vnd, finance_revision, source_fixed_fee_vnd FROM order_financials WHERE shop_id = ? AND order_sn = 'TT_PEND_BREAKDOWN'").get(SHOP_S2_BD) as any;
+      assert.equal(afterSettle.actual_income_vnd, 70000);
+      assert.equal(afterSettle.finance_revision, 1);
+      assert.equal(afterSettle.source_fixed_fee_vnd, -18000);
+    } finally {
+      raw.close();
+    }
+  });
+
   it('Slice 2 ĐH-2: SYNC_ORDERS remote command RBAC, 15m enableAutoOrders cooldown, and /orders-batch attestation + timeline ingest', async () => {
     const raw = buildDb();
     try {

@@ -92,6 +92,7 @@ export interface ExternalOrderPayload {
 export interface OrderFetchFilter {
   readonly sinceIso?: string;
   readonly updatedAfterIso?: string;
+  readonly timeRangeField?: 'create_time' | 'update_time';
   readonly status?: string;
   readonly pageSize?: number;
   readonly cursor?: string;

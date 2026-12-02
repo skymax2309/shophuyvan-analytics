@@ -63,13 +63,15 @@ export interface CronReconciliationReport {
 }
 
 const DEFAULT_CATCHUP_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours rolling catch-up
+const MAX_CRON_ORDER_PAGES_PER_PASS = 6;
 const DEFAULT_TIMELINE_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_TIMELINE_LIMIT_PER_SHOP = 4;
 const DEFAULT_MAX_TIMELINES_PER_CYCLE = 12;
 
 export class CronReconcilerService {
   private readonly webhookService: WebhookIngestionService;
-  private activeCyclePromise: Promise<CronReconciliationReport> | null = null;
+  private static readonly SINGLE_FLIGHT_MAX_AGE_MS = 15_000;
+  private activeCyclePromise: { readonly promise: Promise<CronReconciliationReport>; readonly createdAt: number } | null = null;
 
   constructor(webhookService?: WebhookIngestionService) {
     this.webhookService = webhookService ?? new WebhookIngestionService();
@@ -111,19 +113,34 @@ export class CronReconcilerService {
       };
     }
     if (this.activeCyclePromise) {
-      const joined = await this.activeCyclePromise;
-      return {
-        ...joined,
-        deduplicatedSingleFlight: true,
-      };
+      const existing = this.activeCyclePromise;
+      if (Date.now() - existing.createdAt <= CronReconcilerService.SINGLE_FLIGHT_MAX_AGE_MS) {
+        try {
+          const joined = await existing.promise;
+          return {
+            ...joined,
+            deduplicatedSingleFlight: true,
+          };
+        } catch {
+          if (this.activeCyclePromise === existing) {
+            this.activeCyclePromise = null;
+          }
+        }
+      } else {
+        this.activeCyclePromise = null;
+      }
     }
 
     const cycleTask = this.executeCycleInternal(params, cronDeferral);
-    this.activeCyclePromise = cycleTask;
+    const flightEntry = { promise: cycleTask, createdAt: Date.now() };
+    flightEntry.promise.catch(() => {});
+    this.activeCyclePromise = flightEntry;
     try {
       return await cycleTask;
     } finally {
-      this.activeCyclePromise = null;
+      if (this.activeCyclePromise === flightEntry) {
+        this.activeCyclePromise = null;
+      }
     }
   }
 
@@ -244,44 +261,87 @@ export class CronReconcilerService {
             }
           }
 
-          const createdPage = await connector.fetchOrders(authCtx, {
-            sinceIso,
-            pageSize: 50,
-            ...(existingTrackingByOrderSn ? { existingTrackingByOrderSn } : {}),
-          });
-          const ordersToProcess = [...createdPage.orders];
+          const fetchAllBoundedPages = async (
+            baseFilter: {
+              readonly sinceIso?: string;
+              readonly updatedAfterIso?: string;
+              readonly timeRangeField?: 'create_time' | 'update_time';
+              readonly existingTrackingByOrderSn?: Readonly<Record<string, string>>;
+            },
+            maxPages: number
+          ) => {
+            const collected: typeof ordersToProcess = [];
+            let cursor: string | undefined;
+            const seenCursors = new Set<string>();
+            for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+              const page = await connector.fetchOrders(authCtx, {
+                ...baseFilter,
+                pageSize: 50,
+                ...(cursor ? { cursor } : {}),
+              });
+              if (Array.isArray(page.orders) && page.orders.length > 0) {
+                collected.push(...page.orders);
+              }
+              const nextCursor = typeof page.nextCursor === 'string' && page.nextCursor.trim().length > 0
+                ? page.nextCursor.trim()
+                : undefined;
+              if (!page.hasMore || !nextCursor || seenCursors.has(nextCursor)) {
+                break;
+              }
+              seenCursors.add(nextCursor);
+              cursor = nextCursor;
+            }
+            return collected;
+          };
+
+          const mergeSecondaryOrders = (
+            targetList: Array<any>,
+            secondaryOrders: ReadonlyArray<any>
+          ) => {
+            const lastIndexBySn = new Map<string, number>();
+            targetList.forEach((ord, idx) => {
+              lastIndexBySn.set(ord.externalOrderId, idx);
+            });
+            for (const ord of secondaryOrders) {
+              const existingIdx = lastIndexBySn.get(ord.externalOrderId);
+              if (existingIdx === undefined) {
+                lastIndexBySn.set(ord.externalOrderId, targetList.length);
+                targetList.push(ord);
+              } else {
+                const existingOrd = targetList[existingIdx];
+                const newerUpdatedTs = Date.parse(ord.updatedAtIso || '');
+                const existingUpdatedTs = Date.parse(existingOrd.updatedAtIso || '');
+                if (
+                  ord.items.length > existingOrd.items.length ||
+                  (ord.items.length === existingOrd.items.length &&
+                    Number.isFinite(newerUpdatedTs) &&
+                    (!Number.isFinite(existingUpdatedTs) || newerUpdatedTs > existingUpdatedTs))
+                ) {
+                  targetList[existingIdx] = ord;
+                }
+              }
+            }
+          };
+
+          const ordersToProcess: Array<any> = [];
+          const primaryOrders = await fetchAllBoundedPages(
+            {
+              sinceIso,
+              ...(existingTrackingByOrderSn ? { existingTrackingByOrderSn } : {}),
+            },
+            MAX_CRON_ORDER_PAGES_PER_PASS
+          );
+          ordersToProcess.push(...primaryOrders);
 
           // For Lazada, also pull recently updated older orders via `update_after` and merge
           // unseen orders or richer item snapshots without collapsing same-page created events.
           if (shop.channel === 'lazada') {
             try {
-              const updatedPage = await connector.fetchOrders(authCtx, {
-                updatedAfterIso: sinceIso,
-                pageSize: 50,
-              });
-              const lastIndexBySn = new Map<string, number>();
-              ordersToProcess.forEach((ord, idx) => {
-                lastIndexBySn.set(ord.externalOrderId, idx);
-              });
-              for (const ord of updatedPage.orders) {
-                const existingIdx = lastIndexBySn.get(ord.externalOrderId);
-                if (existingIdx === undefined) {
-                  lastIndexBySn.set(ord.externalOrderId, ordersToProcess.length);
-                  ordersToProcess.push(ord);
-                } else {
-                  const existingOrd = ordersToProcess[existingIdx];
-                  const newerUpdatedTs = Date.parse(ord.updatedAtIso || '');
-                  const existingUpdatedTs = Date.parse(existingOrd.updatedAtIso || '');
-                  if (
-                    ord.items.length > existingOrd.items.length ||
-                    (ord.items.length === existingOrd.items.length &&
-                      Number.isFinite(newerUpdatedTs) &&
-                      (!Number.isFinite(existingUpdatedTs) || newerUpdatedTs > existingUpdatedTs))
-                  ) {
-                    ordersToProcess[existingIdx] = ord;
-                  }
-                }
-              }
+              const updatedOrders = await fetchAllBoundedPages(
+                { updatedAfterIso: sinceIso },
+                4
+              );
+              mergeSecondaryOrders(ordersToProcess, updatedOrders);
             } catch (_) {
               // Best-effort secondary update_after pass; never fail primary created_after cycle
             }
@@ -368,18 +428,19 @@ export class CronReconcilerService {
 
         let financeSyncedForShop = 0;
         let financeEstimatesForShop = 0;
+        const financeChannel = (shop.channel || '').toLowerCase();
         if (
           params.financeSyncService &&
-          (shop.channel || '').toLowerCase() === 'shopee' &&
+          (financeChannel === 'shopee' || financeChannel === 'lazada') &&
           (shop.environment || 'live').toLowerCase() !== 'test'
         ) {
           try {
             const finCreds = params.credentialsService ?? new ShopCredentialsService(params.masterEncryptionKey);
             const finRes = await params.financeSyncService.syncShopFinance(params.db, {
               shopId: shop.shop_id,
-              channel: 'shopee',
+              channel: financeChannel,
               preset: '7d',
-              limit: 15,
+              limit: financeChannel === 'lazada' ? 20 : 15,
               skipExistingSettled: true,
               skipPermissionProbe: true,
               includePendingEstimates: true,

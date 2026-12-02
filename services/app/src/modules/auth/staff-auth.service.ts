@@ -15,6 +15,27 @@ export type StaffRole =
   | 'CASHIER'
   | 'OPERATOR';
 
+export function isTransientD1ConnectionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /D1_ERROR|Network connection lost|reset because the connection|internal error;\s*reference|temporarily unavailable|ECONNRESET|ETIMEDOUT/i.test(msg);
+}
+
+async function runReadOnlyD1WithRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt + 1 >= maxAttempts || !isTransientD1ConnectionError(err)) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+  }
+  throw lastErr;
+}
+
 export interface StaffUserRecord {
   readonly id: string;
   readonly tenant_id: string;
@@ -566,10 +587,12 @@ export class StaffAuthService {
     password: string
   ): Promise<{ user: SafeStaffProfile; token: string }> {
     const normalizedEmail = email.trim().toLowerCase();
-    const row = await db
-      .prepare('SELECT * FROM users WHERE email = ? LIMIT 1;')
-      .bind(normalizedEmail)
-      .first<StaffUserRecord>();
+    const row = await runReadOnlyD1WithRetry(() =>
+      db
+        .prepare('SELECT * FROM users WHERE email = ? LIMIT 1;')
+        .bind(normalizedEmail)
+        .first<StaffUserRecord>()
+    );
 
     if (!row) {
       throw new Error('INVALID_CREDENTIALS: Email or password is incorrect.');
@@ -588,10 +611,12 @@ export class StaffAuthService {
 
     let tokenVersion = 1;
     try {
-      const ctrl = await db
-        .prepare('SELECT token_version, revoked_permanently FROM staff_session_controls WHERE user_id = ? LIMIT 1;')
-        .bind(row.id)
-        .first<Pick<StaffSessionControlRecord, 'token_version' | 'revoked_permanently'>>();
+      const ctrl = await runReadOnlyD1WithRetry(() =>
+        db
+          .prepare('SELECT token_version, revoked_permanently FROM staff_session_controls WHERE user_id = ? LIMIT 1;')
+          .bind(row.id)
+          .first<Pick<StaffSessionControlRecord, 'token_version' | 'revoked_permanently'>>()
+      );
       if (ctrl) {
         if (Number(ctrl.revoked_permanently) === 1) {
           throw new Error('ACCOUNT_LOCKED: This internal staff account session is permanently revoked.');

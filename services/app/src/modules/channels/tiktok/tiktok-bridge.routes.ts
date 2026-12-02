@@ -339,57 +339,122 @@ async function ingestTikTokFinanceBatch(
     }
   }
 
+function sanitizeTikTokEstimateDetails(raw: unknown) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const keys = [
+    'productDiscount',
+    'shopVoucher',
+    'platformVoucher',
+    'fixedFee',
+    'serviceFee',
+    'paymentFee',
+    'affiliateFee',
+    'otherFees',
+    'totalFees',
+    'vat',
+    'pit',
+    'taxWithheld',
+    'shipping',
+    'refund',
+  ] as const;
+  const out: Record<string, number | null> = {};
+  let hasAny = false;
+  for (const k of keys) {
+    const val = r[k];
+    if (val === null || val === undefined || val === '') {
+      out[k] = null;
+      continue;
+    }
+    const n = Number(val);
+    if (Number.isSafeInteger(n)) {
+      out[k] = n;
+      hasAny = true;
+    } else {
+      out[k] = null;
+    }
+  }
+  return hasAny ? out : null;
+}
+
   let estimatedSyncedCount = 0;
   for (const est of pendingEstimates.slice(0, 50)) {
     try {
       const orderSn = String(est?.orderSn ?? '').trim();
-      const estAmount = Number(est?.estimatedAmountVnd);
-      if (!orderSn || !Number.isSafeInteger(estAmount) || estAmount === 0) continue;
+      const hasEstAmount = est?.estimatedAmountVnd !== undefined && est?.estimatedAmountVnd !== null && est?.estimatedAmountVnd !== '';
+      const estAmount = hasEstAmount ? Number(est.estimatedAmountVnd) : NaN;
+      const validNonZeroEst = Number.isSafeInteger(estAmount) && estAmount !== 0;
+      const estDetails = sanitizeTikTokEstimateDetails(est?.details);
+      if (!orderSn || (!validNonZeroEst && !estDetails)) continue;
 
       const orderRow = await db.prepare(
-        `SELECT f.actual_income_vnd
+        `SELECT f.actual_income_vnd, f.source_ref AS est_breakdown_ref
            FROM orders o
            LEFT JOIN order_financials f ON f.channel = o.channel AND f.shop_id = o.shop_id AND f.order_sn = o.order_sn
           WHERE o.channel = 'tiktok' AND o.shop_id = ? AND o.order_sn = ? AND o.currency = 'VND' LIMIT 1`
-      ).bind(shopId, orderSn).first<{ actual_income_vnd: number | null }>();
+      ).bind(shopId, orderSn).first<{ actual_income_vnd: number | null; est_breakdown_ref: string | null }>();
       if (!orderRow) continue;
       if (orderRow.actual_income_vnd !== null && orderRow.actual_income_vnd !== undefined) continue;
 
+      const hasBreakdownRef =
+        typeof orderRow.est_breakdown_ref === 'string' && orderRow.est_breakdown_ref.startsWith('est_breakdown_v1:');
       const estRow = await db.prepare(
         "SELECT amount_vnd, observed_at, expected_revision FROM finance_order_observations WHERE channel = 'tiktok' AND shop_id = ? AND order_sn = ? AND observation_kind = 'SELLER_ESTIMATE' ORDER BY expected_revision DESC LIMIT 1"
       ).bind(shopId, orderSn).first<{ amount_vnd: number | null; observed_at: number; expected_revision: number }>();
-      if (estRow && estRow.amount_vnd === estAmount) continue;
 
-      const expectedRevision = (estRow?.expected_revision ?? -1) + 1;
+      const estChanged = validNonZeroEst && (!estRow || estRow.amount_vnd !== estAmount);
+      const shouldWriteBreakdown = Boolean(estDetails) && (!hasBreakdownRef || estChanged);
+      if (!estChanged && !shouldWriteBreakdown) continue;
+
       const observedAt = Math.max(
         1,
         Number.isSafeInteger(Number(est?.observedAt)) ? Number(est.observedAt) : 0,
         (estRow?.observed_at ?? 0) + 1,
         Date.now()
       );
-      const sourceEventId = `tiktok_est_${orderSn}_r${expectedRevision}`;
-      const sourceDigest = createHash('sha256')
-        .update(`tiktok_est:${shopId}:${orderSn}:${estAmount}:${expectedRevision}`)
-        .digest('hex');
-      const safeRefId =
-        String(est?.statementDetailId || orderSn)
-          .replace(/[^A-Za-z0-9._:/-]+/g, '_')
-          .slice(0, 120) || orderSn;
+      let recordedThisOrder = false;
 
-      const estWrite = await analyticsSvc.recordSourceFinanceObservation(db, {
-        channel: 'tiktok',
-        shopId,
-        orderSn,
-        observationKind: 'SELLER_ESTIMATE',
-        sourceEventId,
-        sourceDigest,
-        sourceRef: `tiktok_estimate:${safeRefId}`,
-        amountVnd: estAmount,
-        observedAt,
-        expectedRevision,
-        scopeShopIds: [shopId],
-      });
-      if (estWrite.applied) estimatedSyncedCount++;
+      if (estChanged) {
+        const expectedRevision = (estRow?.expected_revision ?? -1) + 1;
+        const sourceEventId = `tiktok_est_${orderSn}_r${expectedRevision}`;
+        const sourceDigest = createHash('sha256')
+          .update(`tiktok_est:${shopId}:${orderSn}:${estAmount}:${expectedRevision}`)
+          .digest('hex');
+        const safeRefId =
+          String(est?.statementDetailId || orderSn)
+            .replace(/[^A-Za-z0-9._:/-]+/g, '_')
+            .slice(0, 120) || orderSn;
+
+        const estWrite = await analyticsSvc.recordSourceFinanceObservation(db, {
+          channel: 'tiktok',
+          shopId,
+          orderSn,
+          observationKind: 'SELLER_ESTIMATE',
+          sourceEventId,
+          sourceDigest,
+          sourceRef: `tiktok_estimate:${safeRefId}`,
+          amountVnd: estAmount,
+          observedAt,
+          expectedRevision,
+          scopeShopIds: [shopId],
+        });
+        if (estWrite.applied) recordedThisOrder = true;
+      }
+
+      if (shouldWriteBreakdown && estDetails) {
+        const bdRes = await analyticsSvc.recordEstimatedOrderBreakdown(db, {
+          channel: 'tiktok',
+          shopId,
+          orderSn,
+          estimatedIncomeVnd: validNonZeroEst ? estAmount : null,
+          details: estDetails,
+          observedAt,
+          scopeShopIds: [shopId],
+        });
+        if (bdRes.updated) recordedThisOrder = true;
+      }
+
+      if (recordedThisOrder) estimatedSyncedCount++;
     } catch (err: any) {
       if (err instanceof AnalyticsError && err.httpStatus === 503) throw err;
     }

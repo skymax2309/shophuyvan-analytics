@@ -2992,5 +2992,295 @@ describe('R39 Finance Authority & Channel Sync Integration Suite', () => {
         rawDb.close();
       }
     });
+
+    it('Slice 2: Lazada multi-line settlement grouping + unpaid pre-settlement estimate + CronReconciler Lazada auto-finance + Shopee multi-page pagination', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        const encryptedKey = await encryptSecret('lzd_sp_secret_slice2', MASTER_KEY);
+        const encryptedToken = await encryptSecret('lzd_sp_token_slice2', MASTER_KEY);
+        const encryptedRefresh = await encryptSecret('lzd_sp_refresh_slice2', MASTER_KEY);
+        rawDb.exec([
+          "INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, environment, partner_id, partner_key, access_token, refresh_token, token_expire_at, created_at, updated_at) VALUES",
+          "('shop_lzd_s2', '200166591213', 'lazada', 'Lazada Live S2', 'ACTIVE', 'live', '135731', '" + encryptedKey + "', '" + encryptedToken + "', '" + encryptedRefresh + "', " + (now + 86400000) + ", " + now + ", " + now + "),",
+          "('shop_sp_s2', '166563639', 'shopee', 'Shopee Live S2', 'ACTIVE', 'live', '2034635', '" + encryptedKey + "', '" + encryptedToken + "', '" + encryptedRefresh + "', " + (now + 86400000) + ", " + now + ", " + now + ");",
+          "INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES",
+          "('ord_lzd_paid', '200166591213', '534527179408256', 'lazada', 'COMPLETED', 'DA_GIAO_HANG', 33000, 'VND', " + (now - 86400000) + ", " + (now - 3600000) + "),",
+          "('ord_lzd_unpaid', '200166591213', '534696529344798', 'lazada', 'DELIVERED', 'DANG_GIAO', 90000, 'VND', " + (now - 3600000) + ", " + (now - 1000) + ");"
+        ].join('\n'));
+        const d1 = createD1(rawDb);
+        const { bucket } = createR2();
+        const credService = new ShopCredentialsService(MASTER_KEY);
+        const shopeePages: Array<string> = [];
+
+        const mockLzdFetcher: typeof fetch = async (url) => {
+          const u = url.toString();
+          if (u.includes('/orders/get')) {
+            return new Response(JSON.stringify({ code: '0', data: { countTotal: 0, orders: [] } }), { status: 200 });
+          }
+          if (u.includes('/finance/transaction/details/get')) {
+            if (u.includes('trade_order_id=534696529344798')) {
+              return new Response(
+                JSON.stringify({
+                  code: '0',
+                  data: [
+                    { order_no: '534696529344798', transaction_number: 'TX_UNPAID_1', fee_type: '13', transaction_type: 'Orders-Sales', fee_name: 'Item Price Credit', amount: '90,000.00', paid_status: 'unpaid', transaction_date: '02 Dec 2026' },
+                    { order_no: '534696529344798', transaction_number: 'TX_UNPAID_1', fee_type: '16', transaction_type: 'Orders-Lazada Fees', fee_name: 'Commission', amount: '-9,720.00', paid_status: 'unpaid', VAT_in_amount: '720.00', transaction_date: '02 Dec 2026' },
+                    { order_no: '534696529344798', transaction_number: 'TX_UNPAID_1', fee_type: '3', transaction_type: 'Orders-Lazada Fees', fee_name: 'Payment Fee', amount: '-5,276.00', paid_status: 'unpaid', VAT_in_amount: '391.00', transaction_date: '02 Dec 2026' },
+                    { order_no: '534696529344798', transaction_number: 'TX_UNPAID_TAX', fee_type: '5250', transaction_type: 'Orders-Withholding Taxes', fee_name: 'Withholding tax - VAT', amount: '-900.00', paid_status: 'unpaid', transaction_date: '02 Dec 2026' },
+                    { order_no: '534696529344798', transaction_number: 'TX_UNPAID_TAX', fee_type: '5252', transaction_type: 'Orders-Withholding Taxes', fee_name: 'Withholding tax - PIT', amount: '-450.00', paid_status: 'unpaid', transaction_date: '02 Dec 2026' },
+                  ],
+                }),
+                { status: 200 }
+              );
+            }
+            return new Response(
+              JSON.stringify({
+                code: '0',
+                data: [
+                  { order_no: '534527179408256', transaction_number: '534527179508256', fee_type: '16', transaction_type: 'Orders-Lazada Fees', fee_name: 'Commission', amount: '-3,564.00', paid_status: 'paid', VAT_in_amount: '264.00', statement: '01 Dec 2026 - 01 Dec 2026', transaction_date: '01 Dec 2026' },
+                  { order_no: '534527179408256', transaction_number: '534527179508256', fee_type: '3', transaction_type: 'Orders-Lazada Fees', fee_name: 'Payment Fee', amount: '-2,550.00', paid_status: 'paid', VAT_in_amount: '189.00', statement: '01 Dec 2026 - 01 Dec 2026', transaction_date: '01 Dec 2026' },
+                  { order_no: '534527179408256', transaction_number: '534527179508256', fee_type: '13', transaction_type: 'Orders-Sales', fee_name: 'Item Price Credit', amount: '33,000.00', paid_status: 'paid', VAT_in_amount: '0.00', statement: '01 Dec 2026 - 01 Dec 2026', transaction_date: '01 Dec 2026' },
+                  { order_no: '534527179408256', transaction_number: '3439370291213', fee_type: '5250', transaction_type: 'Orders-Withholding Taxes', fee_name: 'Withholding tax - VAT', amount: '-330.00', paid_status: 'paid', statement: '01 Dec 2026 - 01 Dec 2026', transaction_date: '01 Dec 2026' },
+                  { order_no: '534527179408256', transaction_number: '3439370291213', fee_type: '5252', transaction_type: 'Orders-Withholding Taxes', fee_name: 'Withholding tax - PIT', amount: '-165.00', paid_status: 'paid', statement: '01 Dec 2026 - 01 Dec 2026', transaction_date: '01 Dec 2026' },
+                ],
+              }),
+              { status: 200 }
+            );
+          }
+          return new Response(JSON.stringify({ code: '0', data: [] }), { status: 200 });
+        };
+
+        const mockShopeeFetcher: typeof fetch = async (url) => {
+          const u = new URL(url.toString());
+          if (u.pathname.includes('/api/v2/order/get_order_list')) {
+            const cur = u.searchParams.get('cursor') || '';
+            shopeePages.push(cur || 'page1');
+            if (!cur) {
+              return new Response(JSON.stringify({ error: '', response: { more: true, next_cursor: 'p2', order_list: [{ order_sn: 'SP_PAGE_1' }] } }), { status: 200 });
+            }
+            return new Response(JSON.stringify({ error: '', response: { more: false, next_cursor: '', order_list: [{ order_sn: 'SP_PAGE_2' }] } }), { status: 200 });
+          }
+          if (u.pathname.includes('/api/v2/order/get_order_detail')) {
+            const sns = (u.searchParams.get('order_sn_list') || '').split(',').filter(Boolean);
+            return new Response(
+              JSON.stringify({
+                error: '',
+                response: {
+                  order_list: sns.map((sn) => ({
+                    order_sn: sn,
+                    order_status: 'READY_TO_SHIP',
+                    currency: 'VND',
+                    total_amount: 120000,
+                    create_time: Math.floor(now / 1000) - 60,
+                    update_time: Math.floor(now / 1000) - 30,
+                    item_list: [],
+                  })),
+                },
+              }),
+              { status: 200 }
+            );
+          }
+          return new Response(JSON.stringify({ error: '', response: { more: false, escrow_list: [], order_income: { escrow_amount: 100000, commission_fee: 10000, buyer_total_amount: 120000 } } }), { status: 200 });
+        };
+
+        const analyticsSvc = new AnalyticsService();
+        const shopeeConn = new ShopeeConnector(mockShopeeFetcher);
+        const lazadaConn = new LazadaOmsConnector(mockLzdFetcher);
+        const finSvc = new FinanceSyncService({
+          analyticsService: analyticsSvc,
+          shopeeConnector: shopeeConn,
+          lazadaConnector: lazadaConn,
+          credentialsService: credService,
+        });
+        const registry = new ConnectorRegistry();
+        registry.register(shopeeConn);
+        registry.register(lazadaConn);
+
+        const cron = new CronReconcilerService();
+        const cronReport = await cron.runCycle({
+          db: d1,
+          bucket,
+          registry,
+          masterEncryptionKey: MASTER_KEY,
+          financeSyncService: finSvc,
+          credentialsService: credService,
+        });
+        assert.equal(cronReport.errorCount, 0);
+        assert.deepEqual(shopeePages, ['page1', 'p2'], 'CronReconciler must follow Shopee cursor pagination when more=true');
+        assert.ok(rawDb.prepare("SELECT order_sn FROM orders WHERE order_sn = 'SP_PAGE_1'").get());
+        assert.ok(rawDb.prepare("SELECT order_sn FROM orders WHERE order_sn = 'SP_PAGE_2'").get());
+
+        const lzdOutcome = cronReport.outcomes.find((o) => o.shopId === '200166591213');
+        assert.equal(lzdOutcome?.financeSyncedCount, 1);
+        assert.equal(lzdOutcome?.financeEstimatesCount, 1);
+
+        const paidFin = rawDb
+          .prepare('SELECT actual_income_vnd, source_fixed_fee_vnd, source_payment_fee_vnd, source_vat_vnd, source_pit_vnd, source_tax_withheld_vnd, source_total_fees_vnd FROM order_financials WHERE shop_id = ? AND order_sn = ?')
+          .get('200166591213', '534527179408256') as any;
+        assert.equal(paidFin.actual_income_vnd, 26391);
+        assert.equal(paidFin.source_fixed_fee_vnd, -3564);
+        assert.equal(paidFin.source_payment_fee_vnd, -2550);
+        assert.equal(paidFin.source_vat_vnd, -330);
+        assert.equal(paidFin.source_pit_vnd, -165);
+        assert.equal(paidFin.source_tax_withheld_vnd, -495);
+        assert.equal(paidFin.source_total_fees_vnd, -6609);
+
+        const unpaidFin = rawDb
+          .prepare('SELECT actual_income_vnd, settlement_status, fixed_fee, payment_fee, tax_withheld, source_ref FROM order_financials WHERE shop_id = ? AND order_sn = ?')
+          .get('200166591213', '534696529344798') as any;
+        assert.equal(unpaidFin.actual_income_vnd, null);
+        assert.equal(unpaidFin.settlement_status, 'ESTIMATED');
+        assert.equal(unpaidFin.fixed_fee, -9720);
+        assert.equal(unpaidFin.payment_fee, -5276);
+        assert.equal(unpaidFin.tax_withheld, -1350);
+        assert.ok(String(unpaidFin.source_ref || '').startsWith('est_breakdown_v1:'));
+
+        const lzdCf = await analyticsSvc.getCashflowBreakdown(d1, {
+          preset: '7d',
+          channel: 'lazada',
+          tab: 'ALL',
+          scopeShopIds: ['200166591213'],
+        });
+        assert.equal(lzdCf.purePlatformFees?.subtotal, -21110);
+        assert.equal(lzdCf.purePlatformFees?.knownOrders, 2);
+
+        // Edge case 1: Unpaid Lazada order with ONLY negative fee rows -> suppresses negative SELLER_ESTIMATE while still writing est_breakdown_v1
+        rawDb.exec(
+          "INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES ('ord_lzd_neg_est', '200166591213', '534999999000111', 'lazada', 'DELIVERED', 'DANG_GIAO', 50000, 'VND', " + (now - 2000) + ", " + (now - 1000) + ");"
+        );
+        // Edge case 2: Pre-Slice-2 broken legacy lazada_stmt_<txNo> row (-6500, VAT_in_amount=481) self-heals actual_income_vnd via ADJUSTMENT
+        rawDb.exec(
+          "INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES ('ord_lzd_heal', '200166591213', '531049871840483', 'lazada', 'COMPLETED', 'DA_GIAO_HANG', 115000, 'VND', " + (now - 90000) + ", " + (now - 5000) + ");"
+        );
+        await analyticsSvc.recordSourceSettlementEvent(d1, {
+          channel: 'lazada',
+          shopId: '200166591213',
+          orderSn: '531049871840483',
+          sourceEventId: 'lazada_stmt_531049872040483',
+          sourceDigest: 'a'.repeat(64),
+          sourceRef: 'lazada_statement:531049872040483',
+          eventKind: 'INITIAL_SETTLEMENT',
+          amountVnd: -6500,
+          occurredAt: new Date('2026-11-28').getTime(),
+          expectedRevision: 0,
+          scopeShopIds: ['200166591213'],
+          details: { vat: 481, pit: 0, taxWithheld: 481 },
+        });
+        // Seed test-env Lazada shop -> CronReconcilerService MUST skip finance sync on test env
+        rawDb.exec(
+          "INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, environment, partner_id, partner_key, access_token, refresh_token, token_expire_at, created_at, updated_at) VALUES ('shop_lzd_test_env', '999999999999', 'lazada', 'Lazada Test Skip', 'ACTIVE', 'test', '135731', '" + encryptedKey + "', '" + encryptedToken + "', '" + encryptedRefresh + "', " + (now + 86400000) + ", " + now + ", " + now + ");"
+        );
+
+        let sameStmtCalls = 0;
+        const edgeLzdConn = new LazadaOmsConnector(async (url) => {
+          const u = url.toString();
+          if (u.includes('/orders/get')) return new Response(JSON.stringify({ code: '0', data: { countTotal: 0, orders: [] } }), { status: 200 });
+          if (u.includes('trade_order_id=534999999000111')) {
+            return new Response(
+              JSON.stringify({
+                code: '0',
+                data: [
+                  { order_no: '534999999000111', transaction_number: 'TX_NEG_UNPAID', fee_type: '16', transaction_type: 'Orders-Lazada Fees', fee_name: 'Commission', amount: '-3,000.00', paid_status: 'unpaid', transaction_date: '02 Dec 2026' },
+                ],
+              }),
+              { status: 200 }
+            );
+          }
+          if (u.includes('/finance/transaction/details/get') && !u.includes('trade_order_id=')) {
+            sameStmtCalls++;
+            const lateVatRow = sameStmtCalls >= 2
+              ? [{ order_no: '534527179408256', transaction_number: '3439370299999', fee_type: '16', transaction_type: 'Orders-Lazada Fees', fee_name: 'Commission', amount: '-1,000.00', paid_status: 'paid', statement: '01 Dec 2026 - 01 Dec 2026', transaction_date: '01 Dec 2026' }]
+              : [];
+            return new Response(
+              JSON.stringify({
+                code: '0',
+                data: [
+                  { order_no: '534527179408256', transaction_number: '534527179508256', fee_type: '16', transaction_type: 'Orders-Lazada Fees', fee_name: 'Commission', amount: '-3,564.00', paid_status: 'paid', statement: '01 Dec 2026 - 01 Dec 2026', transaction_date: '01 Dec 2026' },
+                  { order_no: '534527179408256', transaction_number: '534527179508256', fee_type: '3', transaction_type: 'Orders-Lazada Fees', fee_name: 'Payment Fee', amount: '-2,550.00', paid_status: 'paid', statement: '01 Dec 2026 - 01 Dec 2026', transaction_date: '01 Dec 2026' },
+                  { order_no: '534527179408256', transaction_number: '534527179508256', fee_type: '13', transaction_type: 'Orders-Sales', fee_name: 'Item Price Credit', amount: '33,000.00', paid_status: 'paid', statement: '01 Dec 2026 - 01 Dec 2026', transaction_date: '01 Dec 2026' },
+                  { order_no: '534527179408256', transaction_number: '3439370291213', fee_type: '5250', transaction_type: 'Orders-Withholding Taxes', fee_name: 'Withholding tax - VAT', amount: '-330.00', paid_status: 'paid', statement: '01 Dec 2026 - 01 Dec 2026', transaction_date: '01 Dec 2026' },
+                  { order_no: '534527179408256', transaction_number: '3439370291213', fee_type: '5252', transaction_type: 'Orders-Withholding Taxes', fee_name: 'Withholding tax - PIT', amount: '-165.00', paid_status: 'paid', statement: '01 Dec 2026 - 01 Dec 2026', transaction_date: '01 Dec 2026' },
+                  ...lateVatRow,
+                  { order_no: '531049871840483', transaction_number: '531049872040483', fee_type: '16', transaction_type: 'Orders-Lazada Fees', fee_name: 'Commission', amount: '-6,500.00', paid_status: 'paid', VAT_in_amount: '481.00', statement: '28 Nov 2026 - 28 Nov 2026', transaction_date: '28 Nov 2026' },
+                  { order_no: '531049871840483', transaction_number: '531049872040483', fee_type: '13', transaction_type: 'Orders-Sales', fee_name: 'Item Price Credit', amount: '115,000.00', paid_status: 'paid', statement: '28 Nov 2026 - 28 Nov 2026', transaction_date: '28 Nov 2026' },
+                  { order_no: '531049871840483', transaction_number: '3440000001213', fee_type: '5250', transaction_type: 'Orders-Withholding Taxes', fee_name: 'Withholding tax - VAT', amount: '-1,150.00', paid_status: 'paid', statement: '28 Nov 2026 - 28 Nov 2026', transaction_date: '28 Nov 2026' },
+                ],
+              }),
+              { status: 200 }
+            );
+          }
+          return new Response(JSON.stringify({ code: '0', data: [] }), { status: 200 });
+        });
+
+        const edgeFinSvc = new FinanceSyncService({
+          analyticsService: analyticsSvc,
+          shopeeConnector: shopeeConn,
+          lazadaConnector: edgeLzdConn,
+          credentialsService: credService,
+        });
+        const edgeReg = new ConnectorRegistry();
+        edgeReg.register(shopeeConn);
+        edgeReg.register(edgeLzdConn);
+
+        const r1 = await edgeFinSvc.syncShopFinance(d1, {
+          shopId: '200166591213',
+          channel: 'lazada',
+          preset: '7d',
+          includePendingEstimates: true,
+          skipPermissionProbe: true,
+          scopeShopIds: ['200166591213'],
+          credentialsService: credService,
+        });
+        assert.equal(r1.syncStatus, 'OK');
+
+        // Verify negative unpaid suppressed SELLER_ESTIMATE while still setting est_breakdown_v1 fixed_fee=-3000
+        const negObs = rawDb.prepare("SELECT amount_vnd FROM finance_order_observations WHERE shop_id = '200166591213' AND order_sn = '534999999000111' AND observation_kind = 'SELLER_ESTIMATE'").get();
+        assert.equal(negObs, undefined, 'Must suppress spurious negative SELLER_ESTIMATE on fee-only unpaid rows');
+        const negProj = rawDb.prepare("SELECT actual_income_vnd, fixed_fee, source_ref FROM order_financials WHERE shop_id = '200166591213' AND order_sn = '534999999000111'").get() as any;
+        assert.equal(negProj.actual_income_vnd, null);
+        assert.equal(negProj.fixed_fee, -3000);
+        assert.ok(String(negProj.source_ref || '').startsWith('est_breakdown_v1:'));
+
+        // Verify pre-Slice-2 broken order healed from -6500 to 107350 (115000 - 6500 - 1150) & tax_withheld=-1150
+        const healed = rawDb.prepare("SELECT actual_income_vnd, finance_revision, source_tax_withheld_vnd FROM order_financials WHERE shop_id = '200166591213' AND order_sn = '531049871840483'").get() as any;
+        assert.equal(healed.actual_income_vnd, 107350);
+        assert.equal(healed.finance_revision, 2);
+        assert.equal(healed.source_tax_withheld_vnd, -1150);
+
+        // Same-statement late line arrival: Cron runs again with 1 extra -1000 line in '01 Dec 2026 - 01 Dec 2026'
+        const cronEdge = await new CronReconcilerService().runCycle({
+          db: d1,
+          bucket,
+          registry: edgeReg,
+          masterEncryptionKey: MASTER_KEY,
+          financeSyncService: edgeFinSvc,
+          credentialsService: credService,
+        });
+        assert.equal(cronEdge.errorCount, 0);
+        const testOutcome = cronEdge.outcomes.find((o) => o.shopId === '999999999999');
+        assert.equal(testOutcome?.financeSyncedCount, 0, 'Test-environment Lazada shop must never run finance sync');
+
+        const afterLate = rawDb.prepare("SELECT actual_income_vnd, source_fixed_fee_vnd FROM order_financials WHERE shop_id = '200166591213' AND order_sn = '534527179408256'").get() as any;
+        assert.equal(afterLate.actual_income_vnd, 25391, 'Same-statement late line must apply -1000 delta only (26391 - 1000 = 25391), zero double-counting');
+        assert.equal(afterLate.source_fixed_fee_vnd, -4564);
+
+        // Verify CronReconcilerService self-heals poisoned/stale cross-request activeCyclePromise
+        const cronSelfHeal = new CronReconcilerService();
+        const deadCronPromise = Promise.reject(new Error('This promise was created by a request that has since ended, so it can never settle.'));
+        deadCronPromise.catch(() => {});
+        (cronSelfHeal as any).activeCyclePromise = { promise: deadCronPromise, createdAt: Date.now() };
+        const healReport = await cronSelfHeal.runCycle({
+          db: d1,
+          bucket,
+          registry: edgeReg,
+          masterEncryptionKey: MASTER_KEY,
+        });
+        assert.equal(healReport.errorCount, 0);
+        assert.equal((cronSelfHeal as any).activeCyclePromise, null);
+      } finally {
+        rawDb.close();
+      }
+    });
   });
 });
