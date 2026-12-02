@@ -156,13 +156,12 @@ export function extractShopeeEscrowBreakdown(income: any) {
         return acc + (v ?? 0);
       }, 0)
     : undefined;
+  // Marketplace platform fees only; taxes (`taxWithheld`) and shipping (`shipping`) are tracked separately.
   const feeParts = [
     fixedFee,
     serviceFee,
     paymentFee,
     affiliateFee,
-    taxWithheld,
-    shipping,
     ...(otherFees !== undefined ? [otherFees] : []),
   ].filter((v): v is number => v !== null);
   const totalFees = feeParts.length > 0 ? feeParts.reduce((a, b) => a + b, 0) : null;

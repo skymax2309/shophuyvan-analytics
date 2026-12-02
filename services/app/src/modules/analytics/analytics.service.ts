@@ -201,6 +201,8 @@ export interface OrderSettlementsListParams extends SalesOverviewParams {
   readonly search?: string;
 }
 
+const NON_FULFILLMENT_SQL_LIST = "('CANCELLED','CANCELED','IN_CANCEL','RETURNED','REFUNDED','TO_RETURN','REVERSE_ORDER','FAILED_DELIVERY')";
+const RETURNED_STATUS_SQL_LIST = "('RETURNED','REFUNDED','TO_RETURN','REVERSE_ORDER','FAILED_DELIVERY')";
 const NON_FULFILLMENT_STATUSES = new Set([
   'CANCELLED',
   'CANCELED',
@@ -281,6 +283,33 @@ export interface CatalogCogsComponent {
   readonly quantity: number;
   readonly unitCostVnd: number;
   readonly lineCostVnd: number;
+}
+
+function normalizePlatformOnlyTotalFees(
+  details: Partial<Record<SourceDetailField, number | null>> | null | undefined
+): { totalFees: number | null; wasDoubleCounted: boolean } {
+  if (!details || typeof details !== 'object') return { totalFees: null, wasDoubleCounted: false };
+  const rawTotal = numberOrNull(details.totalFees);
+  if (rawTotal === null) return { totalFees: null, wasDoubleCounted: false };
+  const hasComponent =
+    (details.fixedFee !== null && details.fixedFee !== undefined) ||
+    (details.serviceFee !== null && details.serviceFee !== undefined) ||
+    (details.paymentFee !== null && details.paymentFee !== undefined) ||
+    (details.affiliateFee !== null && details.affiliateFee !== undefined) ||
+    (details.otherFees !== null && details.otherFees !== undefined);
+  if (!hasComponent) return { totalFees: rawTotal, wasDoubleCounted: false };
+  const componentSum =
+    (numberOrNull(details.fixedFee) ?? 0) +
+    (numberOrNull(details.serviceFee) ?? 0) +
+    (numberOrNull(details.paymentFee) ?? 0) +
+    (numberOrNull(details.affiliateFee) ?? 0) +
+    (numberOrNull(details.otherFees) ?? 0);
+  const tax = numberOrNull(details.taxWithheld) ?? 0;
+  const ship = numberOrNull(details.shipping) ?? 0;
+  if ((tax !== 0 || ship !== 0) && rawTotal === componentSum + tax + ship) {
+    return { totalFees: componentSum, wasDoubleCounted: true };
+  }
+  return { totalFees: rawTotal, wasDoubleCounted: false };
 }
 
 export function parseEstimatedBreakdownRef(
@@ -397,10 +426,21 @@ function financeReportSql(sourceProjection: boolean) {
   return {
     join: sourceProjection ? `LEFT JOIN order_financials f ON o.shop_id=f.shop_id AND o.order_sn=f.order_sn AND o.channel=f.channel ${observationJoin('BUYER_PAYMENT','b')} ${observationJoin('SELLER_ESTIMATE','e')} ${observationJoin('OPERATING_COST','x')} ${COST_JOIN}` : '',
     aggregates: [aggregates(payout,'source_income'),aggregates(buyer,'buyer'),aggregates(estimate,'estimate'),aggregates(cogs,'cogs'),aggregates(ops,'ops'),aggregates(profit(payout),'actual_profit'),aggregates(profit(estimate),'estimated_profit')].join(', '),
-    detailAggregates: SOURCE_DETAIL_ENTRIES.map(([,column]) => {
-      const value = sourceProjection ? `CASE WHEN ${SOURCE_INCOME_ROW} THEN f.source_${column}_vnd END` : 'NULL';
-      return `SUM(${value}) AS detail_${column}_subtotal, COUNT(${value}) AS detail_${column}_count`;
-    }).join(', '),
+    detailAggregates: [
+      ...SOURCE_DETAIL_ENTRIES.map(([,column]) => {
+        const value = sourceProjection ? `CASE WHEN ${SOURCE_INCOME_ROW} THEN f.source_${column}_vnd END` : 'NULL';
+        return `SUM(${value}) AS detail_${column}_subtotal, COUNT(${value}) AS detail_${column}_count`;
+      }),
+      (() => {
+        const pureFeeExpr = sourceProjection
+          ? `CASE WHEN ${SOURCE_INCOME_ROW} THEN CASE WHEN (f.source_fixed_fee_vnd IS NOT NULL OR f.source_service_fee_vnd IS NOT NULL OR f.source_payment_fee_vnd IS NOT NULL OR f.source_affiliate_fee_vnd IS NOT NULL OR f.source_other_fees_vnd IS NOT NULL) AND (COALESCE(f.source_tax_withheld_vnd,0) != 0 OR COALESCE(f.source_shipping_vnd,0) != 0) AND f.source_total_fees_vnd = COALESCE(f.source_fixed_fee_vnd,0)+COALESCE(f.source_service_fee_vnd,0)+COALESCE(f.source_payment_fee_vnd,0)+COALESCE(f.source_affiliate_fee_vnd,0)+COALESCE(f.source_other_fees_vnd,0)+COALESCE(f.source_tax_withheld_vnd,0)+COALESCE(f.source_shipping_vnd,0) THEN COALESCE(f.source_fixed_fee_vnd,0)+COALESCE(f.source_service_fee_vnd,0)+COALESCE(f.source_payment_fee_vnd,0)+COALESCE(f.source_affiliate_fee_vnd,0)+COALESCE(f.source_other_fees_vnd,0) ELSE f.source_total_fees_vnd END END`
+          : 'NULL';
+        return `SUM(${pureFeeExpr}) AS pure_source_fees_subtotal, COUNT(${pureFeeExpr}) AS pure_source_fees_count`;
+      })(),
+    ].join(', '),
+
+
+
   };
 }
 
@@ -741,6 +781,161 @@ async function hasOrderItemsOrderSnIndex(db: any): Promise<boolean> {
   }
 }
 
+const orderItemsMarketplaceColsCache = new WeakMap<object, boolean>();
+
+async function hasOrderItemsMarketplaceCols(db: any): Promise<boolean> {
+  if (!db || typeof db !== 'object' || typeof db.prepare !== 'function') {
+    return false;
+  }
+  const cached = orderItemsMarketplaceColsCache.get(db);
+  if (cached !== undefined) {
+    return cached;
+  }
+  try {
+    const cols = (await db.prepare('PRAGMA table_info(order_items)').all())?.results ?? [];
+    const names = new Set(cols.map((c: any) => String(c?.name || '')));
+    const exists = names.has('marketplace_item_id') && names.has('marketplace_variant_id');
+    orderItemsMarketplaceColsCache.set(db, exists);
+    return exists;
+  } catch {
+    return false;
+  }
+}
+
+interface CatalogRecipeComponentRef {
+  readonly masterSku: string;
+  readonly quantity: number;
+}
+
+interface CatalogRecipeLookup {
+  readonly byVariantKey: Map<string, ReadonlyArray<CatalogRecipeComponentRef>>;
+  readonly byShopExtSku: Map<string, ReadonlyArray<CatalogRecipeComponentRef> | 'AMBIGUOUS'>;
+  readonly byMappingKey: Map<string, ReadonlyArray<CatalogRecipeComponentRef>>;
+}
+
+async function loadCatalogRecipeLookup(db: any, shopIds: ReadonlyArray<string>): Promise<CatalogRecipeLookup> {
+  const byVariantKey = new Map<string, ReadonlyArray<CatalogRecipeComponentRef>>();
+  const byShopExtSku = new Map<string, ReadonlyArray<CatalogRecipeComponentRef> | 'AMBIGUOUS'>();
+  const byMappingKey = new Map<string, ReadonlyArray<CatalogRecipeComponentRef>>();
+  if (shopIds.length === 0) {
+    return { byVariantKey, byShopExtSku, byMappingKey };
+  }
+
+  try {
+    const recipeRows =
+      (
+        await db
+          .prepare(
+            `SELECT a.channel, a.shop_id, a.item_id, a.variant_id,
+                    json_extract(cv.content_json, '$.externalSku') AS external_sku,
+                    rc.master_sku, rc.quantity
+               FROM inventory_active_recipe_versions a
+               JOIN inventory_variant_recipe_components rc ON rc.recipe_version_id = a.recipe_version_id
+               LEFT JOIN inventory_catalog_variants cv
+                 ON cv.channel = a.channel AND cv.shop_id = a.shop_id
+                AND cv.item_id = a.item_id AND cv.variant_id = a.variant_id
+              WHERE a.shop_id IN (SELECT value FROM json_each(?))
+                AND (cv.retired_at IS NULL OR cv.variant_id IS NULL)
+              ORDER BY a.channel, a.shop_id, a.item_id, a.variant_id, rc.master_sku`
+          )
+          .bind(JSON.stringify(shopIds))
+          .all()
+      )?.results ?? [];
+
+    const groupedByVariant = new Map<string, { shopId: string; extSku: string; comps: CatalogRecipeComponentRef[] }>();
+    for (const r of recipeRows) {
+      const ch = String(r?.channel || '').trim().toLowerCase();
+      const sid = String(r?.shop_id || '').trim();
+      const iid = String(r?.item_id || '').trim();
+      const vid = String(r?.variant_id || '').trim();
+      const masterSku = String(r?.master_sku || '').trim().toUpperCase();
+      const qty = Math.max(1, Math.round(Number(r?.quantity) || 1));
+      if (!ch || !sid || !iid || !vid || !masterSku) continue;
+      const vKey = `${ch}\0${sid}\0${iid}\0${vid}`;
+      let entry = groupedByVariant.get(vKey);
+      if (!entry) {
+        entry = {
+          shopId: sid,
+          extSku: String(r?.external_sku || '').trim().toUpperCase(),
+          comps: [],
+        };
+        groupedByVariant.set(vKey, entry);
+      }
+      entry.comps.push({ masterSku, quantity: qty });
+    }
+
+    for (const [vKey, entry] of groupedByVariant.entries()) {
+      byVariantKey.set(vKey, entry.comps);
+      if (!entry.extSku) continue;
+      const extKey = `${entry.shopId}\0${entry.extSku}`;
+      const prev = byShopExtSku.get(extKey);
+      if (!prev) {
+        byShopExtSku.set(extKey, entry.comps);
+      } else if (prev !== 'AMBIGUOUS') {
+        const prevSig = prev.map((c) => `${c.masterSku}:${c.quantity}`).join('|');
+        const nextSig = entry.comps.map((c) => `${c.masterSku}:${c.quantity}`).join('|');
+        if (prevSig !== nextSig) {
+          byShopExtSku.set(extKey, 'AMBIGUOUS');
+        }
+      }
+    }
+  } catch {
+    // Minimal test fixtures may omit migration 0016 recipe tables
+  }
+
+  try {
+    const mapRows =
+      (
+        await db
+          .prepare(
+            `SELECT shop_id, external_sku, master_sku, ratio FROM sku_channel_mappings WHERE shop_id IN (SELECT value FROM json_each(?))`
+          )
+          .bind(JSON.stringify(shopIds))
+          .all()
+      )?.results ?? [];
+    for (const m of mapRows) {
+      const sid = String(m?.shop_id || '').trim();
+      const ext = String(m?.external_sku || '').trim().toUpperCase();
+      const master = String(m?.master_sku || '').trim().toUpperCase();
+      const ratio = Math.max(1, Math.round(Number(m?.ratio) || 1));
+      if (sid && ext && master) {
+        byMappingKey.set(`${sid}\0${ext}`, [{ masterSku: master, quantity: ratio }]);
+      }
+    }
+  } catch {
+    // Mock DB fixtures may omit sku_channel_mappings
+  }
+
+  return { byVariantKey, byShopExtSku, byMappingKey };
+}
+
+function resolveOrderItemRecipeComponents(
+  item: {
+    readonly channel: string;
+    readonly shopId: string;
+    readonly skuUpper: string;
+    readonly marketplaceItemId?: string;
+    readonly marketplaceVariantId?: string;
+  },
+  lookup: CatalogRecipeLookup
+): ReadonlyArray<CatalogRecipeComponentRef> | null {
+  const ch = String(item.channel || '').trim().toLowerCase();
+  const sid = String(item.shopId || '').trim();
+  const iid = String(item.marketplaceItemId || '').trim();
+  const vid = String(item.marketplaceVariantId || '').trim();
+  if (ch && sid && iid && vid) {
+    const exact = lookup.byVariantKey.get(`${ch}\0${sid}\0${iid}\0${vid}`);
+    if (exact && exact.length > 0) return exact;
+  }
+  if (sid && item.skuUpper) {
+    const extMatch = lookup.byShopExtSku.get(`${sid}\0${item.skuUpper}`);
+    if (extMatch && extMatch !== 'AMBIGUOUS' && extMatch.length > 0) return extMatch;
+    const legacy = lookup.byMappingKey.get(`${sid}\0${item.skuUpper}`);
+    if (legacy && legacy.length > 0) return legacy;
+  }
+  return null;
+}
+
 export class AnalyticsService {
   private readonly defaultCacheTtlSeconds: number;
   private readonly memoryCache = new Map<string, MemoryCacheEntry>();
@@ -1078,6 +1273,7 @@ export class AnalyticsService {
 
     const excludedStatuses = Array.from(NON_FULFILLMENT_STATUSES);
     const scopeWhere = scopeSql.clauses.length > 0 ? ` AND ${scopeSql.clauses.join(' AND ')}` : '';
+    const hasMktCols = await hasOrderItemsMarketplaceCols(db);
     const aggRows =
       (
         await db
@@ -1090,13 +1286,15 @@ export class AnalyticsService {
                ORDER BY o.created_at DESC
                LIMIT 2000
              )
-             SELECT o.shop_id, o.channel, oi.sku, MAX(oi.item_name) AS item_name,
+             SELECT o.shop_id, o.channel, oi.sku,
+                    ${hasMktCols ? 'oi.marketplace_item_id, oi.marketplace_variant_id,' : "'' AS marketplace_item_id, '' AS marketplace_variant_id,"}
+                    MAX(oi.item_name) AS item_name,
                     COUNT(DISTINCT o.id) AS order_count,
                     SUM(CASE WHEN oi.quantity > 0 THEN oi.quantity ELSE 1 END) AS total_qty
              FROM scoped_orders o
              CROSS JOIN order_items oi ON oi.order_id = o.id
              WHERE oi.sku IS NOT NULL AND TRIM(oi.sku) != ''
-             GROUP BY o.shop_id, o.channel, oi.sku`
+             GROUP BY o.shop_id, o.channel, oi.sku${hasMktCols ? ', oi.marketplace_item_id, oi.marketplace_variant_id' : ''}`
           )
           .bind(range.fromEpochMs, range.toEpochMsExclusive, ...excludedStatuses, ...scopeSql.binds)
           .all()
@@ -1123,30 +1321,7 @@ export class AnalyticsService {
     }
 
     const shopIds = Array.from(new Set(aggRows.map((r: any) => String(r?.shop_id || '').trim()).filter(Boolean)));
-    const mapByShopExt = new Map<string, string>();
-    if (shopIds.length > 0) {
-      try {
-        const mapRows =
-          (
-            await db
-              .prepare(
-                'SELECT shop_id, external_sku, master_sku FROM sku_channel_mappings WHERE shop_id IN (SELECT value FROM json_each(?))'
-              )
-              .bind(JSON.stringify(shopIds))
-              .all()
-          )?.results ?? [];
-        for (const m of mapRows) {
-          const sid = String(m?.shop_id || '').trim();
-          const ext = String(m?.external_sku || '').trim().toUpperCase();
-          const master = String(m?.master_sku || '').trim().toUpperCase();
-          if (sid && ext && master) {
-            mapByShopExt.set(`${sid}::${ext}`, master);
-          }
-        }
-      } catch {
-        // Optional table in minimal fixtures
-      }
-    }
+    const recipeLookup = await loadCatalogRecipeLookup(db, shopIds);
 
     const grouped = new Map<
       string,
@@ -1170,41 +1345,59 @@ export class AnalyticsService {
       const rawOrderSku = String(row?.sku || '').trim();
       const normOrderSku = rawOrderSku.toUpperCase();
       if (!normOrderSku) continue;
-      const mappedMaster = mapByShopExt.get(`${shopId}::${normOrderSku}`);
-      const resolvedNorm =
-        mappedMaster && invByNormSku.has(mappedMaster)
-          ? mappedMaster
-          : invByNormSku.has(normOrderSku)
-            ? normOrderSku
-            : mappedMaster || normOrderSku;
-      const inv = invByNormSku.get(resolvedNorm);
-      const groupKey = inv ? inv.sku.toUpperCase() : resolvedNorm;
-      const existing = grouped.get(groupKey);
       const orderCount = Math.max(0, Math.round(Number(row?.order_count ?? 0)));
-      const totalQty = Math.max(0, Math.round(Number(row?.total_qty ?? 0)));
+      const baseTotalQty = Math.max(0, Math.round(Number(row?.total_qty ?? 0)));
       const itemName = String(row?.item_name || '').trim();
 
-      if (existing) {
-        existing.orderCount += orderCount;
-        existing.totalQty += totalQty;
-        if (channel) existing.channels.add(channel);
-        if (rawOrderSku) existing.sampleOrderSkus.add(rawOrderSku);
-        if (!existing.inventoryExists && itemName && existing.productName === existing.targetSku) {
-          existing.productName = itemName;
+      const recipeComps = resolveOrderItemRecipeComponents(
+        {
+          channel,
+          shopId,
+          skuUpper: normOrderSku,
+          marketplaceItemId: String(row?.marketplace_item_id || '').trim(),
+          marketplaceVariantId: String(row?.marketplace_variant_id || '').trim(),
+        },
+        recipeLookup
+      );
+      const targets: ReadonlyArray<CatalogRecipeComponentRef> =
+        recipeComps && recipeComps.length > 1
+          ? recipeComps
+          : recipeComps && recipeComps.length === 1
+            ? invByNormSku.has(recipeComps[0].masterSku)
+              ? recipeComps
+              : invByNormSku.has(normOrderSku)
+                ? [{ masterSku: normOrderSku, quantity: 1 }]
+                : recipeComps
+            : [{ masterSku: normOrderSku, quantity: 1 }];
+
+      for (const comp of targets) {
+        const inv = invByNormSku.get(comp.masterSku);
+        const groupKey = inv ? inv.sku.toUpperCase() : comp.masterSku;
+        const existing = grouped.get(groupKey);
+        const compQty = Math.max(0, Math.round(baseTotalQty * comp.quantity));
+
+        if (existing) {
+          existing.orderCount += orderCount;
+          existing.totalQty += compQty;
+          if (channel) existing.channels.add(channel);
+          if (rawOrderSku) existing.sampleOrderSkus.add(rawOrderSku);
+          if (!existing.inventoryExists && itemName && existing.productName === existing.targetSku) {
+            existing.productName = itemName;
+          }
+        } else {
+          grouped.set(groupKey, {
+            targetSku: inv ? inv.sku : comp.masterSku,
+            productName: inv ? inv.productName : itemName || rawOrderSku,
+            inventoryExists: Boolean(inv),
+            costPrice: inv ? inv.costPrice : null,
+            sellingPrice: inv ? inv.sellingPrice : null,
+            stockQuantity: inv ? inv.stockQuantity : null,
+            orderCount,
+            totalQty: compQty,
+            channels: new Set(channel ? [channel] : []),
+            sampleOrderSkus: new Set(rawOrderSku ? [rawOrderSku] : []),
+          });
         }
-      } else {
-        grouped.set(groupKey, {
-          targetSku: inv ? inv.sku : resolvedNorm,
-          productName: inv ? inv.productName : itemName || rawOrderSku,
-          inventoryExists: Boolean(inv),
-          costPrice: inv ? inv.costPrice : null,
-          sellingPrice: inv ? inv.sellingPrice : null,
-          stockQuantity: inv ? inv.stockQuantity : null,
-          orderCount,
-          totalQty,
-          channels: new Set(channel ? [channel] : []),
-          sampleOrderSkus: new Set(rawOrderSku ? [rawOrderSku] : []),
-        });
       }
     }
 
@@ -1408,6 +1601,8 @@ export class AnalyticsService {
     combinedIncomeCount: number;
     estimatedNetProfitSubtotal: number | null;
     estimatedNetProfitCount: number;
+    missingCogsIncomeSubtotal: number | null;
+    missingCogsIncomeCount: number;
     byChannelCatalog: Record<
       string,
       {
@@ -1439,7 +1634,7 @@ export class AnalyticsService {
       return channelStats[ch];
     };
 
-    const activeOrdersNeedingCatalog: Array<{ key: string; id: string; shopId: string; status: string }> = [];
+    const activeOrdersNeedingCatalog: Array<{ key: string; id: string; channel: string; shopId: string; status: string }> = [];
     for (const r of cohortRows) {
       const status = String(r.status || '').toUpperCase();
       const key = `${r.channel}:${r.shop_id}:${r.order_sn}`;
@@ -1448,15 +1643,24 @@ export class AnalyticsService {
       if (snap !== null) {
         byOrderKey.set(key, { cogsVnd: snap, source: 'SNAPSHOT' });
       } else {
-        activeOrdersNeedingCatalog.push({ key, id: String(r.id || ''), shopId: String(r.shop_id || ''), status });
+        activeOrdersNeedingCatalog.push({
+          key,
+          id: String(r.id || ''),
+          channel: String(r.channel || '').trim().toLowerCase(),
+          shopId: String(r.shop_id || '').trim(),
+          status,
+        });
       }
     }
 
     if (activeOrdersNeedingCatalog.length > 0) {
       try {
         const orderIds = Array.from(new Set(activeOrdersNeedingCatalog.map((o) => o.id).filter(Boolean)));
-        const itemsByOrderId = new Map<string, Array<{ rawSku: string; sku: string; qty: number }>>();
-        const allNormSkus = new Set<string>();
+        const hasMktCols = await hasOrderItemsMarketplaceCols(db);
+        const itemsByOrderId = new Map<
+          string,
+          Array<{ rawSku: string; sku: string; qty: number; marketplaceItemId: string; marketplaceVariantId: string }>
+        >();
 
         for (let i = 0; i < orderIds.length; i += 250) {
           const chunk = orderIds.slice(i, i + 250);
@@ -1464,7 +1668,7 @@ export class AnalyticsService {
             (
               await db
                 .prepare(
-                  `SELECT order_id, sku, quantity FROM order_items WHERE order_id IN (SELECT value FROM json_each(?))`
+                  `SELECT order_id, sku, quantity${hasMktCols ? ', marketplace_item_id, marketplace_variant_id' : ''} FROM order_items WHERE order_id IN (SELECT value FROM json_each(?))`
                 )
                 .bind(JSON.stringify(chunk))
                 .all()
@@ -1472,11 +1676,18 @@ export class AnalyticsService {
           for (const it of itemRows) {
             const oid = String(it?.order_id || '');
             const rawSku = String(it?.sku || '').trim();
-            if (!oid || !rawSku) continue;
+            const marketplaceItemId = String(it?.marketplace_item_id || '').trim();
+            const marketplaceVariantId = String(it?.marketplace_variant_id || '').trim();
+            if (!oid || (!rawSku && (!marketplaceItemId || !marketplaceVariantId))) continue;
             const normSku = rawSku.toUpperCase();
-            allNormSkus.add(normSku);
             const list = itemsByOrderId.get(oid) ?? [];
-            list.push({ rawSku, sku: normSku, qty: Math.max(1, Math.round(Number(it?.quantity) || 1)) });
+            list.push({
+              rawSku,
+              sku: normSku,
+              qty: Math.max(1, Math.round(Number(it?.quantity) || 1)),
+              marketplaceItemId,
+              marketplaceVariantId,
+            });
             itemsByOrderId.set(oid, list);
           }
         }
@@ -1492,35 +1703,8 @@ export class AnalyticsService {
           }
         }
 
-        const mapByShopExt = new Map<string, { masterSku: string; ratio: number }>();
-        const hasUnmappedDirect = [...allNormSkus].some((s) => !invCostByNormSku.has(s));
-        if (hasUnmappedDirect) {
-          try {
-            const shopIds = Array.from(new Set(activeOrdersNeedingCatalog.map((o) => o.shopId).filter(Boolean)));
-            if (shopIds.length > 0) {
-              const mapRows =
-                (
-                  await db
-                    .prepare(
-                      `SELECT shop_id, external_sku, master_sku, ratio FROM sku_channel_mappings WHERE shop_id IN (SELECT value FROM json_each(?))`
-                    )
-                    .bind(JSON.stringify(shopIds))
-                    .all()
-                )?.results ?? [];
-              for (const m of mapRows) {
-                const sid = String(m?.shop_id || '').trim();
-                const ext = String(m?.external_sku || '').trim().toUpperCase();
-                const master = String(m?.master_sku || '').trim().toUpperCase();
-                const ratio = Math.max(1, Math.round(Number(m?.ratio) || 1));
-                if (sid && ext && master) {
-                  mapByShopExt.set(`${sid}::${ext}`, { masterSku: master, ratio });
-                }
-              }
-            }
-          } catch {
-            // Mock DB fixtures may omit sku_channel_mappings
-          }
-        }
+        const shopIds = Array.from(new Set(activeOrdersNeedingCatalog.map((o) => o.shopId).filter(Boolean)));
+        const recipeLookup = await loadCatalogRecipeLookup(db, shopIds);
 
         for (const ord of activeOrdersNeedingCatalog) {
           const items = itemsByOrderId.get(ord.id) ?? [];
@@ -1532,22 +1716,48 @@ export class AnalyticsService {
           let allResolved = true;
           const components: CatalogCogsComponent[] = [];
           for (const it of items) {
-            const mapped = mapByShopExt.get(`${ord.shopId}::${it.sku}`);
-            const mappedCost = mapped ? invCostByNormSku.get(mapped.masterSku) : undefined;
-            if (mapped && mappedCost && mappedCost > 0) {
-              const effQty = it.qty * mapped.ratio;
-              const lineCost = Math.round(effQty * mappedCost);
-              totalCogs += lineCost;
-              components.push({
-                sku: it.rawSku,
-                masterSku: mapped.masterSku,
-                quantity: effQty,
-                unitCostVnd: mappedCost,
-                lineCostVnd: lineCost,
-              });
-              continue;
+            const recipeComps = resolveOrderItemRecipeComponents(
+              {
+                channel: ord.channel,
+                shopId: ord.shopId,
+                skuUpper: it.sku,
+                marketplaceItemId: it.marketplaceItemId,
+                marketplaceVariantId: it.marketplaceVariantId,
+              },
+              recipeLookup
+            );
+            if (recipeComps && recipeComps.length > 0) {
+              let compCostSum = 0;
+              let allCompsHaveCost = true;
+              const resolvedComps: CatalogCogsComponent[] = [];
+              for (const comp of recipeComps) {
+                const unitCost = invCostByNormSku.get(comp.masterSku);
+                if (!unitCost || unitCost <= 0) {
+                  allCompsHaveCost = false;
+                  break;
+                }
+                const effQty = it.qty * comp.quantity;
+                const lineCost = Math.round(effQty * unitCost);
+                compCostSum += lineCost;
+                resolvedComps.push({
+                  sku: it.rawSku || comp.masterSku,
+                  masterSku: comp.masterSku,
+                  quantity: effQty,
+                  unitCostVnd: unitCost,
+                  lineCostVnd: lineCost,
+                });
+              }
+              if (allCompsHaveCost) {
+                totalCogs += compCostSum;
+                components.push(...resolvedComps);
+                continue;
+              }
+              if (recipeComps.length > 1) {
+                allResolved = false;
+                break;
+              }
             }
-            const directCost = invCostByNormSku.get(it.sku);
+            const directCost = it.sku ? invCostByNormSku.get(it.sku) : undefined;
             if (directCost && directCost > 0) {
               const lineCost = Math.round(it.qty * directCost);
               totalCogs += lineCost;
@@ -1582,6 +1792,8 @@ export class AnalyticsService {
     let combCount = 0;
     let profitSum = 0;
     let profitCount = 0;
+    let missingCogsIncomeSum = 0;
+    let missingCogsIncomeCount = 0;
 
     for (const r of cohortRows) {
       const ch = String(r.channel || 'unknown');
@@ -1615,6 +1827,9 @@ export class AnalyticsService {
             cs.profitSum += p;
             cs.profitCount++;
           }
+        } else if (effectiveIncome !== null) {
+          missingCogsIncomeSum += effectiveIncome;
+          missingCogsIncomeCount++;
         }
       }
     }
@@ -1643,6 +1858,8 @@ export class AnalyticsService {
       combinedIncomeCount: combCount,
       estimatedNetProfitSubtotal: profitCount > 0 ? profitSum : null,
       estimatedNetProfitCount: profitCount,
+      missingCogsIncomeSubtotal: missingCogsIncomeCount > 0 ? missingCogsIncomeSum : null,
+      missingCogsIncomeCount,
       byChannelCatalog,
     };
   }
@@ -1695,7 +1912,11 @@ export class AnalyticsService {
       const fromSql = `FROM orders o ${finance.join} WHERE ${where.join(' AND ')}`;
       const agg = scopeSql.empty ? null : await db.prepare(`SELECT COUNT(o.id) total_orders,
         SUM(o.total_amount) total_gmv,
-        SUM(CASE WHEN o.status IN ('CANCELLED','CANCELED','IN_CANCEL','RETURNED','REFUNDED') THEN 1 ELSE 0 END) cancelled_orders,
+        SUM(CASE WHEN o.status NOT IN ${NON_FULFILLMENT_SQL_LIST} THEN o.total_amount ELSE 0 END) active_gmv,
+        SUM(CASE WHEN o.status IN ${NON_FULFILLMENT_SQL_LIST} THEN o.total_amount ELSE 0 END) cancelled_gmv,
+        SUM(CASE WHEN o.status NOT IN ${NON_FULFILLMENT_SQL_LIST} THEN 1 ELSE 0 END) sold_orders,
+        SUM(CASE WHEN o.status IN ${NON_FULFILLMENT_SQL_LIST} THEN 1 ELSE 0 END) cancelled_orders,
+        SUM(CASE WHEN o.status IN ${RETURNED_STATUS_SQL_LIST} THEN 1 ELSE 0 END) returned_orders,
         SUM(CASE WHEN o.total_amount IS NULL OR o.total_amount=0 THEN 1 ELSE 0 END) missing_price_count,
         ${finance.aggregates} ${fromSql}`).bind(...binds).first();
       const totalOrders = Number(agg?.total_orders ?? 0);
@@ -1722,7 +1943,12 @@ export class AnalyticsService {
         catalogSummary.estimatedNetProfitSubtotal
       );
       const summary = {
-        totalOrders, totalGmv: Number(agg?.total_gmv ?? 0), tab, netRevenue: null, ...money,
+        totalOrders, totalGmv: Number(agg?.total_gmv ?? 0),
+        activeGmv: Number(agg?.active_gmv ?? 0),
+        cancelledGmv: Number(agg?.cancelled_gmv ?? 0),
+        soldOrdersCount: Number(agg?.sold_orders ?? 0),
+        returnedOrdersCount: Number(agg?.returned_orders ?? 0),
+        tab, netRevenue: null, ...money,
         catalogCogsSubtotal: catalogSummary.catalogCogsSubtotal,
         catalogCogsCount: catalogSummary.catalogCogsCount,
         activeNonCancelledOrdersCount: catalogSummary.activeNonCancelledOrdersCount,
@@ -1731,6 +1957,8 @@ export class AnalyticsService {
         combinedIncomeCount: catalogSummary.combinedIncomeCount,
         estimatedNetProfitSubtotal: opsOverlay.estimatedNetProfitSubtotal,
         estimatedNetProfitCount: catalogSummary.estimatedNetProfitCount,
+        estimatedNetProfitMissingCogsIncomeSubtotal: catalogSummary.missingCogsIncomeSubtotal,
+        estimatedNetProfitMissingCogsCount: catalogSummary.missingCogsIncomeCount,
         configuredOperatingCosts: opsOverlay.configuredOperatingCosts,
         configuredOperatingCostsSubtotal: opsOverlay.configuredOperatingCostsSubtotal,
         effectiveOperatingCostsSubtotal: opsOverlay.effectiveOperatingCostsSubtotal,
@@ -1744,9 +1972,14 @@ export class AnalyticsService {
         ...(!scopeSql.empty && !sourceProjection ? { migrationWarning: 'MIGRATION_0017_REQUIRED' } : {}),
       };
       const tsRows = scopeSql.empty ? [] : (await db.prepare(`SELECT ((o.created_at + ${VIETNAM_UTC_OFFSET_MS}) / ${DAY_MS}) day_bucket, COUNT(o.id) orders,
-        SUM(o.total_amount) gmv, ${finance.aggregates} ${fromSql} GROUP BY day_bucket ORDER BY day_bucket ASC`).bind(...binds).all())?.results ?? [];
-      const timeSeries = tsRows.map((r:any) => ({ date: formatVnDate(Number(r.day_bucket)*DAY_MS-VIETNAM_UTC_OFFSET_MS), orders:Number(r.orders), gmv:Number(r.gmv ?? 0), profit:financialCoverage(r,Number(r.orders)).netProfit, ...financialCoverage(r, Number(r.orders)) }));
+        SUM(o.total_amount) gmv,
+        SUM(CASE WHEN o.status NOT IN ${NON_FULFILLMENT_SQL_LIST} THEN o.total_amount ELSE 0 END) active_gmv,
+        SUM(CASE WHEN o.status NOT IN ${NON_FULFILLMENT_SQL_LIST} THEN 1 ELSE 0 END) sold_orders,
+        ${finance.aggregates} ${fromSql} GROUP BY day_bucket ORDER BY day_bucket ASC`).bind(...binds).all())?.results ?? [];
+      const timeSeries = tsRows.map((r:any) => ({ date: formatVnDate(Number(r.day_bucket)*DAY_MS-VIETNAM_UTC_OFFSET_MS), orders:Number(r.orders), soldOrdersCount:Number(r.sold_orders ?? 0), gmv:Number(r.gmv ?? 0), activeGmv:Number(r.active_gmv ?? 0), profit:financialCoverage(r,Number(r.orders)).netProfit, ...financialCoverage(r, Number(r.orders)) }));
       const chRows = scopeSql.empty ? [] : (await db.prepare(`SELECT o.channel, COUNT(o.id) orders, SUM(o.total_amount) gmv,
+        SUM(CASE WHEN o.status NOT IN ${NON_FULFILLMENT_SQL_LIST} THEN o.total_amount ELSE 0 END) active_gmv,
+        SUM(CASE WHEN o.status NOT IN ${NON_FULFILLMENT_SQL_LIST} THEN 1 ELSE 0 END) sold_orders,
         ${finance.aggregates} ${fromSql} GROUP BY o.channel ORDER BY gmv DESC`).bind(...binds).all())?.results ?? [];
       const byChannel = chRows.map((r:any) => {
         const chName = String(r.channel ?? 'unknown');
@@ -1758,7 +1991,7 @@ export class AnalyticsService {
           estimatedNetProfitSubtotal: null,
           estimatedNetProfitCount: 0,
         };
-        return { channel: chName, orders: Number(r.orders), gmv: Number(r.gmv ?? 0), ...financialCoverage(r, Number(r.orders)), ...catCh };
+        return { channel: chName, orders: Number(r.orders), soldOrdersCount: Number(r.sold_orders ?? 0), gmv: Number(r.gmv ?? 0), activeGmv: Number(r.active_gmv ?? 0), ...financialCoverage(r, Number(r.orders)), ...catCh };
       });
       return {range,...summary,timeSeries,byChannel,summary,channels:byChannel,timeline:timeSeries};
     });
@@ -1988,7 +2221,7 @@ export class AnalyticsService {
       actualIncome:sourceManaged?numberOrNull(row.actual_income_vnd):null,
       incomeProvenance:sourceManaged?'SOURCE_EVENT':'MISSING_SOURCE',revision,
       lastSettlementEventAt:sourceManaged?Number(row.finance_event_at):null,
-      details,estimatedDetails,feeSignConvention:'SIGNED_SELLER_VND',buyerPaid:numberOrNull(row.buyer_amount),
+      details,estimatedDetails,pureTotalFees:normalizePlatformOnlyTotalFees(sourceManaged?details:(estimatedDetails??details)).totalFees,feeSignConvention:'SIGNED_SELLER_VND',buyerPaid:numberOrNull(row.buyer_amount),
       estimatedIncome:!sourceManaged && !['CANCELLED','CANCELED','IN_CANCEL','RETURNED','REFUNDED'].includes(row.status)?numberOrNull(row.estimate_amount):null,
       buyerObservation:row.buyer_ref?{amountVnd:numberOrNull(row.buyer_amount),sourceRef:row.buyer_ref,observedAt:Number(row.buyer_at),revision:Number(row.buyer_revision)+1}:null,
       estimateObservation:row.estimate_ref?{amountVnd:numberOrNull(row.estimate_amount),sourceRef:row.estimate_ref,observedAt:Number(row.estimate_at),revision:Number(row.estimate_revision)+1}:null,
@@ -2011,6 +2244,10 @@ export class AnalyticsService {
       const finance = financeReportSql(sourceProjection);
       const where = ['o.created_at >= ?', 'o.created_at < ?', ...scopeSql.clauses, ...settlementPredicates(tab, sourceProjection)];
       const agg = scopeSql.empty ? null : await db.prepare(`SELECT COUNT(o.id) total_orders, SUM(o.total_amount) gmv_amount,
+        SUM(CASE WHEN o.status NOT IN ${NON_FULFILLMENT_SQL_LIST} THEN o.total_amount ELSE 0 END) active_gmv,
+        SUM(CASE WHEN o.status IN ${NON_FULFILLMENT_SQL_LIST} THEN o.total_amount ELSE 0 END) cancelled_gmv,
+        SUM(CASE WHEN o.status NOT IN ${NON_FULFILLMENT_SQL_LIST} THEN 1 ELSE 0 END) sold_orders,
+        SUM(CASE WHEN o.status IN ${NON_FULFILLMENT_SQL_LIST} THEN 1 ELSE 0 END) cancelled_orders,
         SUM(CASE WHEN o.total_amount IS NULL OR o.total_amount=0 THEN 1 ELSE 0 END) missing_price_count,
         ${finance.aggregates}, ${finance.detailAggregates} FROM orders o ${finance.join} WHERE ${where.join(' AND ')}`).bind(range.fromEpochMs,range.toEpochMsExclusive,...scopeSql.binds).first();
       const totalOrders = Number(agg?.total_orders ?? 0);
@@ -2031,12 +2268,19 @@ export class AnalyticsService {
       const estAcc = Object.fromEntries(
         SOURCE_DETAIL_ENTRIES.map(([key]) => [key, { sum: 0, count: 0 }])
       ) as Record<SourceDetailField, { sum: number; count: number }>;
+      let pureEstFeesSum = 0;
+      let pureEstFeesCount = 0;
       for (const r of cohortRows) {
         const st = String(r.status || '').toUpperCase();
         const isSettledRow = numberOrNull(r.actual_income_vnd) !== null;
         if (isSettledRow || NON_FULFILLMENT_STATUSES.has(st)) continue;
         const parsedEst = parseEstimatedBreakdownRef(r.est_breakdown_ref);
         if (!parsedEst) continue;
+        const pureEstFee = normalizePlatformOnlyTotalFees(parsedEst).totalFees;
+        if (pureEstFee !== null && Number.isSafeInteger(pureEstFee)) {
+          pureEstFeesSum += pureEstFee;
+          pureEstFeesCount += 1;
+        }
         for (const [key] of SOURCE_DETAIL_ENTRIES) {
           const val = parsedEst[key];
           if (val !== null && val !== undefined && Number.isSafeInteger(val)) {
@@ -2045,6 +2289,19 @@ export class AnalyticsService {
           }
         }
       }
+      const pureSettledFeesOrders = Number(agg?.pure_source_fees_count ?? 0);
+      const pureSettledFeesSubtotal = pureSettledFeesOrders > 0 ? numberOrNull(agg?.pure_source_fees_subtotal) : null;
+      const pureEstFeesSubtotal = pureEstFeesCount > 0 ? pureEstFeesSum : null;
+      const pureTotalKnown = pureSettledFeesOrders + pureEstFeesCount;
+      const purePlatformFees = {
+        subtotal: pureTotalKnown > 0 ? (pureSettledFeesSubtotal ?? 0) + (pureEstFeesSubtotal ?? 0) : null,
+        knownOrders: pureTotalKnown,
+        settledSubtotal: pureSettledFeesSubtotal,
+        settledOrders: pureSettledFeesOrders,
+        estimatedSubtotal: pureEstFeesSubtotal,
+        estimatedOrders: pureEstFeesCount,
+        missingOrders: Math.max(0, totalOrders - pureTotalKnown),
+      };
       const estimatedBreakdown = Object.fromEntries(
         SOURCE_DETAIL_ENTRIES.map(([key]) => {
           const { sum, count } = estAcc[key];
@@ -2094,6 +2351,11 @@ export class AnalyticsService {
       );
       return {
         range,tab,totalOrders,gmvAmount:Number(agg?.gmv_amount ?? 0),
+        activeGmv: Number(agg?.active_gmv ?? 0),
+        cancelledGmv: Number(agg?.cancelled_gmv ?? 0),
+        soldOrdersCount: Number(agg?.sold_orders ?? 0),
+        cancelledOrders: Number(agg?.cancelled_orders ?? 0),
+        purePlatformFees,
         ...Object.fromEntries(SOURCE_DETAIL_ENTRIES.map(([key])=>[key,sourceBreakdown[key].amount])),
         sourceBreakdown, estimatedBreakdown, combinedBreakdown, feeSignConvention:'SIGNED_SELLER_VND',
         feeProvenance: sourceBreakdown.totalFees.knownOrders>0 ? (sourceBreakdown.totalFees.missingOrders===0?'SOURCE_EVENT':'PARTIAL_SOURCE_EVENT') : 'MISSING_SOURCE_FEE_BREAKDOWN',
@@ -2106,6 +2368,8 @@ export class AnalyticsService {
         combinedIncomeCount: catalogSummary.combinedIncomeCount,
         estimatedNetProfitSubtotal: opsOverlay.estimatedNetProfitSubtotal,
         estimatedNetProfitCount: catalogSummary.estimatedNetProfitCount,
+        estimatedNetProfitMissingCogsIncomeSubtotal: catalogSummary.missingCogsIncomeSubtotal,
+        estimatedNetProfitMissingCogsCount: catalogSummary.missingCogsIncomeCount,
         configuredOperatingCosts: opsOverlay.configuredOperatingCosts,
         configuredOperatingCostsSubtotal: opsOverlay.configuredOperatingCostsSubtotal,
         effectiveOperatingCostsSubtotal: opsOverlay.effectiveOperatingCostsSubtotal,

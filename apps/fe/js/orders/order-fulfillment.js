@@ -1120,14 +1120,14 @@
             <div style="font-size:11.5px; font-weight:700; color:#475569; margin-bottom:4px;">${isSettled ? '📋 Các khoản khấu trừ sàn (14 chỉ số nguồn):' : '📋 Chi tiết phí & trợ giá ước tính từ sàn (14 chỉ số):'}</div>
             <table class="r35-table" style="font-size:11px; width:100%; max-width:100%; min-width:0; box-sizing:border-box; table-layout:fixed;">
               <tbody>
-                ${detailEntries.map(([k, v]) => `
+                ${detailEntries.map(([k, rawV]) => ((v) => `
                   <tr>
                     <td style="color:#334155; width:65%; overflow-wrap:break-word; word-break:break-word;">${escapeHtml(feeLabels[k] || k)}</td>
                     <td style="text-align:right; font-weight:600; color:${v < 0 ? '#dc2626' : (v > 0 ? '#16a34a' : '#475569')}; width:35%; overflow-wrap:break-word; word-break:break-word;">
                       ${formatFinanceSignedVnd(v)}
                     </td>
                   </tr>
-                `).join('')}
+                `)(k === 'totalFees' && d.pureTotalFees !== null && d.pureTotalFees !== undefined ? d.pureTotalFees : rawV)).join('')}
               </tbody>
             </table>
           </div>

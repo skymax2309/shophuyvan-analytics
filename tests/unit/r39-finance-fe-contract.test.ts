@@ -1365,4 +1365,118 @@ describe('R39 Finance Frontend Contract & Elimination of Obsolete Manual Settlem
     assert.ok(desk.rootEl.innerHTML.includes('-9.000'));
     assert.equal(desk.rootEl.innerHTML.includes('đơn ước tính'), false, 'SETTLED desktop subtitle must stay strictly settled-only');
   });
+
+  it('TC-FE-14: displays activeGmv/soldOrdersCount/cancelledOrders, uses purePlatformFees on #cf-totalFees, and keeps Mobile 0-<table> + order detail parity', async () => {
+    const runS1ParityHarness = async (viewportWidth: number) => {
+      const rootEl = { id: 'sales-report-dynamic-root', className: '', innerHTML: '' };
+      const win: any = {
+        innerWidth: viewportWidth,
+        localStorage: { getItem: () => 'fake-token' },
+        __OMIHUB_LIVE_STATE__: { shops: [{ shop_id: 'sp_1', channel: 'shopee', shop_name: 'Shopee 1' }] },
+        omihubLiveApi: {
+          async request(_m: string, reqPath: string, opts?: any) {
+            const tab = opts?.query?.tab || 'ALL';
+            if (reqPath.includes('/overview')) {
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: {
+                    totalOrders: 5,
+                    totalGmv: 900000,
+                    activeGmv: 650000,
+                    cancelledGmv: 250000,
+                    soldOrdersCount: 4,
+                    cancelledOrders: 1,
+                    actualIncomeSubtotal: 150000,
+                    estimatedIncomeSubtotal: tab === 'SETTLED' ? null : 380000,
+                    combinedIncomeSubtotal: tab === 'SETTLED' ? 150000 : 530000,
+                    combinedIncomeCount: tab === 'SETTLED' ? 1 : 4,
+                    catalogCogsSubtotal: 200000,
+                    catalogCogsCount: 3,
+                    activeNonCancelledOrdersCount: 4,
+                    estimatedNetProfitSubtotal: 250000,
+                    estimatedNetProfitCount: 3,
+                    estimatedNetProfitMissingCogsIncomeSubtotal: 80000,
+                    estimatedNetProfitMissingCogsCount: 1,
+                    coverage: { totalOrders: 5, actualIncomeCount: 1, estimatedIncomeCount: tab === 'SETTLED' ? 0 : 3, missingActualIncomeCount: tab === 'SETTLED' ? 0 : 3, missingCogsCount: 1 },
+                  },
+                },
+              };
+            }
+            if (reqPath.includes('/cashflow')) {
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: {
+                    totalOrders: tab === 'SETTLED' ? 1 : 5,
+                    gmvAmount: tab === 'SETTLED' ? 200000 : 900000,
+                    activeGmv: tab === 'SETTLED' ? 200000 : 650000,
+                    cancelledGmv: tab === 'SETTLED' ? 0 : 250000,
+                    soldOrdersCount: tab === 'SETTLED' ? 1 : 4,
+                    cancelledOrders: tab === 'SETTLED' ? 0 : 1,
+                    purePlatformFees: {
+                      subtotal: -12000,
+                      knownOrders: 4,
+                      settledSubtotal: -5000,
+                      settledOrders: 1,
+                      estimatedSubtotal: -7000,
+                      estimatedOrders: 3,
+                      missingOrders: 1,
+                    },
+                    sourceBreakdown: { totalFees: { subtotal: -99000, knownOrders: 1, missingOrders: 0 } },
+                    estimatedBreakdown: { totalFees: { subtotal: -88000, knownOrders: 3, missingOrders: 1 } },
+                    combinedBreakdown: { totalFees: { subtotal: -187000, knownOrders: 4, settledOrders: 1, estimatedOrders: 3, missingOrders: 1 } },
+                    coverage: { totalOrders: 5, actualIncomeCount: 1, estimatedIncomeCount: tab === 'SETTLED' ? 0 : 3, missingActualIncomeCount: 4, missingCogsCount: 1 },
+                  },
+                },
+              };
+            }
+            return { ok: true, status: 200, json: { success: true, data: { total: 0, limit: 15, offset: 0, hasMore: false, items: [] } } };
+          },
+        },
+      };
+      win.window = win;
+      vm.runInNewContext(salesJs, {
+        window: win,
+        globalThis: win,
+        document: {
+          readyState: 'complete',
+          getElementById: (id: string) => (id === 'sales-report-dynamic-root' ? rootEl : null),
+          createElement: () => ({ id: '', className: '', innerHTML: '', style: {}, setAttribute() {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {} }),
+          querySelectorAll: () => [],
+          body: { appendChild() {} },
+          addEventListener: () => {},
+        },
+        URL,
+        URLSearchParams,
+        setTimeout,
+        clearTimeout,
+      });
+      await win.OmiHubSalesReport.refresh();
+      return { win, rootEl };
+    };
+
+    const mob = await runS1ParityHarness(390);
+    assert.ok(mob.rootEl.innerHTML.includes('650.000'), 'Mobile metric-revenue must display activeGmv (650.000)');
+    assert.equal(mob.rootEl.innerHTML.includes('900.000'), false, 'Mobile metric-revenue must NOT use cancelled-inflated totalGmv (900.000)');
+    assert.equal(/<table\b/i.test(mob.rootEl.innerHTML), false, 'Mobile overview must keep 0 <table>');
+    await mob.win.OmiHubSalesReport.setMobileSection('cashflow');
+    assert.equal(/<table\b/i.test(mob.rootEl.innerHTML), false, 'Mobile cashflow must keep 0 <table>');
+    assert.ok(mob.rootEl.innerHTML.includes('-12.000') && mob.rootEl.innerHTML.includes('(ƯT)'), 'Mobile cashflow must display normalized purePlatformFees (-12.000)');
+    await mob.win.OmiHubSalesReport.setSettlementTab('SETTLED');
+    assert.ok(mob.rootEl.innerHTML.includes('-5.000'), 'Mobile SETTLED tab must use purePlatformFees.settledSubtotal (-5.000)');
+
+    const desk = await runS1ParityHarness(1366);
+    assert.ok(desk.rootEl.innerHTML.includes('650.000'), 'Desktop must display activeGmv (650.000)');
+    assert.ok(desk.rootEl.innerHTML.includes('Chưa tính 80.000 ₫ thiếu vốn'), 'Desktop estimated profit must show transparent missing-COGS income note');
+    assert.ok(desk.rootEl.innerHTML.includes('-12.000') && desk.rootEl.innerHTML.includes('(ƯT)'));
+    await desk.win.OmiHubSalesReport.setSettlementTab('SETTLED');
+    assert.ok(desk.rootEl.innerHTML.includes('-5.000'), 'Desktop SETTLED tab must use purePlatformFees.settledSubtotal (-5.000)');
+
+    assert.ok(fulfillJs.includes("k === 'totalFees' && d.pureTotalFees"), 'order-fulfillment.js must prefer d.pureTotalFees for totalFees display');
+  });
 });

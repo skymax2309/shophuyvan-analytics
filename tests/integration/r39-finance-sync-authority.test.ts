@@ -2782,5 +2782,163 @@ describe('R39 Finance Authority & Channel Sync Integration Suite', () => {
         rawDb.close();
       }
     });
+
+    it('Slice 1 Report Parity: separates Shopee pureTotalFees/purePlatformFees from tax/shipping, excludes cancelled from activeGmv, and resolves multi-component combo recipes', async () => {
+      const rawDb = buildTestDb();
+      try {
+        const now = Date.now();
+        const encKey = await encryptSecret('sp_s1_key_secret_123', MASTER_KEY);
+        const encTok = await encryptSecret('sp_s1_tok_secret_456', MASTER_KEY);
+        const encRef = await encryptSecret('sp_s1_ref_secret_789', MASTER_KEY);
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, environment, partner_id, partner_key, access_token, refresh_token, token_expire_at, created_at, updated_at) VALUES
+            ('sh_s1_sp', 'shop_s1_sp', 'shopee', 'Shopee S1', 'ACTIVE', 'live', '2001001', '${encKey}', '${encTok}', '${encRef}', ${now + 86400000}, ${now}, ${now});
+          INSERT INTO inventory (id, sku, barcode, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, cost_price, selling_price, updated_at) VALUES
+            ('inv_s1_a', 'COMP_A', NULL, 'Loi loc A', 'A1', 50, 0, 5, 10000, 30000, ${now}),
+            ('inv_s1_b', 'COMP_B', NULL, 'Loi loc B', 'A2', 50, 0, 5, 15000, 40000, ${now}),
+            ('inv_s1_c', 'COMP_C_NOCOST', NULL, 'Phu kien chua gia von', 'A3', 50, 0, 5, 0, 20000, ${now});
+          INSERT INTO inventory_catalog_variants (channel, shop_id, item_id, variant_id, content_json, changed_at, last_seen_revision, retired_at) VALUES
+            ('shopee', 'shop_s1_sp', 'combo_item_1', 'v_combo_1', '{"externalSku":"COMBO_EXT_1"}', ${now}, 1, NULL),
+            ('shopee', 'shop_s1_sp', 'combo_item_2', 'v_combo_2', '{"externalSku":"COMBO_MISSING"}', ${now}, 1, NULL);
+          INSERT INTO inventory_variant_recipe_versions (id, channel, shop_id, item_id, variant_id, version, operation_id, created_by, created_at) VALUES
+            ('rv_1', 'shopee', 'shop_s1_sp', 'combo_item_1', 'v_combo_1', 1, 'op_rv_1', 'adm', ${now}),
+            ('rv_2', 'shopee', 'shop_s1_sp', 'combo_item_2', 'v_combo_2', 1, 'op_rv_2', 'adm', ${now});
+          INSERT INTO inventory_active_recipe_versions (channel, shop_id, item_id, variant_id, recipe_version_id) VALUES
+            ('shopee', 'shop_s1_sp', 'combo_item_1', 'v_combo_1', 'rv_1'),
+            ('shopee', 'shop_s1_sp', 'combo_item_2', 'v_combo_2', 'rv_2');
+          INSERT INTO inventory_variant_recipe_components (recipe_version_id, master_sku, quantity) VALUES
+            ('rv_1', 'COMP_A', 2),
+            ('rv_1', 'COMP_B', 1),
+            ('rv_2', 'COMP_A', 1),
+            ('rv_2', 'COMP_C_NOCOST', 1);
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_s1_1', 'shop_s1_sp', 'SP_S1_SETTLED', 'shopee', 'COMPLETED', 'DA_GIAO', 120000, 'VND', ${now - 90_000}, ${now - 90_000}),
+            ('ord_s1_2', 'shop_s1_sp', 'SP_S1_EST', 'shopee', 'IN_TRANSIT', 'DA_GUI_HANG', 80000, 'VND', ${now - 60_000}, ${now - 60_000}),
+            ('ord_s1_3', 'shop_s1_sp', 'SP_S1_CANCEL', 'shopee', 'CANCELLED', 'HUY', 500000, 'VND', ${now - 30_000}, ${now - 30_000});
+          INSERT INTO order_items (id, order_id, order_sn, sku, item_name, quantity, price, created_at) VALUES
+            ('oi_s1_1', 'ord_s1_1', 'SP_S1_SETTLED', 'COMBO_EXT_1', 'Combo Bo 2+1', 1, 120000, ${now - 90_000}),
+            ('oi_s1_2', 'ord_s1_2', 'SP_S1_EST', 'COMBO_MISSING', 'Combo Thieu Von', 1, 80000, ${now - 60_000}),
+            ('oi_s1_3', 'ord_s1_3', 'SP_S1_CANCEL', 'COMP_A', 'Don huy', 5, 100000, ${now - 30_000});
+        `);
+        const d1Compat = createD1(rawDb);
+        const analyticsSvc = new AnalyticsService();
+
+        // Pre-seed SP_S1_SETTLED with legacy double-counted source_total_fees_vnd (-17500 = fees -15000 + tax -1500 + ship -1000)
+        await analyticsSvc.recordSourceSettlementEvent(d1Compat, {
+          channel: 'shopee',
+          shopId: 'shop_s1_sp',
+          orderSn: 'SP_S1_SETTLED',
+          sourceEventId: 'ev_s1_legacy_1',
+          sourceDigest: 'd'.repeat(64),
+          sourceRef: 'shopee_payout:SP_S1_SETTLED',
+          eventKind: 'INITIAL_SETTLEMENT',
+          amountVnd: 102500,
+          occurredAt: now - 10_000,
+          expectedRevision: 0,
+          scopeShopIds: ['shop_s1_sp'],
+          details: { fixedFee: -6000, serviceFee: -5000, paymentFee: -4000, vat: -1000, pit: -500, taxWithheld: -1500, shipping: -1000, totalFees: -17500 },
+        });
+
+        // Sync SP_S1_EST via Shopee escrow breakdown — extractShopeeEscrowBreakdown must separate tax & shipping out of totalFees
+        const mockFetcher: typeof fetch = async (url) => {
+          const u = new URL(url.toString());
+          if (u.pathname.includes('/api/v2/payment/get_escrow_list')) {
+            return new Response(JSON.stringify({ error: '', response: { more: false, escrow_list: [] } }), { status: 200 });
+          }
+          if (u.pathname.includes('/api/v2/payment/get_escrow_detail')) {
+            return new Response(JSON.stringify({
+              error: '',
+              response: {
+                order_income: {
+                  escrow_amount: 64000,
+                  buyer_total_amount: 80000,
+                  commission_fee: 4000,
+                  service_fee: 3000,
+                  seller_transaction_fee: 2000,
+                  withholding_vat_tax: 800,
+                  withholding_pit_tax: 400,
+                  final_shipping_fee: -1000,
+                },
+              },
+            }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ error: '', response: {} }), { status: 200 });
+        };
+
+        const finSvc = new FinanceSyncService({
+          analyticsService: analyticsSvc,
+          shopeeConnector: new ShopeeConnector(mockFetcher),
+          credentialsService: new ShopCredentialsService(MASTER_KEY),
+        });
+        const syncRes = await finSvc.syncShopFinance(d1Compat, {
+          shopId: 'shop_s1_sp',
+          channel: 'shopee',
+          preset: '7d',
+          limit: 20,
+          skipExistingSettled: true,
+          skipPermissionProbe: true,
+          includePendingEstimates: true,
+          scopeShopIds: ['shop_s1_sp'],
+        });
+        assert.equal(syncRes.estimatedSyncedCount, 1);
+
+        const adminToken = await issueToken('ADMIN', ['*'], 'adm_s1');
+        const env = { DB: d1Compat, OMIHUB_JWT_SECRET: JWT_SECRET, OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY };
+
+        const ovRes = await app.request('/api/v1/analytics/overview?preset=7d&shopId=shop_s1_sp&tab=ALL', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(ovRes.status, 200);
+        const ov = ((await ovRes.json()) as any).data;
+        assert.equal(ov.netRevenue, null);
+        assert.equal(ov.totalGmv, 700000);
+        assert.equal(ov.activeGmv, 200000, 'activeGmv must exclude cancelled order (500,000)');
+        assert.equal(ov.cancelledGmv, 500000);
+        assert.equal(ov.soldOrdersCount, 2);
+        assert.equal(ov.cancelledOrders, 1);
+        assert.equal(ov.catalogCogsSubtotal, 35000, 'Combo 2x10,000 + 1x15,000 must resolve 35,000');
+        assert.equal(ov.catalogCogsCount, 1);
+        assert.equal(ov.estimatedNetProfitSubtotal, 67500, 'Settled income 102,500 - Combo COGS 35,000');
+        assert.equal(ov.estimatedNetProfitMissingCogsIncomeSubtotal, 64000, 'Unresolved combo income (64,000) reported transparently');
+        assert.equal(ov.estimatedNetProfitMissingCogsCount, 1);
+
+        const cfRes = await app.request('/api/v1/analytics/cashflow-breakdown?preset=7d&shopId=shop_s1_sp&tab=ALL', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(cfRes.status, 200);
+        const cf = ((await cfRes.json()) as any).data;
+        assert.equal(cf.activeGmv, 200000);
+        assert.equal(cf.purePlatformFees.settledSubtotal, -15000, 'Legacy settled totalFees (-17500) must normalize to pure fees (-15000)');
+        assert.equal(cf.purePlatformFees.estimatedSubtotal, -9000, 'Fresh Shopee estimate totalFees (-9000) must exclude tax (-1200) and shipping (-1000)');
+        assert.equal(cf.purePlatformFees.subtotal, -24000);
+        assert.equal(cf.estimatedBreakdown.taxWithheld.subtotal, -1200);
+        assert.equal(cf.estimatedBreakdown.shipping.subtotal, -1000);
+
+        const detSettled = ((await (await app.request('/api/v1/analytics/order-finance-detail?channel=shopee&shopId=shop_s1_sp&orderSn=SP_S1_SETTLED', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env)).json()) as any).data;
+        assert.equal(detSettled.pureTotalFees, -15000);
+        assert.equal(detSettled.catalogCogs.amountVnd, 35000);
+        assert.equal(detSettled.catalogCogs.components.length, 2);
+
+        const detEst = ((await (await app.request('/api/v1/analytics/order-finance-detail?channel=shopee&shopId=shop_s1_sp&orderSn=SP_S1_EST', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env)).json()) as any).data;
+        assert.equal(detEst.estimatedDetails.totalFees, -9000, 'extractShopeeEscrowBreakdown must keep pure fees (-9000)');
+        assert.equal(detEst.pureTotalFees, -9000);
+
+        const missRes = await app.request('/api/v1/analytics/missing-cogs-skus?preset=7d&shopId=shop_s1_sp', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(missRes.status, 200);
+        const miss = ((await missRes.json()) as any).data;
+        const missingSkus = (miss.items || []).map((x: any) => x.targetSku);
+        assert.ok(missingSkus.includes('COMP_C_NOCOST'), 'Missing combo component physical SKU COMP_C_NOCOST must surface');
+        assert.equal(missingSkus.includes('COMBO_EXT_1'), false, 'Fully costed combo must NOT appear in missing-cogs list');
+        assert.equal(missingSkus.includes('COMBO_MISSING'), false, 'Partially costed combo must expand to missing component SKU');
+      } finally {
+        rawDb.close();
+      }
+    });
   });
 });

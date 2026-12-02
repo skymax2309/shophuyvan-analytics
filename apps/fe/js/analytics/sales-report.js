@@ -289,6 +289,20 @@
 
   function getCashflowBreakdownEntry(vm, fieldKey) {
     if (!vm) return null;
+    if (fieldKey === 'totalFees' && vm.purePlatformFees && vm.purePlatformFees.knownOrders !== undefined) {
+      if (state.settlementTab === 'SETTLED') {
+        return {
+          subtotal: vm.purePlatformFees.settledSubtotal ?? null,
+          knownOrders: Number(vm.purePlatformFees.settledOrders || 0),
+          estimatedOrders: 0,
+        };
+      }
+      return {
+        subtotal: vm.purePlatformFees.subtotal ?? null,
+        knownOrders: Number(vm.purePlatformFees.knownOrders || 0),
+        estimatedOrders: Number(vm.purePlatformFees.estimatedOrders || 0),
+      };
+    }
     if (state.settlementTab === 'SETTLED') {
       return (vm.sb && vm.sb[fieldKey]) || null;
     }
@@ -570,6 +584,18 @@
     const byChannel = ov.byChannel || ov.channelBreakdown || cf.byChannel || [];
 
     const gmvVal = ov.totalGmv ?? ov.gmv ?? cf.gmvAmount ?? 0;
+    const activeGmvVal = ov.activeGmv ?? cf.activeGmv ?? gmvVal;
+    const cancelledGmvVal = ov.cancelledGmv ?? cf.cancelledGmv ?? 0;
+    const soldOrdersCount =
+      ov.soldOrdersCount !== undefined && ov.soldOrdersCount !== null
+        ? Number(ov.soldOrdersCount)
+        : cf.soldOrdersCount !== undefined && cf.soldOrdersCount !== null
+          ? Number(cf.soldOrdersCount)
+          : Number(totalOrders || 0);
+    const cancelledOrdersCount = Number(ov.cancelledOrders ?? cf.cancelledOrders ?? 0);
+    const purePlatformFees = cf.purePlatformFees || null;
+    const missingCogsIncomeVal =
+      ov.estimatedNetProfitMissingCogsIncomeSubtotal ?? cf.estimatedNetProfitMissingCogsIncomeSubtotal ?? null;
     const buyerPaidVal = cf.buyerPaidSubtotal ?? cf.buyerPaid ?? ov.buyerPaidSubtotal ?? ov.buyerPaid ?? null;
     const actualIncomeVal = cf.actualIncomeSubtotal ?? cf.netPayout ?? ov.actualIncomeSubtotal ?? ov.netPayout ?? null;
     const estimatedIncomeVal = cf.estimatedIncomeSubtotal ?? cf.estimatedIncome ?? ov.estimatedIncomeSubtotal ?? ov.estimatedIncome ?? null;
@@ -604,8 +630,9 @@
     const cb = cf.combinedBreakdown || {};
 
     return {
-      ov, cf, totalOrders, missingPriceCount, unverifiedDateCount, dataQualityStatus,
-      timeSeries, byChannel, gmvVal, buyerPaidVal, actualIncomeVal, estimatedIncomeVal,
+      ov, cf, totalOrders, soldOrdersCount, cancelledOrdersCount, missingPriceCount, unverifiedDateCount, dataQualityStatus,
+      timeSeries, byChannel, gmvVal, activeGmvVal, cancelledGmvVal, purePlatformFees, missingCogsIncomeVal,
+      buyerPaidVal, actualIncomeVal, estimatedIncomeVal,
       cogsVal, sourceOpsVal, configuredOpsVal, configuredOpsMeta, opsVal, actualProfitVal, estimatedProfitVal,
       catalogCogsVal, catalogCogsCount, activeOrdersCount, combinedIncomeVal, combinedIncomeCount,
       lastAutoSyncAt, cov, actualIncomeCount, estimatedIncomeCount,
@@ -800,7 +827,7 @@
 
       <div class="shv-fin-group-card">
         <div class="shv-fin-group-title">Doanh thu & Khuyến mãi</div>
-        ${row('🛒', 'Tiền hàng (GMV)', 'profit-item-goods', escapeHtml(formatVnd(vm.gmvVal)), 'is-bold')}
+        ${row('🛒', 'Tiền hàng đơn bán (GMV)', 'profit-item-goods', escapeHtml(formatVnd(vm.activeGmvVal)), 'is-bold')}
         ${row('🏷️', 'Giảm giá sản phẩm', 'cf-productDiscount', formatCashflowBreakdownVal(vm, 'productDiscount'))}
         ${row('🎟️', 'Voucher của shop', 'cf-shopVoucher', formatCashflowBreakdownVal(vm, 'shopVoucher'))}
         ${row('🎁', 'Voucher sàn trợ giá', 'cf-platformVoucher', formatCashflowBreakdownVal(vm, 'platformVoucher'))}
@@ -861,16 +888,16 @@
           ${renderStatusBadge(vm.dataQualityStatus)}
         </div>
         <div class="shv-fin-hero-foot">
-          <span>Lợi nhuận ước tính: <strong id="metric-estimated-profit" style="color:#475569;">${escapeHtml(vm.estimatedProfitVal !== null ? formatSignedVnd(vm.estimatedProfitVal) : 'Chưa có dữ liệu')}</strong></span>
-          <span>Đơn kỳ này: <strong>${formatNum(vm.totalOrders)}</strong></span>
+          <span>Lợi nhuận ước tính: <strong id="metric-estimated-profit" style="color:#475569;">${escapeHtml(vm.estimatedProfitVal !== null ? formatSignedVnd(vm.estimatedProfitVal) : 'Chưa có dữ liệu')}</strong>${vm.estimatedProfitVal !== null && vm.missingCogsIncomeVal ? ` <span class="shv-fin-muted-val">(chưa tính ${escapeHtml(formatVnd(vm.missingCogsIncomeVal))} thiếu vốn)</span>` : ''}</span>
+          <span>Đơn bán: <strong>${formatNum(vm.soldOrdersCount)}</strong>${vm.cancelledOrdersCount > 0 ? ` · Huỷ ${formatNum(vm.cancelledOrdersCount)}` : ''}</span>
         </div>
       </div>
 
       <div class="shv-fin-kpi-2x2">
         <div class="shv-fin-kpi-card">
-          <div class="shv-fin-kpi-title">Tiền hàng (GMV)</div>
-          <div class="shv-fin-kpi-val r35-num" id="metric-revenue">${escapeHtml(formatVnd(vm.gmvVal))}</div>
-          <div class="shv-fin-kpi-sub">${formatNum(vm.totalOrders)} đơn hàng</div>
+          <div class="shv-fin-kpi-title">Tiền hàng đơn bán (GMV)</div>
+          <div class="shv-fin-kpi-val r35-num" id="metric-revenue">${escapeHtml(formatVnd(vm.activeGmvVal))}</div>
+          <div class="shv-fin-kpi-sub">${formatNum(vm.soldOrdersCount)} đơn bán${vm.cancelledOrdersCount > 0 ? ` · Huỷ ${formatNum(vm.cancelledOrdersCount)} (${escapeHtml(formatVnd(vm.cancelledGmvVal))})` : ''}</div>
         </div>
         <div class="shv-fin-kpi-card">
           <div class="shv-fin-kpi-title">Đã quyết toán</div>
@@ -1299,9 +1326,9 @@
 
         <div class="r35-kpi-grid" style="grid-template-columns:repeat(4, minmax(0, 1fr));gap:12px;margin-bottom:16px;">
           <div class="r35-kpi-box">
-            <div class="r35-kpi-label"><span>Tiền hàng (GMV)</span> <span class="r35-badge r35-badge-pending" style="font-size:10px;">Chưa đối soát</span></div>
-            <div class="r35-kpi-val" id="metric-revenue">${escapeHtml(formatVnd(vm.gmvVal))}</div>
-            <div class="r35-kpi-sub">Tổng tiền hàng đơn hợp lệ</div>
+            <div class="r35-kpi-label"><span>Tiền hàng đơn bán (GMV)</span> <span class="r35-badge r35-badge-pending" style="font-size:10px;">Không tính huỷ</span></div>
+            <div class="r35-kpi-val" id="metric-revenue">${escapeHtml(formatVnd(vm.activeGmvVal))}</div>
+            <div class="r35-kpi-sub">${formatNum(vm.soldOrdersCount)} đơn bán${vm.cancelledOrdersCount > 0 ? ` · Huỷ/hoàn: ${formatNum(vm.cancelledOrdersCount)} (${escapeHtml(formatVnd(vm.cancelledGmvVal))})` : ' hợp lệ'}</div>
           </div>
           <div class="r35-kpi-box">
             <div class="r35-kpi-label"><span>Khách thanh toán</span></div>
@@ -1336,7 +1363,7 @@
           <div class="r35-kpi-box">
             <div class="r35-kpi-label"><span>Lợi nhuận ước tính</span></div>
             <div class="r35-kpi-val" id="metric-estimated-profit" style="color:#475569;">${escapeHtml(estimatedProfitVal !== null ? formatSignedVnd(estimatedProfitVal) : 'Chưa có dữ liệu')}</div>
-            <div class="r35-kpi-sub">Thu về (QT+ƯT) trừ giá vốn SKU</div>
+            <div class="r35-kpi-sub">${estimatedProfitVal !== null ? `Tính ${formatNum(vm.ov.estimatedNetProfitCount ?? vm.cf.estimatedNetProfitCount ?? 0)}/${formatNum(vm.activeOrdersCount || vm.soldOrdersCount)} đơn đủ thu & vốn${vm.missingCogsIncomeVal ? ` · Chưa tính ${escapeHtml(formatVnd(vm.missingCogsIncomeVal))} thiếu vốn` : ''}` : 'Thu về (QT+ƯT) trừ giá vốn SKU'}</div>
           </div>
         </div>
       </div>
@@ -1358,7 +1385,7 @@
           <div class="r35-scroll-x">
             <table class="r35-table" style="font-size:12.5px;">
               <tbody>
-                <tr><td>🛒 <strong>Tiền hàng (GMV)</strong></td><td style="text-align:right;font-weight:700;" id="profit-item-goods">${escapeHtml(formatVnd(vm.gmvVal))}</td></tr>
+                <tr><td>🛒 <strong>Tiền hàng đơn bán (GMV)</strong></td><td style="text-align:right;font-weight:700;" id="profit-item-goods">${escapeHtml(formatVnd(vm.activeGmvVal))}</td></tr>
                 <tr><td>% Giảm giá sản phẩm (productDiscount)</td><td style="text-align:right;color:#d97706;" id="cf-productDiscount">${formatCashflowBreakdownVal(vm, 'productDiscount')}</td></tr>
                 <tr><td>🏷️ Voucher của shop (shopVoucher)</td><td style="text-align:right;color:#d97706;" id="cf-shopVoucher">${formatCashflowBreakdownVal(vm, 'shopVoucher')}</td></tr>
                 <tr><td>🎟️ Voucher sàn trợ giá (platformVoucher)</td><td style="text-align:right;" id="cf-platformVoucher">${formatCashflowBreakdownVal(vm, 'platformVoucher')}</td></tr>
