@@ -1788,119 +1788,122 @@ export class FinanceSyncService {
                   "SELECT event_kind FROM finance_source_events WHERE channel = 'lazada' AND shop_id = ? AND order_sn = ? AND source_event_id = ? LIMIT 1"
                 ).bind(cleanShopId, orderSn, sourceEventId).first<{ event_kind: 'INITIAL_SETTLEMENT' | 'ADJUSTMENT' }>();
 
-                let writeAmountVnd = agg.netAmountVnd;
-                let writeDetails: any = agg.details;
                 let writeOccurredAt = agg.maxOccurredAt;
-                const eventKind: 'INITIAL_SETTLEMENT' | 'ADJUSTMENT' = existingEv
-                  ? existingEv.event_kind
-                  : hasBase
+                if (existingEv) {
+                  // sourceEventId hashes stmtKeyHash + exact sorted lineSignatureHash; avoid recomputing revision-1 self-heal deltas on replay
+                  replayedCount++;
+                } else {
+                  let writeAmountVnd = agg.netAmountVnd;
+                  let writeDetails: any = agg.details;
+                  const eventKind: 'INITIAL_SETTLEMENT' | 'ADJUSTMENT' = hasBase
                     ? 'ADJUSTMENT'
                     : 'INITIAL_SETTLEMENT';
 
-                if (!existingEv && hasBase) {
-                  const priorSameStmtRows = (
-                    await db
-                      .prepare(
-                        `SELECT amount_vnd,
-                                source_product_discount_vnd, source_shop_voucher_vnd, source_platform_voucher_vnd,
-                                source_fixed_fee_vnd, source_service_fee_vnd, source_payment_fee_vnd,
-                                source_affiliate_fee_vnd, source_other_fees_vnd, source_total_fees_vnd,
-                                source_vat_vnd, source_pit_vnd, source_tax_withheld_vnd,
-                                source_shipping_vnd, source_refund_vnd
-                           FROM finance_source_events
-                          WHERE channel = 'lazada' AND shop_id = ? AND order_sn = ? AND source_event_id LIKE ?`
-                      )
-                      .bind(cleanShopId, orderSn, `${stmtPrefix}%`)
-                      .all<Record<string, number | null>>()
-                  )?.results ?? [];
+                  if (hasBase) {
+                    const priorSameStmtRows = (
+                      await db
+                        .prepare(
+                          `SELECT amount_vnd,
+                                  source_product_discount_vnd, source_shop_voucher_vnd, source_platform_voucher_vnd,
+                                  source_fixed_fee_vnd, source_service_fee_vnd, source_payment_fee_vnd,
+                                  source_affiliate_fee_vnd, source_other_fees_vnd, source_total_fees_vnd,
+                                  source_vat_vnd, source_pit_vnd, source_tax_withheld_vnd,
+                                  source_shipping_vnd, source_refund_vnd
+                             FROM finance_source_events
+                            WHERE channel = 'lazada' AND shop_id = ? AND order_sn = ? AND source_event_id LIKE ?`
+                        )
+                        .bind(cleanShopId, orderSn, `${stmtPrefix}%`)
+                        .all<Record<string, number | null>>()
+                    )?.results ?? [];
 
-                  if (priorSameStmtRows.length > 0) {
-                    // Late line posted under an already-synced statement: emit delta only so statement totals never double-count.
-                    let prevAmt = 0;
-                    const sumCol = (col: string) =>
-                      priorSameStmtRows.reduce<number | null>((acc, r) => {
-                        const v = r[col];
-                        return v !== null && v !== undefined ? (acc ?? 0) + Number(v) : acc;
-                      }, null);
-                    for (const r of priorSameStmtRows) prevAmt += Number(r.amount_vnd ?? 0);
-                    writeAmountVnd = agg.netAmountVnd - prevAmt;
-                    const deltaField = (val: number | null, col: string) => {
-                      if (val === null) return null;
-                      const prev = sumCol(col);
-                      return prev === null ? val : val - prev;
-                    };
-                    writeDetails = {
-                      productDiscount: deltaField(agg.details.productDiscount, 'source_product_discount_vnd'),
-                      shopVoucher: deltaField(agg.details.shopVoucher, 'source_shop_voucher_vnd'),
-                      platformVoucher: deltaField(agg.details.platformVoucher, 'source_platform_voucher_vnd'),
-                      fixedFee: deltaField(agg.details.fixedFee, 'source_fixed_fee_vnd'),
-                      serviceFee: deltaField(agg.details.serviceFee, 'source_service_fee_vnd'),
-                      paymentFee: deltaField(agg.details.paymentFee, 'source_payment_fee_vnd'),
-                      affiliateFee: deltaField(agg.details.affiliateFee, 'source_affiliate_fee_vnd'),
-                      otherFees: deltaField(agg.details.otherFees, 'source_other_fees_vnd'),
-                      totalFees: deltaField(agg.details.totalFees, 'source_total_fees_vnd'),
-                      vat: deltaField(agg.details.vat, 'source_vat_vnd'),
-                      pit: deltaField(agg.details.pit, 'source_pit_vnd'),
-                      taxWithheld: deltaField(agg.details.taxWithheld, 'source_tax_withheld_vnd'),
-                      shipping: deltaField(agg.details.shipping, 'source_shipping_vnd'),
-                      refund: deltaField(agg.details.refund, 'source_refund_vnd'),
-                    };
-                  } else {
-                    const priorGroupedEv = await db.prepare(
-                      "SELECT 1 FROM finance_source_events WHERE channel = 'lazada' AND shop_id = ? AND order_sn = ? AND (source_event_id LIKE 'lazada_stmtgrp_%' OR source_event_id LIKE 'lazada_ord_%') LIMIT 1"
-                    ).bind(cleanShopId, orderSn).first();
-                    if (!priorGroupedEv) {
-                      // Self-heal order where earlier ungrouped lazada_stmt_<txNo> collided mid-order
-                      writeAmountVnd = agg.netAmountVnd - Number(finRow!.actual_income_vnd ?? 0);
-                      writeDetails = {
-                        ...(finRow!.source_vat_vnd !== null && agg.details.vat !== null
-                          ? { vat: agg.details.vat - Number(finRow!.source_vat_vnd) }
-                          : {}),
-                        ...(finRow!.source_pit_vnd !== null && agg.details.pit !== null
-                          ? { pit: agg.details.pit - Number(finRow!.source_pit_vnd) }
-                          : {}),
-                        ...(finRow!.source_tax_withheld_vnd !== null && agg.details.taxWithheld !== null
-                          ? { taxWithheld: agg.details.taxWithheld - Number(finRow!.source_tax_withheld_vnd) }
-                          : {}),
+                    if (priorSameStmtRows.length > 0) {
+                      // Late line posted under an already-synced statement: emit delta only so statement totals never double-count.
+                      let prevAmt = 0;
+                      const sumCol = (col: string) =>
+                        priorSameStmtRows.reduce<number | null>((acc, r) => {
+                          const v = r[col];
+                          return v !== null && v !== undefined ? (acc ?? 0) + Number(v) : acc;
+                        }, null);
+                      for (const r of priorSameStmtRows) prevAmt += Number(r.amount_vnd ?? 0);
+                      writeAmountVnd = agg.netAmountVnd - prevAmt;
+                      const deltaField = (val: number | null, col: string) => {
+                        if (val === null) return null;
+                        const prev = sumCol(col);
+                        return prev === null ? val : val - prev;
                       };
+                      writeDetails = {
+                        productDiscount: deltaField(agg.details.productDiscount, 'source_product_discount_vnd'),
+                        shopVoucher: deltaField(agg.details.shopVoucher, 'source_shop_voucher_vnd'),
+                        platformVoucher: deltaField(agg.details.platformVoucher, 'source_platform_voucher_vnd'),
+                        fixedFee: deltaField(agg.details.fixedFee, 'source_fixed_fee_vnd'),
+                        serviceFee: deltaField(agg.details.serviceFee, 'source_service_fee_vnd'),
+                        paymentFee: deltaField(agg.details.paymentFee, 'source_payment_fee_vnd'),
+                        affiliateFee: deltaField(agg.details.affiliateFee, 'source_affiliate_fee_vnd'),
+                        otherFees: deltaField(agg.details.otherFees, 'source_other_fees_vnd'),
+                        totalFees: deltaField(agg.details.totalFees, 'source_total_fees_vnd'),
+                        vat: deltaField(agg.details.vat, 'source_vat_vnd'),
+                        pit: deltaField(agg.details.pit, 'source_pit_vnd'),
+                        taxWithheld: deltaField(agg.details.taxWithheld, 'source_tax_withheld_vnd'),
+                        shipping: deltaField(agg.details.shipping, 'source_shipping_vnd'),
+                        refund: deltaField(agg.details.refund, 'source_refund_vnd'),
+                      };
+                    } else {
+                      const priorGroupedEv = await db.prepare(
+                        "SELECT 1 FROM finance_source_events WHERE channel = 'lazada' AND shop_id = ? AND order_sn = ? AND (source_event_id LIKE 'lazada_stmtgrp_%' OR source_event_id LIKE 'lazada_ord_%') LIMIT 1"
+                      ).bind(cleanShopId, orderSn).first();
+                      if (!priorGroupedEv) {
+                        // Self-heal order where earlier ungrouped lazada_stmt_<txNo> collided mid-order
+                        writeAmountVnd = agg.netAmountVnd - Number(finRow!.actual_income_vnd ?? 0);
+                        writeDetails = {
+                          ...(finRow!.source_vat_vnd !== null && agg.details.vat !== null
+                            ? { vat: agg.details.vat - Number(finRow!.source_vat_vnd) }
+                            : {}),
+                          ...(finRow!.source_pit_vnd !== null && agg.details.pit !== null
+                            ? { pit: agg.details.pit - Number(finRow!.source_pit_vnd) }
+                            : {}),
+                          ...(finRow!.source_tax_withheld_vnd !== null && agg.details.taxWithheld !== null
+                            ? { taxWithheld: agg.details.taxWithheld - Number(finRow!.source_tax_withheld_vnd) }
+                            : {}),
+                        };
+                      }
+                    }
+                    if (finRow!.finance_event_at && writeOccurredAt <= Number(finRow!.finance_event_at)) {
+                      writeOccurredAt = Number(finRow!.finance_event_at) + 1;
                     }
                   }
-                  if (finRow!.finance_event_at && writeOccurredAt <= Number(finRow!.finance_event_at)) {
-                    writeOccurredAt = Number(finRow!.finance_event_at) + 1;
-                  }
-                }
 
-                const refToken = agg.firstTxNo || agg.lineSignatureHash;
-                const sourceRef = `lazada_statement:${refToken}`;
-                const sourceDigest = createHash('sha256')
-                  .update(JSON.stringify({
+                  const refToken = agg.firstTxNo || agg.lineSignatureHash;
+                  const sourceRef = `lazada_statement:${refToken}`;
+                  const sourceDigest = createHash('sha256')
+                    .update(JSON.stringify({
+                      channel: 'lazada',
+                      shopId: cleanShopId,
+                      orderSn,
+                      sourceEventId,
+                      amountVnd: writeAmountVnd,
+                      details: writeDetails,
+                      occurredAt: writeOccurredAt,
+                    }))
+                    .digest('hex');
+
+                  const res = await this.analyticsService.recordSourceSettlementEvent(db, {
                     channel: 'lazada',
                     shopId: cleanShopId,
                     orderSn,
                     sourceEventId,
+                    sourceDigest,
+                    sourceRef,
+                    eventKind,
                     amountVnd: writeAmountVnd,
-                    details: writeDetails,
                     occurredAt: writeOccurredAt,
-                  }))
-                  .digest('hex');
-
-                const res = await this.analyticsService.recordSourceSettlementEvent(db, {
-                  channel: 'lazada',
-                  shopId: cleanShopId,
-                  orderSn,
-                  sourceEventId,
-                  sourceDigest,
-                  sourceRef,
-                  eventKind,
-                  amountVnd: writeAmountVnd,
-                  occurredAt: writeOccurredAt,
-                  expectedRevision,
-                  scopeShopIds: [cleanShopId],
-                  details: writeDetails,
-                  feeTree: agg.feeTree,
-                });
-                if (res.applied) syncedCount++;
-                if (res.replayed) replayedCount++;
+                    expectedRevision,
+                    scopeShopIds: [cleanShopId],
+                    details: writeDetails,
+                    feeTree: agg.feeTree,
+                  });
+                  if (res.applied) syncedCount++;
+                  if (res.replayed) replayedCount++;
+                }
 
                 if (agg.buyerSalesCredit !== null && agg.buyerSalesCredit > 0) {
                   const buyerRow = await db.prepare(

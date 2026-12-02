@@ -3248,6 +3248,19 @@ describe('R39 Finance Authority & Channel Sync Integration Suite', () => {
         assert.equal(healed.finance_revision, 2);
         assert.equal(healed.source_tax_withheld_vnd, -1150);
 
+        // Re-running sync-finance on self-healed orders must replay cleanly with 0 FINANCE_EVENT_CONFLICT blockers
+        const replayCheck = await edgeFinSvc.syncShopFinance(d1, {
+          shopId: '200166591213',
+          from: '2026-11-30',
+          to: '2026-12-01',
+          includePendingEstimates: true,
+          skipPermissionProbe: true,
+          scopeShopIds: ['200166591213'],
+          credentialsService: credService,
+        });
+        assert.equal(replayCheck.blockers.filter((b) => b.code === 'FINANCE_EVENT_CONFLICT').length, 0);
+        assert.ok(replayCheck.replayedCount >= 1);
+
         // Same-statement late line arrival: Cron runs again with 1 extra -1000 line in '01 Dec 2026 - 01 Dec 2026'
         const cronEdge = await new CronReconcilerService().runCycle({
           db: d1,

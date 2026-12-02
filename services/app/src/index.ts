@@ -1813,15 +1813,19 @@ app.post('/api/v1/shops/:shopId/sync-orders', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
     const shopId = c.req.param('shopId');
-    enforceStaffRbac(c, { shopId });
     const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
-    let channel = String(body.channel || c.req.query('channel') || '').trim();
+    const repairCreatedAt = body?.repairCreatedAt === true;
+    enforceStaffRbac(c, {
+      shopId,
+      ...(repairCreatedAt ? { allowedRoles: ['ADMIN', 'OPERATOR'] } : {}),
+    });
+    let channel = String(body.channel || c.req.query('channel') || '').trim().toLowerCase();
     if (!channel) {
       const row = await validatedEnv.DB.prepare('SELECT channel FROM shops WHERE shop_id = ? OR id = ? LIMIT 1')
         .bind(shopId, shopId)
         .first<{ channel: string }>();
       if (row?.channel) {
-        channel = row.channel;
+        channel = String(row.channel).trim().toLowerCase();
       }
     }
     if (!channel) {
@@ -1860,49 +1864,83 @@ app.post('/api/v1/shops/:shopId/sync-orders', async (c) => {
       } catch (_) {}
     }
 
-    const page = await connector.fetchOrders(authCtx, {
-      sinceIso: typeof body.sinceIso === 'string' ? body.sinceIso : undefined,
-      updatedAfterIso: typeof body.updatedAfterIso === 'string' ? body.updatedAfterIso : undefined,
-      pageSize: typeof body.pageSize === 'number' ? body.pageSize : 50,
-      ...(existingTrackingByOrderSn ? { existingTrackingByOrderSn } : {}),
-    });
+    const maxPages = Math.min(5, Math.max(1, typeof body.maxPages === 'number' && Number.isFinite(body.maxPages) ? Math.trunc(body.maxPages) : 1));
+    const untilIso = typeof body.untilIso === 'string' && body.untilIso.trim() ? body.untilIso.trim() : undefined;
+    const timeRangeField = body.timeRangeField === 'create_time' ? 'create_time' : (body.timeRangeField === 'update_time' ? 'update_time' : undefined);
+    let cursor: string | undefined = typeof body.cursor === 'string' && body.cursor.trim() ? body.cursor.trim() : undefined;
+    let totalSyncedCount = 0;
+    let lastHasMore = false;
+    let lastNextCursor: string | undefined = undefined;
+    let pagesFetched = 0;
 
-    for (const order of page.orders) {
-      await webhookService.ingestOrderWebhook(validatedEnv.BUCKET, validatedEnv.DB, JSON.stringify(order), {
-        orderSn: order.externalOrderId,
-        channel,
-        shopId,
-        status: order.status,
-        warehouseStatus: 'CHO_XAC_NHAN',
-        totalAmount: order.priceVerified === false ? undefined : order.totalAmount,
-        currency: order.currency,
-        buyerName: order.buyerName,
-        trackingNumber: order.trackingNumber,
-        packageNumber: order.packageNumber,
-        shippingCarrier: order.shippingCarrier,
-        paymentMethod: order.paymentMethod,
-        paymentMethodRaw: order.paymentMethodRaw,
-        paymentStatus: order.paymentStatus,
-        providerCreatedAt: order.createdAtIso,
-        providerEventTimestamp: order.updatedAtIso ?? order.createdAtIso,
-        items: order.items.map((it) => ({
-          sku: it.externalSku,
-          itemName: it.itemName,
-          quantity: it.quantity,
-          price: it.unitPrice,
-          imageUrl: it.imageUrl,
-        })),
+    for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+      const page = await connector.fetchOrders(authCtx, {
+        sinceIso: typeof body.sinceIso === 'string' ? body.sinceIso : undefined,
+        ...(untilIso ? { untilIso } : {}),
+        updatedAfterIso: typeof body.updatedAfterIso === 'string' ? body.updatedAfterIso : undefined,
+        ...(timeRangeField ? { timeRangeField } : {}),
+        pageSize: typeof body.pageSize === 'number' ? body.pageSize : 50,
+        ...(cursor ? { cursor } : {}),
+        ...(existingTrackingByOrderSn ? { existingTrackingByOrderSn } : {}),
       });
+      pagesFetched++;
+
+      for (const order of page.orders) {
+        await webhookService.ingestOrderWebhook(validatedEnv.BUCKET, validatedEnv.DB, JSON.stringify(order), {
+          orderSn: order.externalOrderId,
+          channel,
+          shopId,
+          status: order.status,
+          warehouseStatus: 'CHO_XAC_NHAN',
+          totalAmount: order.priceVerified === false ? undefined : order.totalAmount,
+          currency: order.currency,
+          buyerName: order.buyerName,
+          trackingNumber: order.trackingNumber,
+          packageNumber: order.packageNumber,
+          shippingCarrier: order.shippingCarrier,
+          paymentMethod: order.paymentMethod,
+          paymentMethodRaw: order.paymentMethodRaw,
+          paymentStatus: order.paymentStatus,
+          providerCreatedAt: order.createdAtIso,
+          providerEventTimestamp: order.updatedAtIso ?? order.createdAtIso,
+          items: order.items.map((it) => ({
+            sku: it.externalSku,
+            itemName: it.itemName,
+            quantity: it.quantity,
+            price: it.unitPrice,
+            imageUrl: it.imageUrl,
+          })),
+        }, {
+          ...(repairCreatedAt ? { repairAuthoritativeCreatedAt: true } : {}),
+        });
+        totalSyncedCount++;
+      }
+
+      lastHasMore = Boolean(page.hasMore);
+      lastNextCursor = page.nextCursor;
+      if (!page.hasMore || !page.nextCursor || page.nextCursor === cursor || page.orders.length === 0) {
+        break;
+      }
+      cursor = page.nextCursor;
     }
 
-    if (page.orders.length > 0) {
+    if (totalSyncedCount > 0) {
       invalidateOrderReadCache(validatedEnv.DB, shopId);
+      analyticsService.invalidateCache(shopId);
+      const cacheStorage = typeof caches !== 'undefined' ? (caches as any).default : undefined;
+      if (cacheStorage && typeof cacheStorage.delete === 'function') {
+        await Promise.all([
+          cacheStorage.delete(analyticsService.buildCacheKey('all')).catch(() => false),
+          cacheStorage.delete(analyticsService.buildCacheKey(shopId)).catch(() => false),
+        ]);
+      }
     }
 
     return c.json(createSuccessResponse({
-      syncedCount: page.orders.length,
-      hasMore: page.hasMore,
-      nextCursor: page.nextCursor,
+      syncedCount: totalSyncedCount,
+      pagesFetched,
+      hasMore: lastHasMore,
+      nextCursor: lastNextCursor,
     }));
   } catch (err: any) {
     if (isForbiddenError(err)) {

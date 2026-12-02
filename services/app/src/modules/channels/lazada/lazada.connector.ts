@@ -806,15 +806,25 @@ export class LazadaOmsConnector implements IChannelConnector {
     const limit = Math.min(100, Math.max(1, filter.pageSize ?? 50));
     const offset = filter.cursor ? Number.parseInt(filter.cursor, 10) || 0 : 0;
 
+    const untilDate = filter.untilIso ? new Date(filter.untilIso) : null;
+    const validUntilIso =
+      untilDate && !Number.isNaN(untilDate.getTime()) ? untilDate.toISOString() : undefined;
+
     const orderListParams: Record<string, string | number | boolean | undefined> = {
       limit,
       offset,
       ...(filter.status ? { status: filter.status.toLowerCase() } : {}),
     };
-    if (filter.updatedAfterIso) {
-      orderListParams.update_after = filter.updatedAfterIso;
+    if (filter.updatedAfterIso || (filter.timeRangeField === 'update_time' && filter.sinceIso)) {
+      orderListParams.update_after = filter.updatedAfterIso || filter.sinceIso;
+      if (validUntilIso) {
+        orderListParams.update_before = validUntilIso;
+      }
     } else {
       orderListParams.created_after = filter.sinceIso || new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+      if (validUntilIso) {
+        orderListParams.created_before = validUntilIso;
+      }
     }
 
     const listData = await this.callSignedLazadaEndpoint({

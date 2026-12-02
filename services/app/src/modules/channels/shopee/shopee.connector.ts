@@ -442,10 +442,16 @@ export class ShopeeConnector implements IChannelConnector {
   async fetchOrders(auth: ChannelAuthContext, filter: OrderFetchFilter): Promise<NormalizedOrderPage> {
     const { partnerId, partnerKey, shopId, accessToken, baseUrl } = this.requireShopAuth(auth);
     const nowSec = Math.floor(Date.now() / 1000);
+    const parsedUntilSec = filter.untilIso ? Math.floor(new Date(filter.untilIso).getTime() / 1000) : NaN;
+    const timeTo = Number.isFinite(parsedUntilSec) && parsedUntilSec > 0 ? Math.min(nowSec, parsedUntilSec) : nowSec;
     const requestedFromSec = filter.sinceIso
       ? Math.floor(new Date(filter.sinceIso).getTime() / 1000)
-      : nowSec - 3 * 24 * 60 * 60;
-    const timeFrom = Math.max(nowSec - FIFTEEN_DAYS_SEC + 60, requestedFromSec);
+      : timeTo - 3 * 24 * 60 * 60;
+    const validFromSec = Number.isFinite(requestedFromSec) ? requestedFromSec : timeTo - 3 * 24 * 60 * 60;
+    const timeFrom = Math.max(timeTo - FIFTEEN_DAYS_SEC + 60, validFromSec);
+    if (timeFrom >= timeTo) {
+      return { orders: [], hasMore: false };
+    }
     const pageSize = Math.min(100, Math.max(1, filter.pageSize ?? 50));
 
     // Step 1: Get Order SN list
@@ -468,7 +474,7 @@ export class ShopeeConnector implements IChannelConnector {
     const timeRangeField = filter.timeRangeField === 'create_time' ? 'create_time' : 'update_time';
     listUrl.searchParams.set('time_range_field', timeRangeField);
     listUrl.searchParams.set('time_from', String(timeFrom));
-    listUrl.searchParams.set('time_to', String(nowSec));
+    listUrl.searchParams.set('time_to', String(timeTo));
     listUrl.searchParams.set('page_size', String(pageSize));
     if (filter.cursor) {
       listUrl.searchParams.set('cursor', filter.cursor);

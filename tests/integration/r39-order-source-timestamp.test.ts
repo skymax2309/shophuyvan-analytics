@@ -21,6 +21,7 @@ import { DatabaseSync } from 'node:sqlite';
 import vm from 'node:vm';
 import { app } from '../../services/app/src/index.ts';
 import { StaffAuthService } from '../../services/app/src/modules/auth/staff-auth.service.ts';
+import { ShopCredentialsService } from '../../services/app/src/modules/auth/shop-credentials.service.ts';
 import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
 import { runMonthlyClosedOrderArchive } from '../../services/app/src/modules/ops/monthly-archive.service.ts';
 import {
@@ -1118,5 +1119,303 @@ describe('SHV_R39_ORDER_SOURCE_TIMESTAMP — Authoritative Order Creation Date &
     const cursor = rawDb.prepare('SELECT last_event_ts FROM order_event_cursors WHERE order_sn = ?').get('261119SHOPEEHMAC1') as any;
     assert.equal(row.created_at, createSec * 1000);
     assert.equal(cursor.last_event_ts, updateSec * 1000);
+  });
+
+  it('T7: supports historical untilIso slices, bounded maxPages sync-orders backfill, and repairAuthoritativeCreatedAt on poisoned orders', async () => {
+    const rawDb = buildTestDb();
+    try {
+      const d1 = createD1(rawDb);
+      const { bucket } = createR2();
+
+      // 1. ShopeeConnector & LazadaOmsConnector honor filter.untilIso across historical windows > 15 days ago
+      let capturedShopeeListUrl = '';
+      const shopeeFetcher: typeof fetch = async (input) => {
+        const u = String(input);
+        if (u.includes('/api/v2/order/get_order_list')) {
+          capturedShopeeListUrl = u;
+          return new Response(JSON.stringify({ response: { order_list: [], more: false } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ response: { order_list: [] } }), { status: 200 });
+      };
+      const shopeeConn = new ShopeeConnector(shopeeFetcher);
+      const authShopee: ChannelAuthContext = {
+        shopId: '178449745',
+        channelId: 'shopee',
+        credentials: { partnerId: '2034478', partnerKey: 'k', baseUrl: 'https://partner.shopeemobile.com' },
+        tokens: { accessToken: 'tok', expiresAtEpochMs: Date.now() + 3600_000 },
+      };
+      const untilMs = Date.now() - 18 * 24 * 60 * 60 * 1000;
+      const sinceMs = Date.now() - 32 * 24 * 60 * 60 * 1000;
+      await shopeeConn.fetchOrders(authShopee, {
+        sinceIso: new Date(sinceMs).toISOString(),
+        untilIso: new Date(untilMs).toISOString(),
+        timeRangeField: 'create_time',
+      });
+      const parsedShopeeUrl = new URL(capturedShopeeListUrl);
+      const qFrom = Number(parsedShopeeUrl.searchParams.get('time_from'));
+      const qTo = Number(parsedShopeeUrl.searchParams.get('time_to'));
+      assert.equal(parsedShopeeUrl.searchParams.get('time_range_field'), 'create_time');
+      assert.ok(Math.abs(qTo - Math.floor(untilMs / 1000)) <= 2, 'Shopee time_to must honor untilIso');
+      assert.ok(qTo - qFrom <= 15 * 24 * 60 * 60, 'Shopee window must stay within 15-day contract');
+      assert.ok(qFrom < Math.floor(Date.now() / 1000) - 25 * 24 * 60 * 60, 'Shopee must fetch >15d history');
+
+      let capturedLazadaParams: URLSearchParams | null = null;
+      const lazFetcher: typeof fetch = async (input) => {
+        capturedLazadaParams = new URL(String(input)).searchParams;
+        return new Response(JSON.stringify({ code: '0', data: { orders: [], countTotal: 0 } }), { status: 200 });
+      };
+      const lazConn = new LazadaOmsConnector(lazFetcher);
+      await lazConn.fetchOrders(
+        {
+          shopId: '200166591213',
+          channelId: 'lazada',
+          credentials: { partnerId: '135731', partnerKey: 'sec' },
+          tokens: { accessToken: 'ltok', expiresAtEpochMs: Date.now() + 3600_000 },
+        },
+        {
+          sinceIso: new Date(sinceMs).toISOString(),
+          untilIso: new Date(untilMs).toISOString(),
+        }
+      );
+      assert.ok(capturedLazadaParams?.get('created_before'), 'Lazada fetchOrders must forward created_before');
+
+      // 2. WebhookIngestionService repairs poisoned orders.created_at when repairAuthoritativeCreatedAt=true even on ACK_DUPLICATE
+      const webhookSvc = new WebhookIngestionService();
+      const realCreatedIso = '2026-11-01T03:00:00.000Z';
+      const poisonedCreatedMs = 1794347379000;
+      const eventIso = '2026-11-11T00:00:00.000Z';
+      rawDb
+        .prepare(
+          `INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, r2_payload_key, created_at, updated_at)
+           VALUES ('ord_shopee_261101POISON', '178449745', '261101POISON', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 65000, 'VND', 'k', ?, ?)`
+        )
+        .run(poisonedCreatedMs, poisonedCreatedMs);
+
+      const repairInput = {
+        orderSn: '261101POISON',
+        channel: 'shopee',
+        shopId: '178449745',
+        status: 'COMPLETED',
+        totalAmount: 65000,
+        currency: 'VND',
+        providerCreatedAt: realCreatedIso,
+        providerEventTimestamp: eventIso,
+        items: [{ sku: 'SKU1', itemName: 'Item 1', quantity: 1, price: 65000 }],
+      };
+      // First pass applies event and heals created_at
+      const firstRes = await webhookSvc.ingestOrderWebhook(bucket, d1, JSON.stringify(repairInput), repairInput, {
+        repairAuthoritativeCreatedAt: true,
+      });
+      assert.equal(firstRes.createdAtMs, Date.parse(realCreatedIso));
+      const rowAfter1 = rawDb.prepare('SELECT created_at FROM orders WHERE order_sn = ?').get('261101POISON') as any;
+      assert.equal(rowAfter1.created_at, Date.parse(realCreatedIso));
+
+      // Re-poison created_at in D1 and replay exact duplicate cursor -> repairAuthoritativeCreatedAt must still heal on ACK_DUPLICATE
+      rawDb.prepare('UPDATE orders SET created_at = ? WHERE order_sn = ?').run(poisonedCreatedMs, '261101POISON');
+      const dupRes = await webhookSvc.ingestOrderWebhook(bucket, d1, JSON.stringify(repairInput), repairInput, {
+        skipIfUnchanged: true,
+        repairAuthoritativeCreatedAt: true,
+      });
+      assert.equal(dupRes.action, 'ACK_DUPLICATE');
+      assert.equal(dupRes.createdAtMs, Date.parse(realCreatedIso));
+      const rowAfter2 = rawDb.prepare('SELECT created_at FROM orders WHERE order_sn = ?').get('261101POISON') as any;
+      assert.equal(rowAfter2.created_at, Date.parse(realCreatedIso));
+    } finally {
+      rawDb.close();
+    }
+  });
+
+  it('T8: HTTP POST /api/v1/shops/:shopId/sync-orders enforces RBAC on repairCreatedAt, clamps maxPages<=5, stops stalled cursors, and heals poisoned created_at', async () => {
+    const rawDb = buildTestDb();
+    const d1 = createD1(rawDb);
+    const { bucket } = createR2();
+    const now = Date.UTC(2026, 11, 2, 6, 0, 0);
+    const jwtSecret = 'r39-t8-sync-orders-jwt-secret-32c!';
+    const masterKey = 'r39-t8-sync-orders-master-key-32c';
+
+    const staffAuth = new StaffAuthService(jwtSecret);
+    const credSvc = new ShopCredentialsService(masterKey);
+    await credSvc.upsertShop(d1 as any, {
+      id: 'shop_shopee_178449745',
+      channel: 'shopee',
+      shop_id: '178449745',
+      shop_name: 'Shopee T8',
+      partner_id: '2034478',
+      partner_key: 't8_partner_key',
+      access_token: 't8_access',
+      refresh_token: 't8_refresh',
+      token_expire_at: now + 86400_000,
+    });
+
+    const packerToken = await staffAuth.issueJwt({
+      id: 'usr_packer_t8',
+      email: 'packer@shv.local',
+      fullName: 'Packer T8',
+      role: 'PACKER',
+      allowedShopIds: ['178449745'],
+      status: 'ACTIVE',
+      createdAt: now,
+    });
+    const otherShopOpToken = await staffAuth.issueJwt({
+      id: 'usr_op_other_t8',
+      email: 'other@shv.local',
+      fullName: 'Other Operator T8',
+      role: 'OPERATOR',
+      allowedShopIds: ['166563639'],
+      status: 'ACTIVE',
+      createdAt: now,
+    });
+    const adminToken = await staffAuth.issueJwt({
+      id: 'usr_admin_t8',
+      email: 'admin@shv.local',
+      fullName: 'Admin T8',
+      role: 'ADMIN',
+      allowedShopIds: ['*'],
+      status: 'ACTIVE',
+      createdAt: now,
+    });
+
+    const env = {
+      DB: d1,
+      BUCKET: bucket,
+      OMIHUB_JWT_SECRET: jwtSecret,
+      OMIHUB_MASTER_ENCRYPTION_KEY: masterKey,
+      OMIHUB_ENFORCE_AUTH: 'true',
+      ENVIRONMENT: 'test' as const,
+    };
+
+    const poisonedCreatedMs = 1794347379000;
+    const realCreateSec = Math.floor(Date.UTC(2026, 10, 1, 3, 10, 0) / 1000);
+    rawDb
+      .prepare(
+        `INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, r2_payload_key, created_at, updated_at)
+         VALUES ('ord_shopee_261101SYNCPOISON', '178449745', '261101SYNCPOISON', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 65000, 'VND', 'k', ?, ?)`
+      )
+      .run(poisonedCreatedMs, poisonedCreatedMs);
+
+    // 1. RBAC checks: low-privilege PACKER rejected for repairCreatedAt=true; cross-shop ADMIN rejected
+    const packerForbidden = await app.fetch(
+      new Request('https://omihub.test/api/v1/shops/178449745/sync-orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${packerToken}` },
+        body: JSON.stringify({ channel: 'shopee', repairCreatedAt: true }),
+      }),
+      env as any
+    );
+    assert.equal(packerForbidden.status, 403);
+
+    const crossShopForbidden = await app.fetch(
+      new Request('https://omihub.test/api/v1/shops/178449745/sync-orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${otherShopOpToken}` },
+        body: JSON.stringify({ channel: 'shopee', repairCreatedAt: true }),
+      }),
+      env as any
+    );
+    assert.equal(crossShopForbidden.status, 403);
+
+    const originalFetch = globalThis.fetch;
+    let listCalls = 0;
+    let stalledCalls = 0;
+    let mode: 'paginate' | 'stalled' = 'paginate';
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL) => {
+        const urlStr = String(input);
+        if (urlStr.includes('/api/v2/order/get_order_list')) {
+          if (mode === 'stalled') {
+            stalledCalls++;
+            return new Response(
+              JSON.stringify({
+                error: '',
+                response: { order_list: [{ order_sn: '261101STALL' }], more: true, next_cursor: 'SAME_CUR' },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          listCalls++;
+          const u = new URL(urlStr);
+          const cur = u.searchParams.get('cursor') || '';
+          const next = `CUR_${listCalls}`;
+          return new Response(
+            JSON.stringify({
+              error: '',
+              response: {
+                order_list: [{ order_sn: cur ? `261101PAGE_${listCalls}` : '261101SYNCPOISON' }],
+                more: true,
+                next_cursor: next,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (urlStr.includes('/api/v2/order/get_order_detail')) {
+          const u = new URL(urlStr);
+          const sns = (u.searchParams.get('order_sn_list') || '').split(',').filter(Boolean);
+          return new Response(
+            JSON.stringify({
+              error: '',
+              response: {
+                order_list: sns.map((sn) => ({
+                  order_sn: sn,
+                  order_status: 'COMPLETED',
+                  total_amount: 65000,
+                  currency: 'VND',
+                  create_time: realCreateSec,
+                  update_time: Math.floor(Date.UTC(2026, 10, 12, 1, 0, 0) / 1000),
+                  buyer_user: { buyer_username: 'buyer_t8' },
+                  recipient_address: { name: 'Buyer T8' },
+                  item_list: [{ item_sku: 'SKU_T8', item_name: 'Item T8', model_quantity_purchased: 1, model_discounted_price: 65000 }],
+                })),
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response('{}', { status: 404 });
+      };
+
+      // 2. maxPages=10 is clamped to 5, repairs poisoned order timestamp & pulls subsequent pages
+      const res = await app.fetch(
+        new Request('https://omihub.test/api/v1/shops/178449745/sync-orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+          body: JSON.stringify({
+            channel: 'Shopee',
+            sinceIso: new Date(now - 32 * 86400_000).toISOString(),
+            untilIso: new Date(now - 18 * 86400_000).toISOString(),
+            timeRangeField: 'create_time',
+            maxPages: 10,
+            repairCreatedAt: true,
+          }),
+        }),
+        env as any
+      );
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as any;
+      assert.equal(body.success, true);
+      assert.equal(body.data.pagesFetched, 5, 'maxPages > 5 must clamp at 5');
+      assert.equal(body.data.syncedCount, 5);
+      assert.equal(listCalls, 5);
+      const healedRow = rawDb.prepare('SELECT created_at FROM orders WHERE order_sn = ?').get('261101SYNCPOISON') as any;
+      assert.equal(healedRow.created_at, realCreateSec * 1000);
+
+      // 3. Stalled cursor (nextCursor === cursor) stops cleanly without looping to 5
+      mode = 'stalled';
+      const stalledRes = await app.fetch(
+        new Request('https://omihub.test/api/v1/shops/178449745/sync-orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+          body: JSON.stringify({ channel: 'shopee', cursor: 'SAME_CUR', maxPages: 5 }),
+        }),
+        env as any
+      );
+      assert.equal(stalledRes.status, 200);
+      const stalledBody = (await stalledRes.json()) as any;
+      assert.equal(stalledBody.data.pagesFetched, 1);
+      assert.equal(stalledCalls, 1);
+    } finally {
+      globalThis.fetch = originalFetch;
+      rawDb.close();
+    }
   });
 });

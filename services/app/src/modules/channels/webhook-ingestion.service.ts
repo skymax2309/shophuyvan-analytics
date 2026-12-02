@@ -122,6 +122,7 @@ async function hasOrderItemsMarketplaceColumns(db: D1Database): Promise<boolean>
 export interface WebhookIngestOptions {
   readonly skipIfUnchanged?: boolean;
   readonly ingestSource?: OrderEventIngestSource;
+  readonly repairAuthoritativeCreatedAt?: boolean;
 }
 
 interface ExistingOrderSnapshot {
@@ -417,7 +418,17 @@ export class WebhookIngestionService {
           : UNVERIFIED_ORDER_CREATED_AT_MS;
       const allowBackfillUnverifiedCreatedAt =
         Boolean(existingOrder) && existingCreatedAtMs <= 0 && parsedProviderCreatedAtMs !== null;
-      const effectiveCreatedAtMs = existingCreatedAtMs > 0 ? existingCreatedAtMs : insertCreatedAtMs;
+      const shouldRepairAuthoritativeCreatedAt =
+        Boolean(options?.repairAuthoritativeCreatedAt) &&
+        Boolean(existingOrder) &&
+        parsedProviderCreatedAtMs !== null &&
+        existingCreatedAtMs !== parsedProviderCreatedAtMs;
+      const effectiveCreatedAtMs =
+        shouldRepairAuthoritativeCreatedAt && parsedProviderCreatedAtMs !== null
+          ? parsedProviderCreatedAtMs
+          : existingCreatedAtMs > 0
+            ? existingCreatedAtMs
+            : insertCreatedAtMs;
       const sourceCreatedAtStatus = resolveOrderSourceCreatedAtStatus(effectiveCreatedAtMs);
 
       const evaluated: EvaluatedOrderEvent = await this.eventCursorService.evaluateEvent(db, {
@@ -453,6 +464,25 @@ export class WebhookIngestionService {
       });
 
       if (!evaluated.shouldApply) {
+        let repairedDuplicateCreatedAt = false;
+        if (shouldRepairAuthoritativeCreatedAt && existingOrder?.id && parsedProviderCreatedAtMs !== null) {
+          try {
+            const normalizedChannel = String(parsed.channel).trim().toLowerCase();
+            const repairStmt = db
+              .prepare('UPDATE orders SET created_at = ? WHERE id = ? AND shop_id = ? AND LOWER(TRIM(channel)) = ?')
+              .bind(parsedProviderCreatedAtMs, existingOrder.id, String(parsed.shopId).trim(), normalizedChannel);
+            if (typeof (repairStmt as any)?.run === 'function') {
+              const runRes = await (repairStmt as any).run();
+              const rawChanges = (runRes as any)?.meta?.changes ?? (runRes as any)?.changes;
+              if (rawChanges === undefined || Number(rawChanges) > 0) {
+                invalidateOrderReadCache(db as unknown as object, parsed.shopId);
+                repairedDuplicateCreatedAt = true;
+              }
+            }
+          } catch (_) {
+            // Best-effort repair guard when mock statement lacks .run()
+          }
+        }
         const shouldSuppressSkipLedger =
           ingestSource === 'cron_reconciler' &&
           options?.skipIfUnchanged === true &&
@@ -471,6 +501,9 @@ export class WebhookIngestionService {
           evaluated.decision === 'ACK_SKIPPED_STALE' ||
           evaluated.decision === 'ACK_SKIPPED_REGRESSION' ||
           evaluated.decision === 'ACK_MISSING_TS_SKIPPED';
+        const resolvedExistingCreatedAt = repairedDuplicateCreatedAt
+          ? parsedProviderCreatedAtMs!
+          : existingCreatedAtMs;
         return {
           success: true,
           acknowledged: true,
@@ -484,8 +517,8 @@ export class WebhookIngestionService {
           insertedItemsCount: 0,
           cursorEventTs: evaluated.existingCursor?.last_event_ts ?? null,
           eventVersion: evaluated.existingCursor?.event_version,
-          createdAtMs: existingCreatedAtMs,
-          sourceCreatedAtStatus: resolveOrderSourceCreatedAtStatus(existingCreatedAtMs),
+          createdAtMs: resolvedExistingCreatedAt,
+          sourceCreatedAtStatus: resolveOrderSourceCreatedAtStatus(resolvedExistingCreatedAt),
         };
       }
 
@@ -642,6 +675,7 @@ export class WebhookIngestionService {
         );
       }
       orderBinds.push(hasExplicitTotal ? 1 : 0);
+      orderBinds.push(shouldRepairAuthoritativeCreatedAt ? 1 : 0);
 
       const orderUpsertQuery = `
       INSERT INTO orders (
@@ -670,6 +704,7 @@ export class WebhookIngestionService {
         shipping_carrier = COALESCE(NULLIF(TRIM(excluded.shipping_carrier), ''), NULLIF(TRIM(orders.shipping_carrier), '')),${extraConflictSql}
         r2_payload_key = excluded.r2_payload_key,
         created_at = CASE
+          WHEN ? = 1 AND excluded.created_at > 0 THEN excluded.created_at
           WHEN orders.created_at > 0 THEN orders.created_at
           WHEN excluded.created_at > 0 THEN excluded.created_at
           ELSE orders.created_at
