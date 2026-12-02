@@ -520,52 +520,17 @@ describe('R39 D1 Performance Remediation — Unit Suite', () => {
     assert.equal(win.OmiHubOrderPeriodHistory.hasMorePages(), false);
   });
 
-  it('TC-R39-PERF-U05: chat & dashboard polling modules deduplicate calls, ignore WS ping reloads, and pause when hidden or idle >= 5m', async () => {
-    const chatDataSrc = fs.readFileSync(
-      path.resolve(process.cwd(), 'apps/fe/js/dashboard/chat/data.js'),
-      'utf8'
+  it('TC-R39-PERF-U05: legacy OMS polling modules stay physically deleted to prevent uncontrolled D1 read bursts', () => {
+    assert.equal(
+      fs.existsSync(path.resolve(process.cwd(), 'apps/fe/js/oms-dashboard/oms-main.js')),
+      false,
+      'Legacy oms-main.js must stay physically deleted'
     );
-    const chatIndexSrc = fs.readFileSync(
-      path.resolve(process.cwd(), 'apps/fe/js/dashboard/chat/index.js'),
-      'utf8'
+    assert.equal(
+      fs.existsSync(path.resolve(process.cwd(), 'apps/fe/js/modules/oms-api-tabs.js')),
+      false,
+      'Legacy oms-api-tabs.js must stay physically deleted'
     );
-    const chatRealtimeSrc = fs.readFileSync(
-      path.resolve(process.cwd(), 'apps/fe/js/dashboard/chat/realtime.js'),
-      'utf8'
-    );
-    const omsMainSrc = fs.readFileSync(
-      path.resolve(process.cwd(), 'apps/fe/js/oms-dashboard/oms-main.js'),
-      'utf8'
-    );
-    const omsTabsSrc = fs.readFileSync(
-      path.resolve(process.cwd(), 'apps/fe/js/modules/oms-api-tabs.js'),
-      'utf8'
-    );
-
-    // Verify invariants by direct inspection of authored guards
-    assert.match(chatDataSrc, /inFlightConversationsPromise/);
-    assert.match(chatDataSrc, /inFlightConversationsSearch/);
-    assert.match(chatDataSrc, /getLastConversationsLoadedAt/);
-    // Verify ping handler no longer invokes loadConversations (while fallback poll still keeps it)
-    const pingSectionMatch = chatRealtimeSrc.match(/else if \(payload\.type === 'ping'\) \{([\s\S]*?)\}/);
-    assert.ok(pingSectionMatch, 'ping handler must exist');
-    assert.doesNotMatch(pingSectionMatch[1], /loadConversations/);
-    assert.match(pingSectionMatch[1], /lastRealtimeEventAt/);
-    assert.match(chatRealtimeSrc, /resumeRealtimeOnVisible/);
-    assert.match(chatRealtimeSrc, /disconnectRealtime/);
-    assert.match(chatRealtimeSrc, /setPollingPauseGuard/);
-    assert.match(chatRealtimeSrc, /getLastRealtimeEventAt/);
-    assert.match(chatIndexSrc, /CHAT_IDLE_TIMEOUT_MS\s*=\s*5\s*\*\s*60\s*\*\s*1000/);
-    assert.match(chatIndexSrc, /isChatIdle/);
-    assert.match(chatIndexSrc, /disconnectRealtime/);
-    assert.match(chatIndexSrc, /document\.visibilityState\s*!==\s*'visible'/);
-    assert.match(chatIndexSrc, /resumeRealtimeOnVisible/);
-    assert.match(omsMainSrc, /OMS_IDLE_TIMEOUT_MS\s*=\s*5\s*\*\s*60\s*\*\s*1000/);
-    assert.match(omsMainSrc, /runDeduplicatedLiveRefresh/);
-    assert.match(omsMainSrc, /__omsRealtimeUpdatedAt/);
-    assert.match(omsTabsSrc, /state\.inFlightDashboardNow/);
-    assert.match(omsTabsSrc, /stopPollingTimers/);
-    assert.match(omsTabsSrc, /__omsRealtimeUpdatedAt/);
   });
 
   it('TC-R39-PERF-U06: boot loader loads scripts in parallel ordered mode, bootstrap defers off-view orders, and inventory search debounces with abort signal', async () => {

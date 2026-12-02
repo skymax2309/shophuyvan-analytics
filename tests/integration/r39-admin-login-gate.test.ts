@@ -285,7 +285,6 @@ describe('R39 Slice B — Independent OmiHub Admin Login Gate & Server-Enforced 
     const feDash = readFileSync(path.join(ANALYTICS_ROOT, 'apps/fe/dashboard.html'), 'utf8');
     const feIndex = readFileSync(path.join(ANALYTICS_ROOT, 'apps/fe/index.html'), 'utf8');
     const feLogin = readFileSync(path.join(ANALYTICS_ROOT, 'apps/fe/login.html'), 'utf8');
-    const fePagesLogin = readFileSync(path.join(ANALYTICS_ROOT, 'apps/fe/pages/login.html'), 'utf8');
 
     assert.equal(rootDash, feDash, 'Root dashboard.html and apps/fe/dashboard.html must stay byte-identical');
     assert.ok(Buffer.byteLength(feDash, 'utf8') < 4096, 'Public dashboard.html must remain a tiny auth boot shell');
@@ -294,7 +293,6 @@ describe('R39 Slice B — Independent OmiHub Admin Login Gate & Server-Enforced 
       ['apps/fe/dashboard.html', feDash],
       ['apps/fe/index.html', feIndex],
       ['apps/fe/login.html', feLogin],
-      ['apps/fe/pages/login.html', fePagesLogin],
     ]) {
       assert.doesNotMatch(
         html,
@@ -345,160 +343,21 @@ describe('R39 Slice B — Independent OmiHub Admin Login Gate & Server-Enforced 
     assert.equal(gate.sanitizeReturnPath('javascript:alert(1)'), '/dashboard');
   });
 
-  it('enforces fail-closed auth-guard on all legacy HTML pages without unauthenticated flash or fail-open unknown pages', async () => {
-    const legacyPagesWithGuard = [
+  it('confirms legacy HTML pages and auth-guard fallback stay physically deleted, leaving only server-gated OmiHub entrypoints', async () => {
+    const { existsSync } = await import('node:fs');
+    for (const removedLegacy of [
+      'apps/fe/pages',
       'apps/fe/settings.html',
-      ...readdirSync(path.join(ANALYTICS_ROOT, 'apps/fe/pages'))
-        .filter((name) => name.endsWith('.html') && name !== 'login.html' && name !== 'oms-dashboard.html')
-        .sort()
-        .map((name) => `apps/fe/pages/${name}`),
-    ];
-    assert.ok(legacyPagesWithGuard.length >= 23);
-    for (const rel of legacyPagesWithGuard) {
-      const html = readFileSync(path.join(ANALYTICS_ROOT, rel), 'utf8');
-      const guardMatch = html.match(/<script\s+src="[^"]*js\/auth\/auth-guard\.js[^"]*"><\/script>/);
-      assert.ok(guardMatch, `${rel} must load auth-guard.js synchronously`);
-      const guardPos = guardMatch.index ?? -1;
-      const cdnMatch = html.match(/<script[^>]+src="https:\/\//i);
-      if (cdnMatch) {
-        assert.ok(guardPos < (cdnMatch.index ?? 0), `${rel} must load auth-guard.js before external CDN script`);
-      }
+      'apps/fe/sw.js',
+      'apps/fe/service-worker.js',
+    ]) {
+      assert.equal(existsSync(path.join(ANALYTICS_ROOT, removedLegacy)), false, `${removedLegacy} must be physically deleted`);
     }
-
-    const omsRedirectHtml = readFileSync(path.join(ANALYTICS_ROOT, 'apps/fe/pages/oms-dashboard.html'), 'utf8');
-    assert.match(omsRedirectHtml, /window\.location\.replace\('\/dashboard' \+ \(window\.location\.search \|\| ''\) \+ \(window\.location\.hash \|\| '#orders'\)\)/);
-
-    const authGuardJs = readFileSync(path.join(ANALYTICS_ROOT, 'apps/fe/js/auth/auth-guard.js'), 'utf8');
-    const makeVmHarness = ({ pathname, search = '', token = null as string | null, meRole = 'ADMIN', hasBody = true }: any) => {
-      let replacedUrl = '';
-      let reloadCount = 0;
-      let fetchCalls = 0;
-      const store = new Map<string, string>();
-      if (token) store.set('omihub_staff_token', token);
-      const docElem: any = { style: { display: '', visibility: '' }, dataset: {} };
-      const bodyObj: any = { innerHTML: '', appendChild: () => {}, querySelectorAll: () => [] };
-      const listeners = new Map<string, Array<(e?: any) => void>>();
-      const winListeners = new Map<string, Array<(e?: any) => void>>();
-      const syncBtn: any = {
-        disabled: false,
-        title: '',
-        attrs: {} as Record<string, string>,
-        setAttribute(k: string, v: string) { this.attrs[k] = v; },
-      };
-      const ctxDoc: any = {
-        documentElement: docElem,
-        body: hasBody ? bodyObj : null,
-        head: { appendChild: () => {} },
-        createElement: () => ({
-          id: '',
-          innerHTML: '',
-          style: {},
-          classList: { add: () => {}, remove: () => {} },
-          setAttribute: () => {},
-          appendChild: () => {},
-          querySelector: () => null,
-          addEventListener: () => {},
-        }),
-        getElementById: () => null,
-        querySelector: () => null,
-        querySelectorAll: (sel: string) => (sel.includes('orders.sync') ? [syncBtn] : []),
-        addEventListener: (ev: string, fn: (e?: any) => void) => {
-          if (!listeners.has(ev)) listeners.set(ev, []);
-          listeners.get(ev)!.push(fn);
-        },
-      };
-      const ctxWindow: any = {
-        SHOPHUYVAN_CHAT_API_BASE: 'https://shophuyvan-chat-api.zacha030596.workers.dev',
-        location: {
-          origin: 'https://shophuyvan-analytics.nghiemchihuy.workers.dev',
-          href: `https://shophuyvan-analytics.nghiemchihuy.workers.dev${pathname}${search}`,
-          hostname: 'shophuyvan-analytics.nghiemchihuy.workers.dev',
-          pathname,
-          search,
-          hash: '',
-          replace: (u: string) => { replacedUrl = u; },
-          reload: () => { reloadCount += 1; },
-        },
-        localStorage: {
-          getItem: (k: string) => store.get(k) ?? null,
-          setItem: (k: string, v: string) => store.set(k, String(v)),
-          removeItem: (k: string) => store.delete(k),
-        },
-        sessionStorage: { clear: () => {} },
-        addEventListener: (ev: string, fn: (e?: any) => void) => {
-          if (!winListeners.has(ev)) winListeners.set(ev, []);
-          winListeners.get(ev)!.push(fn);
-        },
-        fetch: async () => {
-          fetchCalls += 1;
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({ data: { sub: 'u1', email: 'u1@shv.local', role: meRole } }),
-          };
-        },
-        document: ctxDoc,
-        URL,
-        URLSearchParams,
-        Set,
-        Headers,
-        Response,
-        Request,
-      };
-      ctxWindow.window = ctxWindow;
-      vm.runInNewContext(authGuardJs, {
-        window: ctxWindow,
-        document: ctxDoc,
-        localStorage: ctxWindow.localStorage,
-        sessionStorage: ctxWindow.sessionStorage,
-        MutationObserver: class { observe() {} },
-        URL,
-        URLSearchParams,
-        Set,
-        Headers,
-        Response,
-        Request,
-        setTimeout: () => 0,
-      });
-      return { ctxWindow, ctxDoc, docElem, bodyObj, syncBtn, store, listeners, winListeners, getReplaced: () => replacedUrl, getReloadCount: () => reloadCount, getFetchCalls: () => fetchCalls };
-    };
-
-    // 1. Unauthenticated unknown legacy page redirects fail-closed + blocks core & chat API fetch
-    const unauth = makeVmHarness({ pathname: '/pages/unknown-legacy-page.html', search: '?foo=1' });
-    assert.equal(unauth.docElem.style.display, 'none', 'Unauthenticated legacy page must stay display:none before login redirect');
-    assert.equal(unauth.docElem.style.visibility, 'hidden');
-    assert.equal(unauth.getReplaced(), '/login?next=%2Fpages%2Funknown-legacy-page.html%3Ffoo%3D1&reason=session_required');
-    assert.equal(unauth.getFetchCalls(), 0);
-    await assert.rejects(() => unauth.ctxWindow.fetch('https://huyvan-worker-api.nghiemchihuy.workers.dev/api/v1/orders'), /AUTH_REQUIRED/);
-    await assert.rejects(() => unauth.ctxWindow.fetch('https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/conversations'), /AUTH_REQUIRED/);
-    assert.equal(unauth.getFetchCalls(), 0);
-
-    // 2. P1-1: ADMIN & OPERATOR retain orders.sync permission; REVIEWER has it disabled
-    for (const allowedRole of ['ADMIN', 'OPERATOR']) {
-      const okVm = makeVmHarness({ pathname: '/pages/ads.html', token: 'tok-valid', meRole: allowedRole });
-      await new Promise((r) => setTimeout(r, 20));
-      assert.equal(okVm.docElem.style.display, '');
-      assert.equal(okVm.syncBtn.disabled, false, `${allowedRole} must keep orders.sync enabled on ads page`);
+    const rootHtml = readdirSync(path.join(ANALYTICS_ROOT, 'apps/fe')).filter((f) => f.endsWith('.html')).sort();
+    assert.deepEqual(rootHtml, ['dashboard.html', 'index.html', 'login.html']);
+    for (const htmlFile of ['index.html', 'login.html', 'dashboard.html']) {
+      const content = readFileSync(path.join(ANALYTICS_ROOT, 'apps/fe', htmlFile), 'utf8');
+      assert.doesNotMatch(content, /auth-guard\.js/);
     }
-    const revVm = makeVmHarness({ pathname: '/pages/ads.html', token: 'tok-rev', meRole: 'REVIEWER' });
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(revVm.syncBtn.disabled, true, 'REVIEWER must keep orders.sync disabled');
-
-    // 3. P1-2: Disallowed role while document.body is null keeps documentElement hidden until DOMContentLoaded & renders denied
-    const deniedNullBody = makeVmHarness({ pathname: '/pages/ads.html', token: 'tok-packer', meRole: 'PACKER', hasBody: false });
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(deniedNullBody.docElem.style.display, 'none', 'Disallowed role must never reveal UI while body is still null');
-    deniedNullBody.ctxDoc.body = deniedNullBody.bodyObj;
-    for (const fn of deniedNullBody.listeners.get('DOMContentLoaded') || []) fn();
-    assert.equal(deniedNullBody.docElem.style.display, '');
-    assert.match(deniedNullBody.bodyObj.innerHTML, /Không có quyền truy cập/);
-
-    // 4. P2-2: Cross-tab token swap reloads page cleanly WITHOUT removing the new token
-    const swapVm = makeVmHarness({ pathname: '/pages/ads.html', token: 'tok-old', meRole: 'ADMIN' });
-    await new Promise((r) => setTimeout(r, 20));
-    swapVm.store.set('omihub_staff_token', 'tok-new');
-    for (const fn of swapVm.winListeners.get('storage') || []) fn({ key: 'omihub_staff_token', newValue: 'tok-new' });
-    assert.equal(swapVm.getReloadCount(), 1);
-    assert.equal(swapVm.store.get('omihub_staff_token'), 'tok-new', 'Cross-tab login/rotation must NOT wipe new token');
   });
 });

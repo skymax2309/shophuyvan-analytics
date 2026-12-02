@@ -1,2 +1,0 @@
-// ── CONFIG ──────────────────────────────────────────────────────────
-export const API = (typeof window !== 'undefined' && window.SHV_API) ? window.SHV_API : 'https://huyvan-worker-api.nghiemchihuy.workers.dev'
