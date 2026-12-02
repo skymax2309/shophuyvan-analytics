@@ -60,7 +60,7 @@ for (const coreAsset of [
   assert(existsSync(coreAsset), `Missing canonical OmiHub Core FE asset: ${coreAsset}`)
 }
 
-// 3. Deleted legacy Worker & FE directories stay deleted (Rule 0T)
+// 3. Deleted legacy Worker & FE directories/files stay deleted (Rule 0T)
 for (const deletedLegacy of [
   'apps/worker-api',
   'apps/chat-worker-api',
@@ -73,8 +73,13 @@ for (const deletedLegacy of [
   'apps/fe/js/cctv-packing',
   'apps/fe/js/video',
   'apps/fe/js/features',
+  'apps/fe/js/dashboard/chat',
+  'apps/fe/js/dashboard/ads.js',
+  'apps/fe/js/auth/auth-guard.js',
+  'apps/fe/css/oms-dashboard',
+  'apps/fe/css/theme',
 ]) {
-  assert(!existsSync(deletedLegacy), `Legacy directory must stay physically deleted: ${deletedLegacy}`)
+  assert(!existsSync(deletedLegacy), `Legacy artifact must stay physically deleted: ${deletedLegacy}`)
 }
 
 // 4. Surviving FE HTML/CSS/JS & Shell TS maintain encoding & interaction hygiene

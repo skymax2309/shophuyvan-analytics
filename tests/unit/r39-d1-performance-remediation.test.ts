@@ -520,17 +520,20 @@ describe('R39 D1 Performance Remediation — Unit Suite', () => {
     assert.equal(win.OmiHubOrderPeriodHistory.hasMorePages(), false);
   });
 
-  it('TC-R39-PERF-U05: legacy OMS polling modules stay physically deleted to prevent uncontrolled D1 read bursts', () => {
-    assert.equal(
-      fs.existsSync(path.resolve(process.cwd(), 'apps/fe/js/oms-dashboard/oms-main.js')),
-      false,
-      'Legacy oms-main.js must stay physically deleted'
-    );
-    assert.equal(
-      fs.existsSync(path.resolve(process.cwd(), 'apps/fe/js/modules/oms-api-tabs.js')),
-      false,
-      'Legacy oms-api-tabs.js must stay physically deleted'
-    );
+  it('TC-R39-PERF-U05: legacy chat & OMS polling modules stay physically deleted to prevent uncontrolled D1 read bursts', () => {
+    for (const legacyPoller of [
+      'apps/fe/js/dashboard/chat/data.js',
+      'apps/fe/js/dashboard/chat/index.js',
+      'apps/fe/js/dashboard/chat/realtime.js',
+      'apps/fe/js/oms-dashboard/oms-main.js',
+      'apps/fe/js/modules/oms-api-tabs.js',
+    ]) {
+      assert.equal(
+        fs.existsSync(path.resolve(process.cwd(), legacyPoller)),
+        false,
+        `Legacy poller ${legacyPoller} must stay physically deleted`
+      );
+    }
   });
 
   it('TC-R39-PERF-U06: boot loader loads scripts in parallel ordered mode, bootstrap defers off-view orders, and inventory search debounces with abort signal', async () => {

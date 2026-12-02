@@ -1,9 +1,0 @@
-.product-create-grid { grid-template-columns: 1fr; }
-.product-create-side { display: block; }
-.product-create-side-card { position: static; display: flex; align-items: center; gap: 15px; }
-.product-create-side-card h2, .product-create-side-card p { display: none; }
-.product-create-nav { display: flex; flex-wrap: wrap; }
-.product-create-summary { display: none; }
-.product-create-dimensions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.product-create-bulk { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.product-create-combo-component { grid-template-columns: minmax(0, 1fr) 112px auto; }

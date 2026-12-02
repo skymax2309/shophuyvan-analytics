@@ -1,6 +1,0 @@
-.sku-list-workspace { padding: 18px; }
-.sku-list-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.sku-list-card { min-height: 172px; }
-.sku-list-toolbar { align-items: flex-start; flex-direction: column-reverse; }
-.sku-list-search { width: 100%; }
-.sku-list-toolbar-left { flex-wrap: wrap; }
