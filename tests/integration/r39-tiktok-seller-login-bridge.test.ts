@@ -256,22 +256,13 @@ describe('R39 TikTok Seller Center Login Slice — Security, UI Contract, Collec
     assert.equal((await callApp('/api/v1/channels/tiktok/bridge/connect', 'POST', undefined, { shopId: '74990123456' })).status, 401);
     assert.equal((await callApp('/api/v1/channels/tiktok/import-csv', 'POST', undefined, { shopId: '74990123456', csvText: 'a' })).status, 401);
 
-    // 2. Role & shop-scope RBAC (403)
+    // 2. Role & shop-scope RBAC (403) + retired import-csv fails closed (410)
     assert.equal((await callApp('/api/v1/channels/tiktok/bridge/connect', 'POST', packerToken, { shopId: '74990123456' })).status, 403);
-    assert.equal((await callApp('/api/v1/channels/tiktok/import-csv', 'POST', packerToken, { shopId: '74990123456', csvText: 'a' })).status, 403);
+    assert.equal((await callApp('/api/v1/channels/tiktok/import-csv', 'POST', adminToken, { shopId: '74990123456', csvText: 'a' })).status, 410);
     assert.equal((await callApp('/api/v1/channels/tiktok/bridge/connect', 'POST', scopedOpToken, { shopId: '74990999888' })).status, 403);
 
-    // 3. Missing shopId on import-csv must fail closed (400 INVALID_SHOP_ID, NO 'tiktok_default' fallback)
-    const missingShopCsv = await callApp('/api/v1/channels/tiktok/import-csv', 'POST', adminToken, {
-      csvText: 'Order ID,Seller SKU\nORD1,SKU1',
-      commit: true,
-    });
-    assert.equal(missingShopCsv.status, 400);
-    assert.equal(((await missingShopCsv.json()) as any).error?.code, 'INVALID_SHOP_ID');
-
-    // 4. Unknown shop (404) & wrong-channel shop (403 WRONG_CHANNEL_SHOP) across ALL endpoints
+    // 3. Unknown shop (404) & wrong-channel shop (403 WRONG_CHANNEL_SHOP) across bridge endpoints
     assert.equal((await callApp('/api/v1/channels/tiktok/bridge/verify-session', 'POST', adminToken, { shopId: 'missing_tt' })).status, 404);
-    assert.equal((await callApp('/api/v1/channels/tiktok/import-csv', 'POST', adminToken, { shopId: 'missing_tt', csvText: 'a' })).status, 404);
 
     for (const wrongShop of ['shop_shp_01', 'shop_lzd_01']) {
       for (const ep of [
@@ -283,29 +274,7 @@ describe('R39 TikTok Seller Center Login Slice — Security, UI Contract, Collec
         const res = await callApp(ep, 'POST', adminToken, { shopId: wrongShop });
         assert.equal(res.status, 403, `Expected 403 for ${ep} with ${wrongShop}`);
       }
-      const csvWrong = await callApp('/api/v1/channels/tiktok/import-csv', 'POST', adminToken, {
-        shopId: wrongShop,
-        csvText: 'Order ID,Seller SKU\n1,SKU1',
-      });
-      assert.equal(csvWrong.status, 403);
     }
-
-    // 5. Reject secret fields & profile override fields in import-csv
-    const csvSecret = await callApp('/api/v1/channels/tiktok/import-csv', 'POST', adminToken, {
-      shopId: '74990123456',
-      csvText: 'Order ID,Seller SKU\n1,SKU1',
-      nested: { password: 'leak' },
-    });
-    assert.equal(csvSecret.status, 400);
-    assert.equal(((await csvSecret.json()) as any).error?.code, 'BRIDGE_FORBIDDEN_SECRET_FIELD');
-
-    const csvOverride = await callApp('/api/v1/channels/tiktok/import-csv', 'POST', adminToken, {
-      shopId: '74990123456',
-      csvText: 'Order ID,Seller SKU\n1,SKU1',
-      profileDir: 'C:\\Users\\Admin\\AppData\\Local\\Google\\Chrome\\User Data',
-    });
-    assert.equal(csvOverride.status, 400);
-    assert.equal(((await csvOverride.json()) as any).error?.code, 'BRIDGE_FORBIDDEN_PROFILE_OVERRIDE');
 
     // 6. Collector internal endpoint rejects unmasked phone ('0909128999') and unmasked email
     const appFetcher = async (url: string, init?: RequestInit) => app.fetch(new Request(url, init), env as any);
@@ -539,104 +508,34 @@ describe('R39 TikTok Seller Center Login Slice — Security, UI Contract, Collec
     assert.equal(uploadJson.data.shopId, 'shop_tt_alpha');
     assert.equal(uploadJson.data.verified, true);
 
-    // 8. CSV import into Beta + duplicate CSV re-import performs 0 R2/orders/items/cursors writes
-    const csvSample = [
-      'Order ID,Order Status,Seller SKU,Product Name,Quantity,SKU Unit Original Price,Recipient,Phone Number,Tracking ID,Shipping Provider Name,Created Time',
-      'TT-CSV-BETA-01,Awaiting_Shipment,SHV-BETA-01,Bình giữ nhiệt,1,350000,Tran Van B,0912345678,TTVBETA01,GHN,2026-11-22 10:00:00',
-    ].join('\n');
-    const csvFirst = await callApp('/api/v1/channels/tiktok/import-csv', 'POST', adminToken, {
-      shopId: 'shop_tt_beta',
-      csvText: csvSample,
-      commit: true,
-    });
-    assert.equal(csvFirst.status, 200);
-    const csvFirstJson = (await csvFirst.json()) as any;
-    assert.equal(csvFirstJson.data.committedCount, 1);
-    assert.equal(csvFirstJson.data.shopId, 'shop_tt_beta');
-
+    // 8. Legacy manual import-csv stays retired (410, 0 writes) & backward regression via bridge snapshot is skipped
     resetCounters();
     r2Ctrl.resetPutCalls();
-    const csvRepeat = await callApp('/api/v1/channels/tiktok/import-csv', 'POST', adminToken, {
+    const retiredCsv = await callApp('/api/v1/channels/tiktok/import-csv', 'POST', adminToken, {
       shopId: 'shop_tt_beta',
-      csvText: csvSample,
+      csvText: 'Order ID,Seller SKU\nTT-CSV-BETA-01,SHV-BETA-01',
       commit: true,
     });
-    assert.equal(csvRepeat.status, 200);
-    const csvRepeatJson = (await csvRepeat.json()) as any;
-    assert.equal(csvRepeatJson.data.committedCount, 0);
-    assert.equal(csvRepeatJson.data.duplicateCount, 1);
-    assert.equal(r2Ctrl.getPutCalls(), 0);
+    assert.equal(retiredCsv.status, 410);
     assert.equal(writes.orders, 0);
-    assert.equal(writes.order_items, 0);
-    assert.equal(writes.order_event_cursors, 0);
+    assert.equal(r2Ctrl.getPutCalls(), 0);
 
-    // 9. CSV status progression with IDENTICAL Created Time MUST apply cleanly (not blocked as ACK_CONFLICT_SKIPPED)
-    const csvShippedSameCreated = [
-      'Order ID,Order Status,Seller SKU,Product Name,Quantity,SKU Unit Original Price,Recipient,Phone Number,Tracking ID,Shipping Provider Name,Created Time',
-      'TT-CSV-BETA-01,Shipped,SHV-BETA-01,Bình giữ nhiệt,1,350000,Tran Van B,0912345678,TTVBETA01,GHN,2026-11-22 10:00:00',
-    ].join('\n');
-    const csvShippedRes = await callApp('/api/v1/channels/tiktok/import-csv', 'POST', adminToken, {
-      shopId: 'shop_tt_beta',
-      csvText: csvShippedSameCreated,
-      commit: true,
-    });
-    assert.equal(csvShippedRes.status, 200);
-    const csvShippedJson = (await csvShippedRes.json()) as any;
-    assert.equal(csvShippedJson.data.committedCount, 1);
-    const betaCsvOrder = rawDb.prepare('SELECT status FROM orders WHERE order_sn = ?').get('TT-CSV-BETA-01') as any;
-    assert.equal(betaCsvOrder.status, 'SHIPPED');
-
-    // Backward regression via CSV MUST be skipped and never counted as committed
-    const csvRegression = await callApp('/api/v1/channels/tiktok/import-csv', 'POST', adminToken, {
-      shopId: 'shop_tt_beta',
-      csvText: csvSample,
-      commit: true,
-    });
-    assert.equal(csvRegression.status, 200);
-    const csvRegressionJson = (await csvRegression.json()) as any;
-    assert.equal(csvRegressionJson.data.committedCount, 0);
-    assert.equal(csvRegressionJson.data.skippedCount, 1);
-
-    // 10. CSV WITHOUT Created Time column must still deduplicate deterministically across time (0 R2/D1 writes)
-    const csvNoCreated = [
-      'Order ID,Order Status,Seller SKU,Product Name,Quantity,SKU Unit Original Price',
-      'TT-CSV-NOTIME-01,Awaiting_Shipment,SHV-BETA-02,Nồi chiên không dầu,1,950000',
-    ].join('\n');
-    const noTimeFirst = await callApp('/api/v1/channels/tiktok/import-csv', 'POST', adminToken, {
-      shopId: 'shop_tt_beta',
-      csvText: csvNoCreated,
-      commit: true,
-    });
-    assert.equal(((await noTimeFirst.json()) as any).data.committedCount, 1);
-    await new Promise((r) => setTimeout(r, 25));
+    // 9. Backward status regression snapshot on already-SHIPPED TT-R39-LIVE-001 MUST NOT downgrade status
     resetCounters();
-    r2Ctrl.resetPutCalls();
-    const noTimeRepeat = await callApp('/api/v1/channels/tiktok/import-csv', 'POST', adminToken, {
-      shopId: 'shop_tt_beta',
-      csvText: csvNoCreated,
-      commit: true,
+    const backwardSnap = await postSignedBridgeRequest({
+      apiBase: 'https://omihub.test',
+      endpointPath: '/api/internal/tiktok-bridge/snapshot',
+      secret: BRIDGE_SECRET,
+      payload: {
+        shopId: 'shop_tt_alpha',
+        sourceShopId: 'shop_tt_alpha',
+        orders: [{ ...snapshotOrder, status: 'READY_TO_SHIP', providerEventTimestamp: orderTsS }],
+      },
+      fetcher: appFetcher,
     });
-    const noTimeRepeatJson = (await noTimeRepeat.json()) as any;
-    assert.equal(noTimeRepeatJson.data.committedCount, 0);
-    assert.equal(noTimeRepeatJson.data.duplicateCount, 1);
-    assert.equal(r2Ctrl.getPutCalls(), 0);
-    assert.equal(writes.orders, 0);
-
-    // 11. Official timestamped cursor (>0) protects against stale CSV overwrite & counts ACK_MISSING_TS_SKIPPED as skippedCount
-    const csvAgainstLiveTimestamp = [
-      'Order ID,Order Status,Seller SKU,Product Name,Quantity,SKU Unit Original Price',
-      'TT-R39-LIVE-001,Completed,SHV-TT-SKU1,Đèn bắt muỗi SHV,2,210000',
-    ].join('\n');
-    const staleCsvRes = await callApp('/api/v1/channels/tiktok/import-csv', 'POST', adminToken, {
-      shopId: 'shop_tt_alpha',
-      csvText: csvAgainstLiveTimestamp,
-      commit: true,
-    });
-    const staleCsvJson = (await staleCsvRes.json()) as any;
-    assert.equal(staleCsvJson.data.committedCount, 0);
-    assert.equal(staleCsvJson.data.skippedCount, 1);
+    assert.equal(backwardSnap.status, 200);
     const liveAlphaOrder = rawDb.prepare('SELECT status FROM orders WHERE order_sn = ?').get('TT-R39-LIVE-001') as any;
-    assert.equal(liveAlphaOrder.status, 'SHIPPED', 'Timestamped official/collector order must not be overwritten by undated CSV');
+    assert.equal(liveAlphaOrder.status, 'SHIPPED', 'Timestamped official/collector order must not be downgraded by older snapshot');
 
     // 12. Snapshot ingestion NEVER promotes unverified shop_tt_beta to CONNECTED_VERIFIED without SellerIdentityProof
     const unverifiedSnapRes = await postSignedBridgeRequest({

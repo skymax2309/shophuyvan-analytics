@@ -235,8 +235,7 @@ export function getRequestPriority(pathname = '', method = 'GET', headers: unkno
     path === '/api/v1/ops' ||
     path.startsWith('/api/v1/ops/') ||
     path.startsWith('/api/v1/orders/reconcile-') ||
-    /^\/api\/v1\/shops\/[^/]+\/sync-orders$/.test(path) ||
-    (path === '/api/v1/channels/tiktok/import-csv' && m === 'POST')
+    /^\/api\/v1\/shops\/[^/]+\/sync-orders$/.test(path)
   ) {
     return 'non_critical';
   }

@@ -175,7 +175,7 @@ describe('Step 5 Integration: TikTok Shop Webhook Ingestion & CSV Import Endpoin
     assert.ok(d1Tables.orders.has('TTS99887766'));
   });
 
-  it('3. POST /api/v1/channels/tiktok/import-csv in dryRun mode should parse without writing to D1', async () => {
+  it('3. POST /api/v1/channels/tiktok/import-csv fails closed with 410 TIKTOK_MANUAL_CSV_RETIRED (Rule 0T)', async () => {
     const csvContent = `Order ID,Order Status,Seller SKU,Product Name,Quantity,SKU Unit Original Price,Recipient,Phone Number,Tracking ID,Shipping Provider Name,Created Time
 57889955,Awaiting_Shipment,NOI-AP-SUAT-6L,Noi Ap Suat Dien 6L,1,890000,Le Thi C,0912345678,TTSVN5566,J&T Express VN,2026-11-19 14:00:00`;
 
@@ -190,17 +190,14 @@ describe('Step 5 Integration: TikTok Shop Webhook Ingestion & CSV Import Endpoin
     });
 
     const res = await app.fetch(req, mockEnv as any);
-    assert.equal(res.status, 200);
-
+    assert.equal(res.status, 410);
     const json = (await res.json()) as any;
-    assert.equal(json.success, true);
-    assert.equal(json.data.committed, false);
-    assert.equal(json.data.committedCount, 0);
-    assert.equal(json.data.parseResult.validOrders.length, 1);
-    assert.equal(json.data.parseResult.validOrders[0].externalOrderId, '57889955');
+    assert.equal(json.success, false);
+    assert.equal(json.error?.code, 'TIKTOK_MANUAL_CSV_RETIRED');
+    assert.equal(d1Tables.orders.has('57889955'), false);
   });
 
-  it('4. POST /api/v1/channels/tiktok/import-csv with commit=true should commit parsed orders to D1', async () => {
+  it('4. POST /api/v1/channels/tiktok/import-csv with commit=true also fails closed (410, 0 D1 writes)', async () => {
     const csvContent = `Order ID,Order Status,Seller SKU,Product Name,Quantity,SKU Unit Original Price,Recipient,Phone Number,Tracking ID,Shipping Provider Name,Created Time
 57889966,Awaiting_Shipment,CHAO-DA-28CM,Chao Da Chống Dính 28cm,1,280000,Pham Van D,0923456789,TTSVN6677,J&T Express VN,2026-11-19 14:15:00`;
 
@@ -215,12 +212,10 @@ describe('Step 5 Integration: TikTok Shop Webhook Ingestion & CSV Import Endpoin
     });
 
     const res = await app.fetch(req, mockEnv as any);
-    assert.equal(res.status, 200);
-
+    assert.equal(res.status, 410);
     const json = (await res.json()) as any;
-    assert.equal(json.success, true);
-    assert.equal(json.data.committed, true);
-    assert.equal(json.data.committedCount, 1);
-    assert.ok(d1Tables.orders.has('57889966'));
+    assert.equal(json.success, false);
+    assert.equal(json.error?.code, 'TIKTOK_MANUAL_CSV_RETIRED');
+    assert.equal(d1Tables.orders.has('57889966'), false);
   });
 });

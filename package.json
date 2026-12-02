@@ -13,8 +13,7 @@
     "test:ui-guard": "node scripts/test-ui-design-system-guard.mjs",
     "test:omihub": "node --test tests/unit/*.test.ts tests/integration/*.test.ts tests/e2e/*.test.ts",
     "deploy:fe:static": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-fe-static.ps1",
-    "deploy:fe:static:check": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-fe-static.ps1 -PreflightOnly",
-    "guard:ads-archive:scope": "node scripts/check-ads-archive-account-scope.mjs"
+    "deploy:fe:static:check": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-fe-static.ps1 -PreflightOnly"
   },
   "repository": {
     "type": "git",
