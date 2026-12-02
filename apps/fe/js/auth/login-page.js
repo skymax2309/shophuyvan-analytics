@@ -128,7 +128,7 @@
         });
         if (setupInfo) {
           setupInfo.className = 'omi-alert error show';
-          setupInfo.textContent = '❌ ' + extractErrorMessage(verifyRes, 'Liên kết thiết lập không hợp lệ hoặc đã tắt.');
+          setupInfo.textContent = '' + extractErrorMessage(verifyRes, 'Liên kết thiết lập không hợp lệ hoặc đã tắt.');
         }
         return true;
       }
@@ -139,12 +139,12 @@
       }
       if (setupInfo) {
         setupInfo.className = 'omi-alert ok show';
-        setupInfo.textContent = '✅ Liên kết hợp lệ cho Chủ sở hữu: ' + (info.maskedEmail || 'Owner');
+        setupInfo.textContent = 'Liên kết hợp lệ cho Chủ sở hữu: ' + (info.maskedEmail || 'Owner');
       }
     } catch (err) {
       if (setupInfo) {
         setupInfo.className = 'omi-alert error show';
-        setupInfo.textContent = '❌ Không thể xác thực liên kết thiết lập: ' + (err && err.message ? err.message : 'Lỗi kết nối');
+        setupInfo.textContent = 'Không thể xác thực liên kết thiết lập: ' + (err && err.message ? err.message : 'Lỗi kết nối');
       }
     }
     return true;
@@ -167,7 +167,7 @@
     setAlert('', '');
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = '⏳ Đang xác thực...';
+      submitBtn.textContent = 'Đang xác thực...';
     }
 
     try {
@@ -178,18 +178,18 @@
       if (res.ok && res.json && res.json.data && res.json.data.token) {
         gate.setStaffToken(res.json.data.token);
         if (pwdEl) pwdEl.value = '';
-        setAlert('✅ Đăng nhập thành công. Đang mở hệ thống...', 'ok');
+        setAlert('Đăng nhập thành công. Đang mở hệ thống...', 'ok');
         window.location.replace(buildTargetAfterLogin());
         return;
       }
       var errMsg = extractErrorMessage(res, 'Email hoặc mật khẩu không đúng.');
-      setAlert('❌ Đăng nhập thất bại: ' + errMsg, 'error');
+      setAlert('Đăng nhập thất bại: ' + errMsg, 'error');
     } catch (err) {
-      setAlert('❌ Không thể kết nối máy chủ xác thực: ' + (err && err.message ? err.message : 'Lỗi mạng'), 'error');
+      setAlert('Không thể kết nối máy chủ xác thực: ' + (err && err.message ? err.message : 'Lỗi mạng'), 'error');
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
-        submitBtn.textContent = '🔑 Đăng Nhập Hệ Thống';
+        submitBtn.textContent = 'Đăng Nhập Hệ Thống';
       }
     }
   }
@@ -216,7 +216,7 @@
 
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = '⏳ Đang lưu mật khẩu...';
+      submitBtn.textContent = 'Đang lưu mật khẩu...';
     }
     try {
       var res = await gate.apiFetch(apiBaseUrl, 'POST', '/api/v1/auth/owner-setup/complete', {
@@ -229,18 +229,18 @@
         token: '',
       });
       if (!res.ok || !res.json || !res.json.data || !res.json.data.token) {
-        setAlert('❌ ' + extractErrorMessage(res, 'Không thể hoàn tất thiết lập mật khẩu.'), 'error');
+        setAlert('' + extractErrorMessage(res, 'Không thể hoàn tất thiết lập mật khẩu.'), 'error');
         return;
       }
       pendingSetupToken = '';
       gate.setStaffToken(res.json.data.token);
       window.location.replace(buildTargetAfterLogin());
     } catch (err) {
-      setAlert('❌ Lỗi kết nối: ' + (err && err.message ? err.message : 'Unknown error'), 'error');
+      setAlert('Lỗi kết nối: ' + (err && err.message ? err.message : 'Unknown error'), 'error');
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
-        submitBtn.textContent = '✅ Lưu Mật Khẩu & Đăng Nhập';
+        submitBtn.textContent = 'Lưu Mật Khẩu & Đăng Nhập';
       }
     }
   }

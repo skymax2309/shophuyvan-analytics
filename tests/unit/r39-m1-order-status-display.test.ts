@@ -922,21 +922,21 @@ describe('R39 Orders Mobile WebApp (Rule 0F, Zero-Table)', () => {
     assert.ok(html.includes('159.000 đ'));
     assert.ok(html.includes('COD'));
     assert.ok(html.includes('SPXVN06999888'));
-    assert.ok(html.includes('⚡ HỎA TỐC'));
+    assert.ok(html.includes('HỎA TỐC'));
     assert.ok(html.includes('Đang giao hàng'));
     assert.ok(html.includes('Shipper đang giao tại Quận Bình Thạnh'));
     assert.ok(html.includes('>Kho: Đã xuất kho<'));
     assert.ok(!html.includes('Kho: Kho:'), 'Warehouse badge must not duplicate Kho: prefix');
 
     assert.ok(html.includes('#531159400417600'));
-    assert.ok(html.includes('🟠 Chưa xử lý'));
+    assert.ok(html.includes('Chưa xử lý'));
     assert.ok(html.includes('Kho: Chờ xác nhận'));
     assert.ok(html.includes('41.400 đ'));
     assert.ok(html.includes('Chưa có hành trình vận chuyển'));
-    assert.ok(html.includes('📦 Chuẩn bị'));
+    assert.ok(html.includes('Chuẩn bị'));
 
     assert.ok(html.includes('Lỗi đồng bộ hành trình'));
-    assert.ok(html.includes('🖨️ In'));
+    assert.ok(html.includes('In'));
     assert.ok(html.includes('Chi tiết &amp; Tài chính'));
   });
 
@@ -1664,7 +1664,7 @@ describe('R39 Orders Mobile WebApp (Rule 0F, Zero-Table)', () => {
     await win.loadOrderFinanceDetail('SP_EST_MODAL', 'shop_1', 'shopee');
     assert.equal(contentEl.innerHTML.includes('MISSING_COST_PROVENANCE'), false, 'Must NEVER display raw MISSING_COST_PROVENANCE code');
     assert.equal(contentEl.innerHTML.includes('Khách thanh toán (Observation)'), false, 'Tab 1 must use clean Vietnamese label');
-    assert.ok(contentEl.innerHTML.includes('📦 Theo giá vốn SKU'), 'Unsettled order with catalog COGS must display Vietnamese SKU badge');
+    assert.ok(contentEl.innerHTML.includes('Theo giá vốn SKU'), 'Unsettled order with catalog COGS must display Vietnamese SKU badge');
     assert.ok(contentEl.innerHTML.includes('80.000'));
     assert.ok(contentEl.innerHTML.includes('SKU_S2_A'));
     assert.ok(contentEl.innerHTML.includes('60.000'));

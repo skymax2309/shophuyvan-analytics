@@ -909,7 +909,7 @@ describe('R39 TikTok Order Metadata (Carrier & Thumbnail) Integration Suite', ()
 
     const blockedThumbHtml = fe.renderThumb('javascript:alert(1)', 18);
     assert.equal(blockedThumbHtml.includes('<img'), false);
-    assert.ok(blockedThumbHtml.includes('📦'));
+    assert.ok(blockedThumbHtml.includes('<svg'));
 
     fe.renderTable(orders);
     assert.equal(tbodyChildren.length, 2);

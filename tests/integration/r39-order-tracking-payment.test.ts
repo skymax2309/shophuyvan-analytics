@@ -1036,7 +1036,7 @@ describe('R39 Order Tracking Number & 3-Channel Payment Method Suite', () => {
     assert.equal(tbodyChildren.length, 2);
     assert.ok(tbodyChildren[0].innerHTML.includes('SPXVN06609593380B'));
     assert.ok(tbodyChildren[0].innerHTML.includes('Mã kiện sàn: OFG249067487217585'));
-    assert.ok(tbodyChildren[0].innerHTML.includes('💵 COD'));
+    assert.ok(tbodyChildren[0].innerHTML.includes('COD'));
     assert.ok(tbodyChildren[1].innerHTML.includes('Chưa có MVĐ'));
     assert.ok(tbodyChildren[1].innerHTML.includes('Mã kiện sàn: OFG998877665544'));
     assert.ok(tbodyChildren[1].innerHTML.includes('Chưa rõ phương thức'));

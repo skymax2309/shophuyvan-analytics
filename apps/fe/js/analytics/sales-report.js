@@ -190,14 +190,14 @@
       {
         id: 'r35-btn-sync-finance',
         activeKind: 'marketplace',
-        busyLabel: '⏳ Đang đồng bộ Shopee/Lazada...',
-        idleLabel: '🔄 Đồng bộ đối soát Shopee/Lazada'
+        busyLabel: 'Đang đồng bộ Shopee/Lazada...',
+        idleLabel: 'Đồng bộ đối soát Shopee/Lazada'
       },
       {
         id: 'r35-btn-sync-tiktok-finance',
         activeKind: 'tiktok',
-        busyLabel: '⏳ Đang đồng bộ TikTok...',
-        idleLabel: '🎵 Đồng bộ TikTok (từ xa / PC)'
+        busyLabel: 'Đang đồng bộ TikTok...',
+        idleLabel: 'Đồng bộ TikTok (từ xa / PC)'
       }
     ];
     for (const cfg of configs) {
@@ -234,7 +234,7 @@
         status: status || 429,
         code: code || 'D1_QUOTA_THROTTLED',
         level: level || 'THROTTLE',
-        message: 'Hệ thống đang tạm giới hạn truy vấn báo cáo do hạn mức đọc D1 miễn phí trong ngày (>80%), ưu tiên giữ ổn định đơn hàng & tồn kho. Báo cáo tự mở lại lúc 07:00 VN hoặc ngay khi nâng cấp Cloudflare Workers Paid ($5/tháng).'
+        message: 'Hệ thống đang tạm giới hạn truy vấn báo cáo do hạn mức truy vấn trong ngày (>80%), ưu tiên giữ ổn định đơn hàng & tồn kho. Báo cáo tự mở lại lúc 07:00 VN hoặc ngay khi nâng cấp Cloudflare Workers Paid ($5/tháng).'
       };
     }
     const rawMsg = res.json && (res.json.message || (res.json.error && res.json.error.message));
@@ -249,7 +249,7 @@
   function renderApiErrorBannerHtml() {
     if (!state.apiError) return '';
     const isQuota = state.apiError.kind === 'd1_quota';
-    const title = isQuota ? '⏳ Tạm giới hạn đọc dữ liệu D1' : '⚠️ Không tải được báo cáo tài chính';
+    const title = isQuota ? 'Tạm giới hạn tải dữ liệu' : 'Không tải được báo cáo tài chính';
     return `<div id="r35-finance-api-error-banner" role="alert" data-error-kind="${escapeHtml(state.apiError.kind)}" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:10px 12px;margin:0 0 12px 0;border-radius:10px;background:#fffbeb;border:1px solid #f59e0b;color:#78350f;font-size:12.5px;line-height:1.45;"><div style="flex:1;min-width:0;"><div style="font-weight:700;margin-bottom:2px;">${title}</div><div>${escapeHtml(state.apiError.message)}</div></div><button type="button" class="r35-btn r35-btn-sm" style="flex-shrink:0;background:#fff;border:1px solid #d97706;color:#92400e;" onclick="window.OmiHubSalesReport.refresh({ force: true })">↻ Thử lại</button></div>`;
   }
 
@@ -405,18 +405,18 @@
       return '<span class="r35-badge r35-badge-verified" data-settlement-badge="VERIFIED_SETTLED">✓ Đã đối soát</span>';
     }
     if (st === 'ORDER_GMV_UNRECONCILED') {
-      return '<span class="r35-badge r35-badge-pending" data-settlement-badge="ORDER_GMV_UNRECONCILED">📋 GMV đơn sàn (chưa đối soát quyết toán)</span>';
+      return '<span class="r35-badge r35-badge-pending" data-settlement-badge="ORDER_GMV_UNRECONCILED">GMV đơn sàn (chưa đối soát quyết toán)</span>';
     }
     if (st === 'MANUALLY_ENTERED_UNVERIFIED') {
-      return '<span class="r35-badge r35-badge-estimated" data-settlement-badge="MANUALLY_ENTERED_UNVERIFIED">✍️ Nhập thủ công (chưa đối soát sàn)</span>';
+      return '<span class="r35-badge r35-badge-estimated" data-settlement-badge="MANUALLY_ENTERED_UNVERIFIED">Nhập thủ công (chưa đối soát sàn)</span>';
     }
     if (st === 'ESTIMATED') {
       return '<span class="r35-badge r35-badge-estimated" data-settlement-badge="ESTIMATED">≈ Ước tính</span>';
     }
     if (st === 'PENDING' || st === 'PENDING_SETTLEMENT') {
-      return '<span class="r35-badge r35-badge-pending" data-settlement-badge="PENDING">⏳ Chờ đối soát</span>';
+      return '<span class="r35-badge r35-badge-pending" data-settlement-badge="PENDING">Chờ đối soát</span>';
     }
-    return '<span class="r35-badge r35-badge-missing" data-settlement-badge="MISSING_SOURCE">⚠️ Thiếu nguồn dữ liệu</span>';
+    return '<span class="r35-badge r35-badge-missing" data-settlement-badge="MISSING_SOURCE">Thiếu nguồn dữ liệu</span>';
   }
 
   function supportsOrderSettlementsEndpoint() {
@@ -461,7 +461,7 @@
       modal.innerHTML = `
         <div class="modal-box r35-modal-box" style="max-width:680px; width:92vw;">
           <div class="modal-header r35-modal-header" style="display:flex;justify-content:space-between;align-items:center;">
-            <div>🔎 Quyền Đối Soát Nguồn Sàn TMĐT (Finance Authority)</div>
+            <div>Quyền Đối Soát Nguồn Sàn TMĐT (Finance Authority)</div>
             <button type="button" class="r35-btn r35-btn-sm modal-close" onclick="window.OmiHubSalesReport.closeFinanceAuthorityModal()">✕</button>
           </div>
           <div class="modal-body r35-modal-body" id="r35-finance-authority-modal-body" style="max-height:70vh; overflow-y:auto; padding:16px;">
@@ -469,7 +469,7 @@
           </div>
           <div class="modal-footer r35-modal-footer" style="display:flex;justify-content:flex-end;gap:8px;">
             <button type="button" class="r35-btn" onclick="window.OmiHubSalesReport.closeFinanceAuthorityModal()">Đóng</button>
-            <button type="button" class="r35-btn r35-btn-primary" onclick="window.OmiHubSalesReport.openFinanceAuthorityPanel(true)">⚡ Kiểm tra quyền lại (Probe)</button>
+            <button type="button" class="r35-btn r35-btn-primary" onclick="window.OmiHubSalesReport.openFinanceAuthorityPanel(true)">Kiểm tra quyền lại (Probe)</button>
           </div>
         </div>
       `;
@@ -487,7 +487,7 @@
       modal.innerHTML = `
         <div class="modal-box r35-modal-box shv-fin-cost-dialog" role="dialog" aria-modal="true" aria-label="Cấu hình giá vốn SKU và chi phí vận hành">
           <div class="modal-header r35-modal-header shv-fin-cost-head">
-            <div>⚙️ Giá Vốn SKU & Chi Phí Vận Hành</div>
+            <div>Giá Vốn SKU & Chi Phí Vận Hành</div>
             <button type="button" class="r35-btn r35-btn-sm modal-close shv-fin-cost-close" aria-label="Đóng hộp thoại giá vốn" onclick="window.OmiHubSalesReport.closeCostSettingsModal()">✕</button>
           </div>
           <div id="r35-cost-settings-modal-body" class="modal-body r35-modal-body shv-fin-cost-body"></div>
@@ -665,12 +665,12 @@
   function renderOrderSettlementsUnavailableCard() {
     return `
       <div class="shv-fin-empty-card">
-        <div class="shv-fin-empty-title">📦 Bảng kê đối soát chi tiết từng đơn</div>
+        <div class="shv-fin-empty-title">Bảng kê đối soát chi tiết từng đơn</div>
         <div class="shv-fin-empty-sub">
-          API danh sách đơn đối soát (<code>/api/v1/analytics/order-settlements</code>) đã sẵn sàng ở bản cập nhật backend mới, đang chờ kích hoạt sau khi mở khoá hạn mức đọc D1.
+          API danh sách đơn đối soát (<code>/api/v1/analytics/order-settlements</code>) đã sẵn sàng ở bản cập nhật backend mới, đang chờ kích hoạt sau khi mở khoá hạn mức hệ thống.
         </div>
         <button type="button" class="r35-btn r35-btn-sm" onclick="window.OmiHubSalesReport.loadOrderSettlements({ force: true })">
-          🔄 Kiểm tra kết nối API đơn hàng
+          Kiểm tra kết nối API đơn hàng
         </button>
       </div>
     `;
@@ -678,7 +678,7 @@
 
   function renderMobileOrderListHtml() {
     if (state.orderLoading && state.orderItems.length === 0) {
-      return '<div class="shv-fin-empty-card"><div class="shv-fin-empty-sub">⏳ Đang tải danh sách đơn đối soát...</div></div>';
+      return '<div class="shv-fin-empty-card"><div class="shv-fin-empty-sub">Đang tải danh sách đơn đối soát...</div></div>';
     }
     if (state.orderApiUnavailable && !supportsOrderSettlementsEndpoint()) {
       return renderOrderSettlementsUnavailableCard();
@@ -723,14 +723,14 @@
       `;
     }).join('');
     const moreBtn = state.orderHasMore
-      ? `<button type="button" id="r35-btn-load-more-orders" class="r35-btn" style="width:100%;margin-top:8px;" ${state.orderLoading ? 'disabled' : ''} onclick="window.OmiHubSalesReport.loadOrderSettlements({ append: true })">${state.orderLoading ? '⏳ Đang tải thêm...' : `Tải thêm đơn (${state.orderItems.length}/${state.orderTotal})`}</button>`
+      ? `<button type="button" id="r35-btn-load-more-orders" class="r35-btn" style="width:100%;margin-top:8px;" ${state.orderLoading ? 'disabled' : ''} onclick="window.OmiHubSalesReport.loadOrderSettlements({ append: true })">${state.orderLoading ? 'Đang tải thêm...' : `Tải thêm đơn (${state.orderItems.length}/${state.orderTotal})`}</button>`
       : '';
     return `<div class="shv-fin-order-list">${cards}</div>${moreBtn}`;
   }
 
   function renderDesktopOrderTabHtml() {
     if (state.orderLoading && state.orderItems.length === 0) {
-      return '<div style="padding:20px;text-align:center;color:#64748b;">⏳ Đang tải danh sách đơn đối soát...</div>';
+      return '<div style="padding:20px;text-align:center;color:#64748b;">Đang tải danh sách đơn đối soát...</div>';
     }
     if ((state.orderApiUnavailable || !state.orderLoadedOnce) && !supportsOrderSettlementsEndpoint()) {
       return renderOrderSettlementsUnavailableCard();
@@ -754,7 +754,7 @@
       `;
     }).join('');
     const moreBtn = state.orderHasMore
-      ? `<div style="margin-top:10px;text-align:center;"><button type="button" id="r35-btn-load-more-orders" class="r35-btn r35-btn-sm" ${state.orderLoading ? 'disabled' : ''} onclick="window.OmiHubSalesReport.loadOrderSettlements({ append: true })">${state.orderLoading ? '⏳ Đang tải...' : `Tải thêm đơn (${state.orderItems.length}/${state.orderTotal})`}</button></div>`
+      ? `<div style="margin-top:10px;text-align:center;"><button type="button" id="r35-btn-load-more-orders" class="r35-btn r35-btn-sm" ${state.orderLoading ? 'disabled' : ''} onclick="window.OmiHubSalesReport.loadOrderSettlements({ append: true })">${state.orderLoading ? 'Đang tải...' : `Tải thêm đơn (${state.orderItems.length}/${state.orderTotal})`}</button></div>`
       : '';
     return `
       <div class="r35-scroll-x">
@@ -827,33 +827,33 @@
 
       <div class="shv-fin-group-card">
         <div class="shv-fin-group-title">Doanh thu & Khuyến mãi</div>
-        ${row('🛒', 'Tiền hàng đơn bán (GMV)', 'profit-item-goods', escapeHtml(formatVnd(vm.activeGmvVal)), 'is-bold')}
-        ${row('🏷️', 'Giảm giá sản phẩm', 'cf-productDiscount', formatCashflowBreakdownVal(vm, 'productDiscount'))}
-        ${row('🎟️', 'Voucher của shop', 'cf-shopVoucher', formatCashflowBreakdownVal(vm, 'shopVoucher'))}
-        ${row('🎁', 'Voucher sàn trợ giá', 'cf-platformVoucher', formatCashflowBreakdownVal(vm, 'platformVoucher'))}
+        ${row('', 'Tiền hàng đơn bán (GMV)', 'profit-item-goods', escapeHtml(formatVnd(vm.activeGmvVal)), 'is-bold')}
+        ${row('', 'Giảm giá sản phẩm', 'cf-productDiscount', formatCashflowBreakdownVal(vm, 'productDiscount'))}
+        ${row('', 'Voucher của shop', 'cf-shopVoucher', formatCashflowBreakdownVal(vm, 'shopVoucher'))}
+        ${row('', 'Voucher sàn trợ giá', 'cf-platformVoucher', formatCashflowBreakdownVal(vm, 'platformVoucher'))}
       </div>
 
       <div class="shv-fin-group-card">
         <div class="shv-fin-group-title">Phí sàn TMĐT</div>
-        ${row('🏛️', 'Phí cố định sàn', 'cf-fixedFee', formatCashflowBreakdownVal(vm, 'fixedFee'))}
-        ${row('⚡', 'Phí dịch vụ sàn', 'cf-serviceFee', formatCashflowBreakdownVal(vm, 'serviceFee'))}
-        ${row('💳', 'Phí thanh toán', 'cf-paymentFee', formatCashflowBreakdownVal(vm, 'paymentFee'))}
-        ${row('🤝', 'Phí tiếp thị liên kết', 'cf-affiliateFee', formatCashflowBreakdownVal(vm, 'affiliateFee'))}
-        ${row('📋', 'Phí khác của sàn', 'cf-otherFees', formatCashflowBreakdownVal(vm, 'otherFees'))}
+        ${row('', 'Phí cố định sàn', 'cf-fixedFee', formatCashflowBreakdownVal(vm, 'fixedFee'))}
+        ${row('', 'Phí dịch vụ sàn', 'cf-serviceFee', formatCashflowBreakdownVal(vm, 'serviceFee'))}
+        ${row('', 'Phí thanh toán', 'cf-paymentFee', formatCashflowBreakdownVal(vm, 'paymentFee'))}
+        ${row('', 'Phí tiếp thị liên kết', 'cf-affiliateFee', formatCashflowBreakdownVal(vm, 'affiliateFee'))}
+        ${row('', 'Phí khác của sàn', 'cf-otherFees', formatCashflowBreakdownVal(vm, 'otherFees'))}
         ${row('∑', 'Tổng các loại phí sàn', 'cf-totalFees', formatCashflowBreakdownVal(vm, 'totalFees'), 'is-highlight-warn')}
       </div>
 
       <div class="shv-fin-group-card">
         <div class="shv-fin-group-title">Thuế, Vận chuyển & Kết quả</div>
-        ${row('🧾', 'Thuế GTGT (VAT)', 'cf-vat', formatCashflowBreakdownVal(vm, 'vat'))}
-        ${row('👤', 'Thuế TNCN (PIT)', 'cf-pit', formatCashflowBreakdownVal(vm, 'pit'))}
-        ${row('📑', 'Tổng thuế khấu trừ', 'cf-taxWithheld', formatCashflowBreakdownVal(vm, 'taxWithheld'))}
-        ${row('🚚', 'Phí vận chuyển điều chỉnh', 'cf-shipping', formatCashflowBreakdownVal(vm, 'shipping'))}
-        ${row('↩️', 'Hoàn tiền / Trả hàng', 'cf-refund', formatCashflowBreakdownVal(vm, 'refund'))}
-        ${row('📦', 'Giá vốn hàng bán (COGS)', 'profit-item-cogs', escapeHtml(cogsDisplay))}
-        ${row('⚙️', 'Chi phí vận hành & Ads', 'cf-operating-costs', escapeHtml(vm.opsVal !== null ? formatVnd(vm.opsVal) : 'Chưa cấu hình'))}
-        ${row('💵', payoutLabel, 'profit-total-revenue', escapeHtml(payoutDisplay), 'is-highlight-blue')}
-        ${row('📈', 'Lợi nhuận ròng thực', 'profit-net-profit', escapeHtml(netProfitDisplay), 'is-highlight-green')}
+        ${row('', 'Thuế GTGT (VAT)', 'cf-vat', formatCashflowBreakdownVal(vm, 'vat'))}
+        ${row('', 'Thuế TNCN (PIT)', 'cf-pit', formatCashflowBreakdownVal(vm, 'pit'))}
+        ${row('', 'Tổng thuế khấu trừ', 'cf-taxWithheld', formatCashflowBreakdownVal(vm, 'taxWithheld'))}
+        ${row('', 'Phí vận chuyển điều chỉnh', 'cf-shipping', formatCashflowBreakdownVal(vm, 'shipping'))}
+        ${row('', 'Hoàn tiền / Trả hàng', 'cf-refund', formatCashflowBreakdownVal(vm, 'refund'))}
+        ${row('', 'Giá vốn hàng bán (COGS)', 'profit-item-cogs', escapeHtml(cogsDisplay))}
+        ${row('', 'Chi phí vận hành & Ads', 'cf-operating-costs', escapeHtml(vm.opsVal !== null ? formatVnd(vm.opsVal) : 'Chưa cấu hình'))}
+        ${row('', payoutLabel, 'profit-total-revenue', escapeHtml(payoutDisplay), 'is-highlight-blue')}
+        ${row('', 'Lợi nhuận ròng thực', 'profit-net-profit', escapeHtml(netProfitDisplay), 'is-highlight-green')}
       </div>
     `;
   }
@@ -917,15 +917,15 @@
       </div>
 
       <div class="shv-fin-mini-strip">
-        <span class="r35-badge r35-badge-pending" id="r35-coverage-badge">🎯 Đối soát: ${formatNum(vm.actualIncomeCount)}/${formatNum(vm.totalOrders)} đơn</span>
-        ${vm.unverifiedDateCount > 0 ? `<span class="r35-badge r35-badge-missing" id="r35-unverified-date-badge">🕒 ${formatNum(vm.unverifiedDateCount)} chờ ngày nguồn</span>` : ''}
-        ${vm.missingCogsCount > 0 ? `<button type="button" class="r35-badge r35-badge-missing shv-fin-badge-btn" id="r35-missing-cogs-badge" onclick="window.OmiHubSalesReport.openCostSettingsModal('missing-cogs')">📦 ${formatNum(vm.missingCogsCount)} thiếu giá vốn ✎</button>` : ''}
-        <button type="button" id="r35-btn-mobile-cost-settings" class="r35-btn r35-btn-sm shv-fin-cost-trigger" onclick="window.OmiHubSalesReport.openCostSettingsModal('missing-cogs')">⚙️ Giá vốn & Chi phí</button>
+        <span class="r35-badge r35-badge-pending" id="r35-coverage-badge">Đối soát: ${formatNum(vm.actualIncomeCount)}/${formatNum(vm.totalOrders)} đơn</span>
+        ${vm.unverifiedDateCount > 0 ? `<span class="r35-badge r35-badge-missing" id="r35-unverified-date-badge">${formatNum(vm.unverifiedDateCount)} chờ ngày nguồn</span>` : ''}
+        ${vm.missingCogsCount > 0 ? `<button type="button" class="r35-badge r35-badge-missing shv-fin-badge-btn" id="r35-missing-cogs-badge" onclick="window.OmiHubSalesReport.openCostSettingsModal('missing-cogs')">${formatNum(vm.missingCogsCount)} thiếu giá vốn </button>` : ''}
+        <button type="button" id="r35-btn-mobile-cost-settings" class="r35-btn r35-btn-sm shv-fin-cost-trigger" onclick="window.OmiHubSalesReport.openCostSettingsModal('missing-cogs')">Giá vốn & Chi phí</button>
       </div>
 
       <div class="shv-fin-group-card">
         <div class="shv-fin-group-head">
-          <span class="shv-fin-group-title" style="margin:0;">📈 Doanh thu & Đơn theo ngày</span>
+          <span class="shv-fin-group-title" style="margin:0;">Doanh thu & Đơn theo ngày</span>
           <span class="shv-fin-muted-val">${escapeHtml(state.preset.toUpperCase())}</span>
         </div>
         <div id="chart-container">${renderSvgChart(vm.timeSeries, 175)}</div>
@@ -933,15 +933,15 @@
 
       <div class="shv-fin-group-card shv-fin-secondary-metrics">
         <div class="shv-fin-row">
-          <div class="shv-fin-row-label">💳 Khách thanh toán</div>
+          <div class="shv-fin-row-label">Khách thanh toán</div>
           <div class="shv-fin-row-val r35-num" id="metric-buyer-paid">${escapeHtml(vm.buyerPaidVal !== null ? formatVnd(vm.buyerPaidVal) : 'Chưa có quan sát')}</div>
         </div>
         <div class="shv-fin-row">
-          <div class="shv-fin-row-label">📦 Chi phí vận hành</div>
+          <div class="shv-fin-row-label">Chi phí vận hành</div>
           <div class="shv-fin-row-val r35-num" id="metric-ops-cost">${escapeHtml(vm.opsVal !== null ? formatVnd(vm.opsVal) : 'Chưa có dữ liệu')}</div>
         </div>
         <div class="shv-fin-row">
-          <div class="shv-fin-row-label">📈 Lợi nhuận ròng thực</div>
+          <div class="shv-fin-row-label">Lợi nhuận ròng thực</div>
           <div class="shv-fin-row-val r35-num" id="metric-profit">${escapeHtml(vm.actualProfitVal !== null ? formatSignedVnd(vm.actualProfitVal) : 'Chưa đủ dữ liệu đối soát')}</div>
         </div>
       </div>
@@ -1007,12 +1007,12 @@
 
     return `
       <div class="shv-fin-group-card">
-        <div class="shv-fin-group-title">🏪 Phân bổ theo Sàn TMĐT</div>
+        <div class="shv-fin-group-title">Phân bổ theo Sàn TMĐT</div>
         <div class="shv-fin-order-list" id="channel-breakdown-list">${channelCards}</div>
       </div>
 
       <div class="shv-fin-group-card">
-        <div class="shv-fin-group-title">🏆 Top Sản Phẩm</div>
+        <div class="shv-fin-group-title">Top Sản Phẩm</div>
         <div class="shv-fin-pill-row" style="margin-bottom:8px;">
           <button type="button" class="r35-tab-btn ${state.topStatus === 'DELIVERED' ? 'active' : ''}" data-top-status="DELIVERED" onclick="window.OmiHubSalesReport.setTopStatus('DELIVERED')">Đã giao</button>
           <button type="button" class="r35-tab-btn ${state.topStatus === 'READY_TO_SHIP' ? 'active' : ''}" data-top-status="READY_TO_SHIP" onclick="window.OmiHubSalesReport.setTopStatus('READY_TO_SHIP')">Chờ lấy</button>
@@ -1023,7 +1023,7 @@
       </div>
 
       <div class="shv-fin-group-card">
-        <div class="shv-fin-group-title">🎥 Nhân viên đóng gói</div>
+        <div class="shv-fin-group-title">Nhân viên đóng gói</div>
         <div id="r35-staff-packing-list">${staffCards}</div>
       </div>
     `;
@@ -1036,7 +1036,7 @@
       <div id="r35-mobile-filter-sheet" class="shv-fin-sheet-backdrop ${openCls}" aria-hidden="${state.filterSheetOpen ? 'false' : 'true'}" onclick="if(event.target===this)window.OmiHubSalesReport.toggleFilterSheet(false)">
         <div class="shv-fin-sheet-panel">
           <div class="shv-fin-sheet-head">
-            <strong>⚙️ Bộ lọc & Đồng bộ nguồn sàn</strong>
+            <strong>Bộ lọc & Đồng bộ nguồn sàn</strong>
             <button type="button" class="r35-btn r35-btn-sm" onclick="window.OmiHubSalesReport.toggleFilterSheet(false)">Đóng</button>
           </div>
           <div class="shv-fin-sheet-body">
@@ -1066,20 +1066,20 @@
             <button type="button" id="r35-btn-apply-dates" class="r35-btn r35-btn-primary" style="width:100%;margin:10px 0 14px;" onclick="window.OmiHubSalesReport.applyCustomDates()">Áp dụng khoảng ngày</button>
 
             <div class="shv-fin-sheet-sync-box">
-              <div class="shv-fin-group-title">🔄 Đồng bộ thủ công (khi cần kéo ngay)</div>
+              <div class="shv-fin-group-title">Đồng bộ thủ công (khi cần kéo ngay)</div>
               <div class="shv-fin-mini-label" style="margin-bottom:8px;">Mặc định hệ thống tự đồng bộ mỗi 10-15 phút + Webhook đơn mới.</div>
               <div class="shv-fin-sheet-actions">
                 <button type="button" id="r35-btn-sync-finance" class="r35-btn r35-btn-primary" ${state.syncLoading ? 'disabled' : ''} onclick="window.OmiHubSalesReport.syncFinanceData()">
-                  ${state.syncLoading && state.activeSyncKind === 'marketplace' ? '⏳ Đang đồng bộ Shopee/Lazada...' : '🔄 Đồng bộ đối soát Shopee/Lazada'}
+                  ${state.syncLoading && state.activeSyncKind === 'marketplace' ? 'Đang đồng bộ Shopee/Lazada...' : 'Đồng bộ đối soát Shopee/Lazada'}
                 </button>
                 <button type="button" id="r35-btn-sync-tiktok-finance" class="r35-btn" ${state.syncLoading ? 'disabled' : ''} style="background:#0f172a;color:#fff;border-color:#0f172a;" onclick="window.OmiHubSalesReport.syncTikTokLocalFinance()">
-                  ${state.syncLoading && state.activeSyncKind === 'tiktok' ? '⏳ Đang đồng bộ TikTok...' : '🎵 Đồng bộ TikTok (từ xa / PC)'}
+                  ${state.syncLoading && state.activeSyncKind === 'tiktok' ? 'Đang đồng bộ TikTok...' : 'Đồng bộ TikTok (từ xa / PC)'}
                 </button>
                 <button type="button" id="r35-btn-finance-authority" class="r35-btn" onclick="window.OmiHubSalesReport.openFinanceAuthorityPanel()">
-                  🔎 Kiểm tra quyền đối soát
+                  Kiểm tra quyền đối soát
                 </button>
                 <button type="button" id="r35-btn-sheet-cost-settings" class="r35-btn" onclick="window.OmiHubSalesReport.toggleFilterSheet(false); window.OmiHubSalesReport.openCostSettingsModal('missing-cogs');">
-                  ⚙️ Nhập giá vốn & Chi phí vận hành
+                  Nhập giá vốn & Chi phí vận hành
                 </button>
               </div>
               <div style="margin-top:8px;">${renderSyncStatusBannerHtml('r35-finance-sync-status-sheet')}</div>
@@ -1119,12 +1119,12 @@
       <div class="shv-fin-mobile-shell" id="r35-sales-report-root" data-viewport-mode="mobile">
         <div class="shv-fin-mobile-head">
           <div class="shv-fin-mobile-title-row">
-            <h2 class="shv-fin-mobile-title">📊 Tài chính</h2>
-            <span class="shv-fin-sync-pill">🟢 ${escapeHtml(syncFreshLabel)}</span>
+            <h2 class="shv-fin-mobile-title">Tài chính</h2>
+            <span class="shv-fin-sync-pill">${escapeHtml(syncFreshLabel)}</span>
           </div>
           <div class="shv-fin-mobile-head-actions">
             <button type="button" id="r35-btn-mobile-filter" class="r35-btn r35-btn-sm shv-fin-icon-btn" onclick="window.OmiHubSalesReport.toggleFilterSheet()">
-              ⚙️ Lọc${activeExtra > 0 ? `<span class="shv-fin-filter-dot">${activeExtra}</span>` : ''}
+              Lọc${activeExtra > 0 ? `<span class="shv-fin-filter-dot">${activeExtra}</span>` : ''}
             </button>
             <button type="button" id="r35-btn-mobile-refresh" class="r35-btn r35-btn-sm shv-fin-icon-btn" aria-label="Làm mới số liệu" onclick="window.OmiHubSalesReport.refresh({ force: true })">↻</button>
           </div>
@@ -1157,7 +1157,7 @@
     if (state.desktopBottomTab === 'products') {
       return `
         <div class="r35-header-bar" style="margin-bottom:10px;">
-          <div style="font-weight:700;font-size:14px;">🏆 Top Sản Phẩm Theo Trạng Thái Đơn Hàng</div>
+          <div style="font-weight:700;font-size:14px;">Top Sản Phẩm Theo Trạng Thái Đơn Hàng</div>
           <div class="r35-tabs">
             <button type="button" class="r35-tab-btn ${state.topStatus === 'DELIVERED' ? 'active' : ''}" data-top-status="DELIVERED" onclick="window.OmiHubSalesReport.setTopStatus('DELIVERED')">Đã giao (DELIVERED)</button>
             <button type="button" class="r35-tab-btn ${state.topStatus === 'READY_TO_SHIP' ? 'active' : ''}" data-top-status="READY_TO_SHIP" onclick="window.OmiHubSalesReport.setTopStatus('READY_TO_SHIP')">Chờ lấy hàng (READY_TO_SHIP)</button>
@@ -1198,7 +1198,7 @@
     }
     if (state.desktopBottomTab === 'packing') {
       return `
-        <div style="font-weight:700;font-size:14px;margin-bottom:10px;">🎥 Hiệu Suất Nhân Viên Quay Video Đóng Gói</div>
+        <div style="font-weight:700;font-size:14px;margin-bottom:10px;">Hiệu Suất Nhân Viên Quay Video Đóng Gói</div>
         <div class="r35-scroll-x">
           <table class="r35-table">
             <thead>
@@ -1225,7 +1225,7 @@
     }
     return `
       <div class="r35-header-bar" style="margin-bottom:10px;">
-        <div style="font-weight:700;font-size:14px;">📦 Đối Soát Chi Tiết Từng Đơn Hàng</div>
+        <div style="font-weight:700;font-size:14px;">Đối Soát Chi Tiết Từng Đơn Hàng</div>
         <div style="display:flex;gap:8px;align-items:center;">
           <input type="search" id="r35-order-search-input" class="r35-input" style="min-height:34px;padding:4px 10px;" placeholder="Tìm mã đơn hàng..." value="${escapeHtml(state.orderSearch)}" oninput="window.OmiHubSalesReport.setOrderSearch(this.value)" />
         </div>
@@ -1265,20 +1265,20 @@
       <div class="r35-card" id="r35-sales-report-root" data-viewport-mode="desktop">
         <div class="r35-header-bar" style="flex-wrap:wrap;gap:10px;">
           <div>
-            <h2 style="margin:0;font-size:18px;color:#0f172a;">📊 Báo Cáo Doanh Thu, Dòng Tiền & Đối Soát Sàn (D1 Thật)</h2>
+            <h2 style="margin:0;font-size:18px;color:#0f172a;">Báo Cáo Doanh Thu, Dòng Tiền & Đối Soát Sàn</h2>
             <div style="font-size:12.5px;color:#64748b;margin-top:2px;">
-              Múi giờ chuẩn: <strong>Asia/Ho_Chi_Minh (UTC+7)</strong> · Đối soát sự kiện nguồn sàn 0017 · <span class="shv-fin-sync-pill" style="display:inline-flex;">🟢 ${escapeHtml(syncFreshLabel)}</span>
+              Múi giờ chuẩn: <strong>Asia/Ho_Chi_Minh (UTC+7)</strong> · Đối soát sự kiện nguồn sàn 0017 · <span class="shv-fin-sync-pill" style="display:inline-flex;">${escapeHtml(syncFreshLabel)}</span>
             </div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             ${renderStatusBadge(vm.dataQualityStatus)}
-            <span class="r35-badge r35-badge-pending" data-settlement-badge="ORDER_GMV_UNRECONCILED">📋 GMV đơn sàn (chưa đối soát quyết toán)</span>
-            ${vm.missingPriceCount > 0 ? `<span class="r35-badge r35-badge-missing" id="r35-missing-price-badge">⚠️ ${formatNum(vm.missingPriceCount)} đơn chỉ có trạng thái (chưa có giá)</span>` : ''}
-            ${vm.unverifiedDateCount > 0 ? `<span class="r35-badge r35-badge-missing" id="r35-unverified-date-badge">🕒 ${formatNum(vm.unverifiedDateCount)} đơn chờ xác minh ngày nguồn</span>` : ''}
-            ${vm.totalOrders > 0 ? `<span class="r35-badge r35-badge-info" id="r35-coverage-badge">🎯 Tiến độ đối soát: ${formatNum(vm.actualIncomeCount)}/${formatNum(vm.totalOrders)} đơn</span>` : ''}
-            ${vm.missingActualIncomeCount > 0 && vm.totalOrders > 0 ? `<span class="r35-badge r35-badge-missing" id="r35-missing-income-badge">⏳ ${formatNum(vm.missingActualIncomeCount)} đơn chưa có quyết toán sàn</span>` : ''}
-            ${vm.missingCogsCount > 0 ? `<button type="button" class="r35-badge r35-badge-missing shv-fin-badge-btn" id="r35-missing-cogs-badge" onclick="window.OmiHubSalesReport.openCostSettingsModal('missing-cogs')">📦 ${formatNum(vm.missingCogsCount)} đơn thiếu giá vốn SKU ✎</button>` : ''}
-            ${vm.migrationWarning ? `<span class="r35-badge r35-badge-missing" id="r35-migration-warning-badge">⚠️ ${escapeHtml(vm.migrationWarning)}</span>` : ''}
+            <span class="r35-badge r35-badge-pending" data-settlement-badge="ORDER_GMV_UNRECONCILED">GMV đơn sàn (chưa đối soát quyết toán)</span>
+            ${vm.missingPriceCount > 0 ? `<span class="r35-badge r35-badge-missing" id="r35-missing-price-badge">${formatNum(vm.missingPriceCount)} đơn chỉ có trạng thái (chưa có giá)</span>` : ''}
+            ${vm.unverifiedDateCount > 0 ? `<span class="r35-badge r35-badge-missing" id="r35-unverified-date-badge">${formatNum(vm.unverifiedDateCount)} đơn chờ xác minh ngày nguồn</span>` : ''}
+            ${vm.totalOrders > 0 ? `<span class="r35-badge r35-badge-info" id="r35-coverage-badge">Tiến độ đối soát: ${formatNum(vm.actualIncomeCount)}/${formatNum(vm.totalOrders)} đơn</span>` : ''}
+            ${vm.missingActualIncomeCount > 0 && vm.totalOrders > 0 ? `<span class="r35-badge r35-badge-missing" id="r35-missing-income-badge">${formatNum(vm.missingActualIncomeCount)} đơn chưa có quyết toán sàn</span>` : ''}
+            ${vm.missingCogsCount > 0 ? `<button type="button" class="r35-badge r35-badge-missing shv-fin-badge-btn" id="r35-missing-cogs-badge" onclick="window.OmiHubSalesReport.openCostSettingsModal('missing-cogs')">${formatNum(vm.missingCogsCount)} đơn thiếu giá vốn SKU </button>` : ''}
+            ${vm.migrationWarning ? `<span class="r35-badge r35-badge-missing" id="r35-migration-warning-badge">${escapeHtml(vm.migrationWarning)}</span>` : ''}
           </div>
         </div>
 
@@ -1303,20 +1303,20 @@
 
         <div class="r35-finance-control-bar" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
           <div style="display:flex;align-items:center;gap:8px;">
-            <span style="font-size:14px;">🏛️</span>
+            <span style="font-size:14px;"></span>
             <div>
               <strong style="font-size:13px;color:#0f172a;">Đối Soát Nguồn Sàn Tự Động (Cron 10p · Webhook · TikTok 15p)</strong>
               <div style="font-size:11.5px;color:#64748b;">Có thể bấm đồng bộ tay bất cứ lúc nào khi vừa có đơn mới hoặc đối soát ngay</div>
             </div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <button type="button" id="r35-btn-cost-settings" class="r35-btn r35-btn-sm" style="background:#fff;border:1px solid #cbd5e1;" onclick="window.OmiHubSalesReport.openCostSettingsModal('missing-cogs')">⚙️ Giá vốn & Chi phí</button>
-            <button type="button" id="r35-btn-finance-authority" class="r35-btn r35-btn-sm" style="background:#fff;border:1px solid #cbd5e1;" onclick="window.OmiHubSalesReport.openFinanceAuthorityPanel()">🔎 Kiểm tra quyền đối soát</button>
+            <button type="button" id="r35-btn-cost-settings" class="r35-btn r35-btn-sm" style="background:#fff;border:1px solid #cbd5e1;" onclick="window.OmiHubSalesReport.openCostSettingsModal('missing-cogs')">Giá vốn & Chi phí</button>
+            <button type="button" id="r35-btn-finance-authority" class="r35-btn r35-btn-sm" style="background:#fff;border:1px solid #cbd5e1;" onclick="window.OmiHubSalesReport.openFinanceAuthorityPanel()">Kiểm tra quyền đối soát</button>
             <button type="button" id="r35-btn-sync-finance" class="r35-btn r35-btn-sm r35-btn-primary" ${state.syncLoading ? 'disabled' : ''} style="${state.syncLoading ? 'opacity:0.72;cursor:not-allowed;' : ''}" onclick="window.OmiHubSalesReport.syncFinanceData()">
-              ${state.syncLoading && state.activeSyncKind === 'marketplace' ? '⏳ Đang đồng bộ Shopee/Lazada...' : '🔄 Đồng bộ đối soát Shopee/Lazada'}
+              ${state.syncLoading && state.activeSyncKind === 'marketplace' ? 'Đang đồng bộ Shopee/Lazada...' : 'Đồng bộ đối soát Shopee/Lazada'}
             </button>
             <button type="button" id="r35-btn-sync-tiktok-finance" class="r35-btn r35-btn-sm" ${state.syncLoading ? 'disabled' : ''} style="background:#0f172a;color:#fff;border:none;${state.syncLoading ? 'opacity:0.72;cursor:not-allowed;' : ''}" onclick="window.OmiHubSalesReport.syncTikTokLocalFinance()">
-              ${state.syncLoading && state.activeSyncKind === 'tiktok' ? '⏳ Đang đồng bộ TikTok...' : '🎵 Đồng bộ TikTok (từ xa / PC)'}
+              ${state.syncLoading && state.activeSyncKind === 'tiktok' ? 'Đang đồng bộ TikTok...' : 'Đồng bộ TikTok (từ xa / PC)'}
             </button>
           </div>
           ${renderSyncStatusBannerHtml('r35-finance-sync-status')}
@@ -1372,7 +1372,7 @@
         <div class="r35-card" style="margin-bottom:0;">
           <div class="r35-header-bar" style="margin-bottom:8px;">
             <div>
-              <div style="font-weight:700;font-size:14.5px;">💰 Phân Tích Dòng Tiền & Quyết Toán (14 Khoản Nguồn Sàn)</div>
+              <div style="font-weight:700;font-size:14.5px;">Phân Tích Dòng Tiền & Quyết Toán (14 Khoản Nguồn Sàn)</div>
               <div style="font-size:11.5px;color:#64748b;margin-top:2px;">${desktopCashflowSubtitleHtml}</div>
             </div>
             <div class="r35-tabs" role="tablist">
@@ -1385,25 +1385,25 @@
           <div class="r35-scroll-x">
             <table class="r35-table" style="font-size:12.5px;">
               <tbody>
-                <tr><td>🛒 <strong>Tiền hàng đơn bán (GMV)</strong></td><td style="text-align:right;font-weight:700;" id="profit-item-goods">${escapeHtml(formatVnd(vm.activeGmvVal))}</td></tr>
+                <tr><td><strong>Tiền hàng đơn bán (GMV)</strong></td><td style="text-align:right;font-weight:700;" id="profit-item-goods">${escapeHtml(formatVnd(vm.activeGmvVal))}</td></tr>
                 <tr><td>% Giảm giá sản phẩm (productDiscount)</td><td style="text-align:right;color:#d97706;" id="cf-productDiscount">${formatCashflowBreakdownVal(vm, 'productDiscount')}</td></tr>
-                <tr><td>🏷️ Voucher của shop (shopVoucher)</td><td style="text-align:right;color:#d97706;" id="cf-shopVoucher">${formatCashflowBreakdownVal(vm, 'shopVoucher')}</td></tr>
-                <tr><td>🎟️ Voucher sàn trợ giá (platformVoucher)</td><td style="text-align:right;" id="cf-platformVoucher">${formatCashflowBreakdownVal(vm, 'platformVoucher')}</td></tr>
-                <tr><td>🏛️ Phí cố định sàn (fixedFee)</td><td style="text-align:right;" id="cf-fixedFee">${formatCashflowBreakdownVal(vm, 'fixedFee')}</td></tr>
-                <tr><td>⚡ Phí dịch vụ sàn (serviceFee)</td><td style="text-align:right;" id="cf-serviceFee">${formatCashflowBreakdownVal(vm, 'serviceFee')}</td></tr>
-                <tr><td>💳 Phí thanh toán (paymentFee)</td><td style="text-align:right;" id="cf-paymentFee">${formatCashflowBreakdownVal(vm, 'paymentFee')}</td></tr>
-                <tr><td>🤝 Phí tiếp thị liên kết (affiliateFee)</td><td style="text-align:right;" id="cf-affiliateFee">${formatCashflowBreakdownVal(vm, 'affiliateFee')}</td></tr>
-                <tr><td>📋 Phí khác của sàn (otherFees)</td><td style="text-align:right;" id="cf-otherFees">${formatCashflowBreakdownVal(vm, 'otherFees')}</td></tr>
+                <tr><td>Voucher của shop (shopVoucher)</td><td style="text-align:right;color:#d97706;" id="cf-shopVoucher">${formatCashflowBreakdownVal(vm, 'shopVoucher')}</td></tr>
+                <tr><td>Voucher sàn trợ giá (platformVoucher)</td><td style="text-align:right;" id="cf-platformVoucher">${formatCashflowBreakdownVal(vm, 'platformVoucher')}</td></tr>
+                <tr><td>Phí cố định sàn (fixedFee)</td><td style="text-align:right;" id="cf-fixedFee">${formatCashflowBreakdownVal(vm, 'fixedFee')}</td></tr>
+                <tr><td>Phí dịch vụ sàn (serviceFee)</td><td style="text-align:right;" id="cf-serviceFee">${formatCashflowBreakdownVal(vm, 'serviceFee')}</td></tr>
+                <tr><td>Phí thanh toán (paymentFee)</td><td style="text-align:right;" id="cf-paymentFee">${formatCashflowBreakdownVal(vm, 'paymentFee')}</td></tr>
+                <tr><td>Phí tiếp thị liên kết (affiliateFee)</td><td style="text-align:right;" id="cf-affiliateFee">${formatCashflowBreakdownVal(vm, 'affiliateFee')}</td></tr>
+                <tr><td>Phí khác của sàn (otherFees)</td><td style="text-align:right;" id="cf-otherFees">${formatCashflowBreakdownVal(vm, 'otherFees')}</td></tr>
                 <tr style="background:#f8fafc;font-weight:600;"><td>∑ <strong>Tổng các loại phí sàn (totalFees)</strong></td><td style="text-align:right;color:#dc2626;" id="cf-totalFees">${formatCashflowBreakdownVal(vm, 'totalFees')}</td></tr>
-                <tr><td>🧾 Thuế GTGT (VAT)</td><td style="text-align:right;" id="cf-vat">${formatCashflowBreakdownVal(vm, 'vat')}</td></tr>
-                <tr><td>👤 Thuế TNCN (PIT)</td><td style="text-align:right;" id="cf-pit">${formatCashflowBreakdownVal(vm, 'pit')}</td></tr>
-                <tr><td>📑 Tổng thuế khấu trừ (taxWithheld)</td><td style="text-align:right;" id="cf-taxWithheld">${formatCashflowBreakdownVal(vm, 'taxWithheld')}</td></tr>
-                <tr><td>🚚 Phí vận chuyển điều chỉnh (shipping)</td><td style="text-align:right;" id="cf-shipping">${formatCashflowBreakdownVal(vm, 'shipping')}</td></tr>
-                <tr><td>↩️ Hoàn tiền / Trả hàng (refund)</td><td style="text-align:right;" id="cf-refund">${formatCashflowBreakdownVal(vm, 'refund')}</td></tr>
-                <tr><td>📦 Giá vốn hàng bán (COGS)</td><td style="text-align:right;" id="profit-item-cogs">${escapeHtml(displayCogs)}</td></tr>
-                <tr><td>⚙️ Chi phí vận hành & Ads</td><td style="text-align:right;" id="profit-item-ops">${escapeHtml(opsVal !== null ? formatVnd(opsVal) : 'Chưa cấu hình')}</td></tr>
-                <tr style="background:#eff6ff;border-top:2px solid #bfdbfe;"><td><strong>💵 ${escapeHtml(desktopPayoutLabel)}</strong></td><td style="text-align:right;font-weight:800;color:#2563eb;" id="profit-total-revenue">${escapeHtml(desktopPayoutDisplay)}</td></tr>
-                <tr style="background:#f0fdf4;"><td><strong>📈 LỢI NHUẬN RÒNG THỰC</strong></td><td style="text-align:right;font-weight:800;color:#16a34a;" id="profit-net-profit">${escapeHtml(desktopNetProfitDisplay)}</td></tr>
+                <tr><td>Thuế GTGT (VAT)</td><td style="text-align:right;" id="cf-vat">${formatCashflowBreakdownVal(vm, 'vat')}</td></tr>
+                <tr><td>Thuế TNCN (PIT)</td><td style="text-align:right;" id="cf-pit">${formatCashflowBreakdownVal(vm, 'pit')}</td></tr>
+                <tr><td>Tổng thuế khấu trừ (taxWithheld)</td><td style="text-align:right;" id="cf-taxWithheld">${formatCashflowBreakdownVal(vm, 'taxWithheld')}</td></tr>
+                <tr><td>Phí vận chuyển điều chỉnh (shipping)</td><td style="text-align:right;" id="cf-shipping">${formatCashflowBreakdownVal(vm, 'shipping')}</td></tr>
+                <tr><td>Hoàn tiền / Trả hàng (refund)</td><td style="text-align:right;" id="cf-refund">${formatCashflowBreakdownVal(vm, 'refund')}</td></tr>
+                <tr><td>Giá vốn hàng bán (COGS)</td><td style="text-align:right;" id="profit-item-cogs">${escapeHtml(displayCogs)}</td></tr>
+                <tr><td>Chi phí vận hành & Ads</td><td style="text-align:right;" id="profit-item-ops">${escapeHtml(opsVal !== null ? formatVnd(opsVal) : 'Chưa cấu hình')}</td></tr>
+                <tr style="background:#eff6ff;border-top:2px solid #bfdbfe;"><td><strong>${escapeHtml(desktopPayoutLabel)}</strong></td><td style="text-align:right;font-weight:800;color:#2563eb;" id="profit-total-revenue">${escapeHtml(desktopPayoutDisplay)}</td></tr>
+                <tr style="background:#f0fdf4;"><td><strong>LỢI NHUẬN RÒNG THỰC</strong></td><td style="text-align:right;font-weight:800;color:#16a34a;" id="profit-net-profit">${escapeHtml(desktopNetProfitDisplay)}</td></tr>
               </tbody>
             </table>
           </div>
@@ -1412,7 +1412,7 @@
         <div style="display:flex;flex-direction:column;gap:16px;">
           <div class="r35-card" style="margin-bottom:0;">
             <div class="r35-header-bar" style="margin-bottom:8px;">
-              <div style="font-weight:700;font-size:14px;">📈 Biểu Đồ Doanh Thu & Số Lượng Đơn Theo Ngày</div>
+              <div style="font-weight:700;font-size:14px;">Biểu Đồ Doanh Thu & Số Lượng Đơn Theo Ngày</div>
               <div style="font-size:12px;color:#64748b;" id="chart-date-subtitle">Kỳ báo cáo: ${escapeHtml(state.preset.toUpperCase())}</div>
             </div>
             <div id="chart-container">${renderSvgChart(vm.timeSeries, 210)}</div>
@@ -1420,7 +1420,7 @@
 
           <div class="r35-card" style="margin-bottom:0;">
             <div class="r35-header-bar" style="margin-bottom:8px;">
-              <div style="font-weight:700;font-size:14px;">🏪 Phân Bổ Theo Sàn TMĐT</div>
+              <div style="font-weight:700;font-size:14px;">Phân Bổ Theo Sàn TMĐT</div>
             </div>
             <div class="r35-scroll-x">
               <table class="r35-table">
@@ -1452,9 +1452,9 @@
 
       <div class="r35-card" style="margin-top:16px;">
         <div class="r35-tabs" role="tablist" aria-label="Bảng chi tiết bổ sung" style="margin-bottom:12px;width:max-content;max-width:100%;">
-          <button type="button" class="r35-tab-btn ${state.desktopBottomTab === 'orders' ? 'active' : ''}" data-desktop-bottom-tab="orders" onclick="window.OmiHubSalesReport.setDesktopBottomTab('orders')">📦 Đơn hàng đối soát</button>
-          <button type="button" class="r35-tab-btn ${state.desktopBottomTab === 'products' ? 'active' : ''}" data-desktop-bottom-tab="products" onclick="window.OmiHubSalesReport.setDesktopBottomTab('products')">🏆 Top sản phẩm</button>
-          <button type="button" class="r35-tab-btn ${state.desktopBottomTab === 'packing' ? 'active' : ''}" data-desktop-bottom-tab="packing" onclick="window.OmiHubSalesReport.setDesktopBottomTab('packing')">🎥 Hiệu suất đóng gói</button>
+          <button type="button" class="r35-tab-btn ${state.desktopBottomTab === 'orders' ? 'active' : ''}" data-desktop-bottom-tab="orders" onclick="window.OmiHubSalesReport.setDesktopBottomTab('orders')">Đơn hàng đối soát</button>
+          <button type="button" class="r35-tab-btn ${state.desktopBottomTab === 'products' ? 'active' : ''}" data-desktop-bottom-tab="products" onclick="window.OmiHubSalesReport.setDesktopBottomTab('products')">Top sản phẩm</button>
+          <button type="button" class="r35-tab-btn ${state.desktopBottomTab === 'packing' ? 'active' : ''}" data-desktop-bottom-tab="packing" onclick="window.OmiHubSalesReport.setDesktopBottomTab('packing')">Hiệu suất đóng gói</button>
         </div>
         ${renderDesktopBottomSectionHtml()}
       </div>
@@ -1761,7 +1761,7 @@
       modal.style.display = 'flex';
     }
     if (bodyEl) {
-      bodyEl.innerHTML = '<div style="text-align:center;padding:24px;color:#64748b;">⏳ Đang kiểm tra quyền đối soát...</div>';
+      bodyEl.innerHTML = '<div style="text-align:center;padding:24px;color:#64748b;">Đang kiểm tra quyền đối soát...</div>';
     }
 
     state.authorityLoading = true;
@@ -1777,12 +1777,12 @@
       } else {
         const errMsg = (res.json && res.json.error?.message) || ('Lỗi HTTP ' + res.status);
         if (bodyEl) {
-          bodyEl.innerHTML = `<div style="background:#fee2e2;border:1px solid #fca5a5;border-radius:8px;padding:12px 16px;color:#991b1b;font-size:13px;">⚠️ Không lấy được thông tin quyền đối soát: <strong>${escapeHtml(errMsg)}</strong></div>`;
+          bodyEl.innerHTML = `<div style="background:#fee2e2;border:1px solid #fca5a5;border-radius:8px;padding:12px 16px;color:#991b1b;font-size:13px;">Không lấy được thông tin quyền đối soát: <strong>${escapeHtml(errMsg)}</strong></div>`;
         }
       }
     } catch (err) {
       if (bodyEl) {
-        bodyEl.innerHTML = `<div style="background:#fee2e2;border:1px solid #fca5a5;border-radius:8px;padding:12px 16px;color:#991b1b;font-size:13px;">⚠️ Lỗi kết nối kiểm tra quyền đối soát: ${escapeHtml(err.message || String(err))}</div>`;
+        bodyEl.innerHTML = `<div style="background:#fee2e2;border:1px solid #fca5a5;border-radius:8px;padding:12px 16px;color:#991b1b;font-size:13px;">Lỗi kết nối kiểm tra quyền đối soát: ${escapeHtml(err.message || String(err))}</div>`;
       }
     } finally {
       state.authorityLoading = false;
@@ -1800,7 +1800,7 @@
   function formatCostError(res, fallbackMsg) {
     if (!res) return fallbackMsg || 'Không kết nối được máy chủ.';
     if (Number(res.status) === 404) {
-      return 'API cấu hình giá vốn & chi phí vừa được bổ sung ở bản cập nhật backend mới, đang chờ kích hoạt sau khi mở khoá hạn mức đọc D1.';
+      return 'API cấu hình giá vốn & chi phí vừa được bổ sung ở bản cập nhật backend mới, đang chờ kích hoạt sau khi mở khoá hạn mức hệ thống.';
     }
     const apiErr = extractApiError(res);
     if (apiErr && apiErr.kind === 'd1_quota') {
@@ -1836,7 +1836,7 @@
     const dailyOtherVnd = n(d.otherDailyCostVnd) * periodDays;
     const totalVnd = perOrderVnd + fixedAllocatedVnd + dailyOtherVnd;
     return `
-      <div class="shv-fin-cost-preview-title">📐 Dự kiến phân bổ cho kỳ đang xem (${formatNum(periodDays)} ngày · ${formatNum(activeOrders)} đơn hợp lệ)</div>
+      <div class="shv-fin-cost-preview-title">Dự kiến phân bổ cho kỳ đang xem (${formatNum(periodDays)} ngày · ${formatNum(activeOrders)} đơn hợp lệ)</div>
       <div class="shv-fin-cost-preview-grid">
         <div><span>Theo đơn (đóng gói + xử lý):</span> <strong>${escapeHtml(formatVnd(perOrderVnd))}</strong></div>
         <div><span>Cố định & Ads (${formatNum(periodDays)}/30 tháng):</span> <strong>${escapeHtml(formatVnd(fixedAllocatedVnd))}</strong></div>
@@ -1856,41 +1856,41 @@
       ? `<div class="shv-fin-cost-notice is-success" role="status">${escapeHtml(cm.saveNotice)}</div>`
       : '';
     const errHtml = cm.error
-      ? `<div class="shv-fin-cost-notice is-warn" role="alert">⚠️ ${escapeHtml(cm.error)}</div>`
+      ? `<div class="shv-fin-cost-notice is-warn" role="alert">${escapeHtml(cm.error)}</div>`
       : '';
     const tabBar = `
       <div class="shv-fin-cost-tabs" role="tablist" aria-label="Phân mục giá vốn và chi phí">
-        <button type="button" class="shv-fin-seg-btn ${cm.tab === 'missing-cogs' ? 'is-active' : ''}" data-cost-tab="missing-cogs" onclick="window.OmiHubSalesReport.setCostModalTab('missing-cogs')">📦 Nhập giá vốn SKU</button>
-        <button type="button" class="shv-fin-seg-btn ${cm.tab === 'operating-costs' ? 'is-active' : ''}" data-cost-tab="operating-costs" onclick="window.OmiHubSalesReport.setCostModalTab('operating-costs')">🏭 Chi phí vận hành & Ads</button>
+        <button type="button" class="shv-fin-seg-btn ${cm.tab === 'missing-cogs' ? 'is-active' : ''}" data-cost-tab="missing-cogs" onclick="window.OmiHubSalesReport.setCostModalTab('missing-cogs')">Nhập giá vốn SKU</button>
+        <button type="button" class="shv-fin-seg-btn ${cm.tab === 'operating-costs' ? 'is-active' : ''}" data-cost-tab="operating-costs" onclick="window.OmiHubSalesReport.setCostModalTab('operating-costs')">Chi phí vận hành & Ads</button>
       </div>
     `;
 
     let innerHtml = '';
     if (cm.loading) {
-      innerHtml = '<div class="shv-fin-cost-loading">⏳ Đang tải dữ liệu cấu hình từ hệ thống...</div>';
+      innerHtml = '<div class="shv-fin-cost-loading">Đang tải dữ liệu cấu hình từ hệ thống...</div>';
     } else if (cm.tab === 'operating-costs') {
       const d = cm.opDraft || {};
       const val = (k) => String(Number(d[k] || 0));
       innerHtml = `
         <div class="shv-fin-cost-form-grid">
           <div class="r35-form-group shv-fin-cost-field">
-            <label class="r35-label" for="r35-op-packaging">📦 Bao bì / đóng gói mỗi đơn (₫/đơn)</label>
+            <label class="r35-label" for="r35-op-packaging">Bao bì / đóng gói mỗi đơn (₫/đơn)</label>
             <input id="r35-op-packaging" type="number" min="0" step="500" class="r35-input shv-fin-cost-input" value="${escapeHtml(val('packagingPerOrderVnd'))}" oninput="window.OmiHubSalesReport.setOperatingCostDraft('packagingPerOrderVnd', this.value)" />
           </div>
           <div class="r35-form-group shv-fin-cost-field">
-            <label class="r35-label" for="r35-op-handling">🏭 Nhân công xử lý mỗi đơn (₫/đơn)</label>
+            <label class="r35-label" for="r35-op-handling">Nhân công xử lý mỗi đơn (₫/đơn)</label>
             <input id="r35-op-handling" type="number" min="0" step="500" class="r35-input shv-fin-cost-input" value="${escapeHtml(val('handlingPerOrderVnd'))}" oninput="window.OmiHubSalesReport.setOperatingCostDraft('handlingPerOrderVnd', this.value)" />
           </div>
           <div class="r35-form-group shv-fin-cost-field">
-            <label class="r35-label" for="r35-op-monthly-fixed">🏢 Chi phí cố định / tháng (mặt bằng, điện nước, lương)</label>
+            <label class="r35-label" for="r35-op-monthly-fixed">Chi phí cố định / tháng (mặt bằng, điện nước, lương)</label>
             <input id="r35-op-monthly-fixed" type="number" min="0" step="100000" class="r35-input shv-fin-cost-input" value="${escapeHtml(val('monthlyFixedCostVnd'))}" oninput="window.OmiHubSalesReport.setOperatingCostDraft('monthlyFixedCostVnd', this.value)" />
           </div>
           <div class="r35-form-group shv-fin-cost-field">
-            <label class="r35-label" for="r35-op-monthly-ads">📣 Ngân sách Ads / Marketing mỗi tháng (₫)</label>
+            <label class="r35-label" for="r35-op-monthly-ads">Ngân sách Ads / Marketing mỗi tháng (₫)</label>
             <input id="r35-op-monthly-ads" type="number" min="0" step="100000" class="r35-input shv-fin-cost-input" value="${escapeHtml(val('monthlyAdsBudgetVnd'))}" oninput="window.OmiHubSalesReport.setOperatingCostDraft('monthlyAdsBudgetVnd', this.value)" />
           </div>
           <div class="r35-form-group shv-fin-cost-field">
-            <label class="r35-label" for="r35-op-other-daily">📋 Chi phí phát sinh khác mỗi ngày (₫/ngày)</label>
+            <label class="r35-label" for="r35-op-other-daily">Chi phí phát sinh khác mỗi ngày (₫/ngày)</label>
             <input id="r35-op-other-daily" type="number" min="0" step="10000" class="r35-input shv-fin-cost-input" value="${escapeHtml(val('otherDailyCostVnd'))}" oninput="window.OmiHubSalesReport.setOperatingCostDraft('otherDailyCostVnd', this.value)" />
           </div>
         </div>
@@ -1898,7 +1898,7 @@
         <div class="shv-fin-cost-footer">
           <button type="button" class="r35-btn" onclick="window.OmiHubSalesReport.closeCostSettingsModal()">Đóng</button>
           <button type="button" id="r35-btn-save-op-costs" class="r35-btn r35-btn-primary" ${cm.saving ? 'disabled' : ''} onclick="window.OmiHubSalesReport.saveOperatingCostSettings()">
-            ${cm.saving ? '⏳ Đang lưu...' : '💾 Lưu chi phí vận hành'}
+            ${cm.saving ? 'Đang lưu...' : 'Lưu chi phí vận hành'}
           </button>
         </div>
       `;
@@ -1927,7 +1927,7 @@
               </div>
               ${Number(it.sellingPrice) > 0 ? `<div class="shv-fin-mini-label" style="margin-top:4px;">Giá bán tham chiếu kho: ${escapeHtml(formatVnd(it.sellingPrice))}</div>` : ''}
             `
-            : `<div class="shv-fin-cost-unlinked">⚠️ Chưa có / chưa liên kết SKU <code>${escapeHtml(sku)}</code> trong Kho — tạo hoặc khớp SKU tại tab <strong>Tồn kho</strong> trước khi nhập giá vốn.</div>`;
+            : `<div class="shv-fin-cost-unlinked">Chưa có / chưa liên kết SKU <code>${escapeHtml(sku)}</code> trong Kho — tạo hoặc khớp SKU tại tab <strong>Tồn kho</strong> trước khi nhập giá vốn.</div>`;
           return `
             <div class="shv-fin-cost-card" data-inventory-exists="${it.inventoryExists ? '1' : '0'}">
               <div class="shv-fin-cost-card-top">
@@ -1944,13 +1944,13 @@
             </div>
           `;
         }).join('')
-        : '<div class="shv-fin-empty-card"><div class="shv-fin-empty-sub">🎉 Tất cả SKU có đơn trong kỳ lọc hiện đều đã có giá vốn, hoặc chưa có đơn phát sinh.</div></div>';
+        : '<div class="shv-fin-empty-card"><div class="shv-fin-empty-sub">Tất cả SKU có đơn trong kỳ lọc hiện đều đã có giá vốn, hoặc chưa có đơn phát sinh.</div></div>';
 
       innerHtml = `
         <div class="shv-fin-cost-toolbar">
           <input type="search" id="r35-cost-sku-search" class="r35-input" style="flex:1;min-width:0;min-height:44px;" placeholder="Tìm mã SKU hoặc tên sản phẩm..." value="${escapeHtml(cm.search)}" oninput="window.OmiHubSalesReport.setCostModalSearch(this.value)" />
           <button type="button" id="r35-cost-toggle-all" class="r35-btn" style="min-height:44px;" onclick="window.OmiHubSalesReport.toggleCostModalIncludeAll()">
-            ${cm.includeAll ? '🔎 Chỉ hiện SKU thiếu giá vốn' : '📋 Xem cả SKU đã có giá vốn'}
+            ${cm.includeAll ? 'Chỉ hiện SKU thiếu giá vốn' : 'Xem cả SKU đã có giá vốn'}
           </button>
         </div>
         <div class="shv-fin-cov-strip" style="margin-bottom:10px;">
@@ -1960,7 +1960,7 @@
         <div class="shv-fin-cost-footer">
           <button type="button" class="r35-btn" onclick="window.OmiHubSalesReport.closeCostSettingsModal()">Đóng</button>
           <button type="button" id="r35-btn-save-sku-costs" class="r35-btn r35-btn-primary" ${cm.saving ? 'disabled' : ''} onclick="window.OmiHubSalesReport.saveMissingSkuCosts()">
-            ${cm.saving ? '⏳ Đang lưu...' : '💾 Lưu giá vốn SKU'}
+            ${cm.saving ? 'Đang lưu...' : 'Lưu giá vốn SKU'}
           </button>
         </div>
       `;
@@ -2132,7 +2132,7 @@
         const d = res.json.data;
         for (const it of payloadItems) delete cm.draftSkuCosts[it.sku];
         const skippedCount = Array.isArray(d.skippedNotInInventory) ? d.skippedNotInInventory.length : 0;
-        const msg = `✅ Đã cập nhật giá vốn cho ${formatNum(d.updatedCount ?? payloadItems.length)} SKU` + (skippedCount > 0 ? ` (bỏ qua ${skippedCount} SKU chưa có trong kho).` : '.');
+        const msg = `Đã cập nhật giá vốn cho ${formatNum(d.updatedCount ?? payloadItems.length)} SKU` + (skippedCount > 0 ? ` (bỏ qua ${skippedCount} SKU chưa có trong kho).` : '.');
         cm.saveNotice = msg;
         notifyToast(msg, 4500);
         await refresh({ force: true });
@@ -2197,7 +2197,7 @@
           monthlyAdsBudgetVnd: Number(res.json.data.monthlyAdsBudgetVnd || 0),
           otherDailyCostVnd: Number(res.json.data.otherDailyCostVnd || 0)
         };
-        const msg = '✅ Đã lưu cấu hình chi phí vận hành & Ads — Lợi nhuận đã được cập nhật.';
+        const msg = 'Đã lưu cấu hình chi phí vận hành & Ads — Lợi nhuận đã được cập nhật.';
         cm.saveNotice = msg;
         notifyToast(msg, 4500);
         await refresh({ force: true });
@@ -2292,11 +2292,11 @@
 
   async function syncFinanceData() {
     if (state.syncLoading) {
-      notifyToast('⏳ Đang có tiến trình đồng bộ khác đang chạy, vui lòng đợi xong...', 3500);
+      notifyToast('Đang có tiến trình đồng bộ khác đang chạy, vui lòng đợi xong...', 3500);
       return;
     }
     if (state.channel === 'tiktok') {
-      const tipMsg = '🎵 Kênh TikTok dùng nút "Đồng bộ TikTok (từ xa / PC)".';
+      const tipMsg = 'Kênh TikTok dùng nút "Đồng bộ TikTok (từ xa / PC)".';
       setSyncStatusBanner('info', tipMsg);
       notifyToast(tipMsg, 4000);
       return;
@@ -2304,7 +2304,7 @@
     const allowedChannels = state.channel !== 'all' ? [state.channel] : ['shopee', 'lazada'];
     const targetShops = resolveTargetShops(allowedChannels);
     if (targetShops.length === 0) {
-      const emptyMsg = '⚠️ Vui lòng chọn một gian hàng Shopee/Lazada cụ thể để đồng bộ đối soát.';
+      const emptyMsg = 'Vui lòng chọn một gian hàng Shopee/Lazada cụ thể để đồng bộ đối soát.';
       setSyncStatusBanner('warn', emptyMsg);
       notifyToast(emptyMsg, 4500);
       return;
@@ -2314,7 +2314,7 @@
     const skippedTestShops = targetShops.filter(t => t.environment === 'test');
     if (liveTargets.length === 0 && skippedTestShops.length > 0) {
       const label = skippedTestShops.map(s => `${s.shopName || s.shopId} (${String(s.channel || '').toUpperCase()})`).join(', ');
-      const sandboxMsg = `ℹ️ Gian hàng ${label} đang ở chế độ Test (sandbox) nên chưa đồng bộ quyết toán thật.`;
+      const sandboxMsg = `Gian hàng ${label} đang ở chế độ Test (sandbox) nên chưa đồng bộ quyết toán thật.`;
       setSyncStatusBanner('warn', sandboxMsg);
       notifyToast(sandboxMsg, 5000);
       return;
@@ -2323,7 +2323,7 @@
     state.syncLoading = true;
     state.activeSyncKind = 'marketplace';
     updateSyncButtonsUi();
-    const startMsg = `🔄 Đang đồng bộ đối soát Shopee/Lazada cho ${liveTargets.length} gian hàng...`;
+    const startMsg = `Đang đồng bộ đối soát Shopee/Lazada cho ${liveTargets.length} gian hàng...`;
     setSyncStatusBanner('loading', startMsg);
     notifyToast(startMsg, 4000);
 
@@ -2374,7 +2374,7 @@
 
             if (d.hasMore === true && d.nextCursor) {
               cursor = d.nextCursor;
-              const batchMsg = `🔄 ${target.shopName || target.shopId}: xong đợt ${batchCount} (+${totalSynced} mới, ${totalReplayed} đã khớp)...`;
+              const batchMsg = `${target.shopName || target.shopId}: xong đợt ${batchCount} (+${totalSynced} mới, ${totalReplayed} đã khớp)...`;
               setSyncStatusBanner('loading', batchMsg);
               notifyToast(batchMsg, 3500);
             } else {
@@ -2400,27 +2400,27 @@
         const estSuffix = totalEstimated > 0 ? `, +${totalEstimated} ước tính` : '';
         const moreSuffix = hadMoreLeft ? ' — bấm lại để chạy tiếp các đơn cũ hơn.' : '.';
         const obsSuffix = totalObservations > 0 ? `, ${totalObservations} thanh toán KH` : '';
-        const okMsg = `✅ Đồng bộ xong: +${totalSynced} mới, ${totalReplayed} phát lại${obsSuffix}${estSuffix}${skipSuffix}${testSkipNote}${moreSuffix}`;
+        const okMsg = `Đồng bộ xong: +${totalSynced} mới, ${totalReplayed} phát lại${obsSuffix}${estSuffix}${skipSuffix}${testSkipNote}${moreSuffix}`;
         setSyncStatusBanner('success', okMsg);
         notifyToast(okMsg, 5500);
       } else if (totalSynced > 0 || totalReplayed > 0 || lastStatus === 'PARTIAL') {
-        const partialMsg = `⚠️ Đồng bộ một phần (+${totalSynced} mới, ${totalReplayed} đã khớp)${testSkipNote}. ${lastError || allBlockers[0]?.message || 'Một số đơn/shop cần kiểm tra quyền.'}`;
+        const partialMsg = `Đồng bộ một phần (+${totalSynced} mới, ${totalReplayed} đã khớp)${testSkipNote}. ${lastError || allBlockers[0]?.message || 'Một số đơn/shop cần kiểm tra quyền.'}`;
         setSyncStatusBanner('warn', partialMsg);
         notifyToast(partialMsg, 6000);
       } else if (hadFailure) {
-        const errMsg = `❌ Đồng bộ thất bại: ${lastError}`;
+        const errMsg = `Đồng bộ thất bại: ${lastError}`;
         setSyncStatusBanner('error', errMsg);
         notifyToast(errMsg, 6000);
       } else {
         const blockerMsg = allBlockers[0]?.message || allMissingPerms.join(', ') || lastStatus;
-        const infoMsg = `ℹ️ Trạng thái đồng bộ: ${lastStatus} — ${blockerMsg}${testSkipNote}`;
+        const infoMsg = `Trạng thái đồng bộ: ${lastStatus} — ${blockerMsg}${testSkipNote}`;
         setSyncStatusBanner('info', infoMsg);
         notifyToast(infoMsg, 5500);
       }
       state.filterSheetOpen = false;
       await refresh({ force: true });
     } catch (err) {
-      const errMsg = `❌ Lỗi đồng bộ: ${err.message || String(err)}`;
+      const errMsg = `Lỗi đồng bộ: ${err.message || String(err)}`;
       setSyncStatusBanner('error', errMsg);
       notifyToast(errMsg, 6000);
     } finally {
@@ -2432,12 +2432,12 @@
 
   async function syncTikTokLocalFinance(opts) {
     if (state.syncLoading) {
-      notifyToast('⏳ Đang có tiến trình đồng bộ khác đang chạy, vui lòng đợi xong...', 3500);
+      notifyToast('Đang có tiến trình đồng bộ khác đang chạy, vui lòng đợi xong...', 3500);
       return;
     }
     const targetShops = resolveTargetShops(['tiktok']);
     if (targetShops.length === 0) {
-      const noShopMsg = '⚠️ Vui lòng chọn một gian hàng TikTok cụ thể để đồng bộ từ xa / PC (hiện bộ lọc đang chọn sàn khác hoặc chưa có shop TikTok).';
+      const noShopMsg = 'Vui lòng chọn một gian hàng TikTok cụ thể để đồng bộ từ xa / PC (hiện bộ lọc đang chọn sàn khác hoặc chưa có shop TikTok).';
       setSyncStatusBanner('warn', noShopMsg);
       notifyToast(noShopMsg, 4500);
       return;
@@ -2453,7 +2453,7 @@
     state.syncLoading = true;
     state.activeSyncKind = 'tiktok';
     updateSyncButtonsUi();
-    const initialMsg = '⏳ Đang gửi lệnh đồng bộ tài chính TikTok lên máy chủ...';
+    const initialMsg = 'Đang gửi lệnh đồng bộ tài chính TikTok lên máy chủ...';
     setSyncStatusBanner('loading', initialMsg);
     notifyToast(initialMsg, 4000);
 
@@ -2483,8 +2483,8 @@
 
         const cmdStartMs = Date.now();
         const shopDisplay = target.shopName || target.shopId;
-        setSyncStatusBanner('loading', `⏳ Đã gửi lệnh TikTok (${shopDisplay}) — đang chờ máy tính (:19510) nhận lệnh...`);
-        notifyToast(`⏳ Đã gửi lệnh đồng bộ tài chính TikTok (${target.shopId}) — chờ PC xử lý...`, 4500);
+        setSyncStatusBanner('loading', `Đã gửi lệnh TikTok (${shopDisplay}) — đang chờ máy tính (:19510) nhận lệnh...`);
+        notifyToast(`Đã gửi lệnh đồng bộ tài chính TikTok (${target.shopId}) — chờ PC xử lý...`, 4500);
 
         let terminalCmd = null;
         for (let attempt = 0; attempt < maxPolls; attempt++) {
@@ -2500,9 +2500,9 @@
           if (!cur) continue;
           const elapsedSec = Math.max(1, Math.round((Date.now() - cmdStartMs) / 1000));
           if (cur.status === 'QUEUED') {
-            setSyncStatusBanner('loading', `⏳ Lệnh TikTok đang chờ PC nhận (${elapsedSec}s) — đảm bảo máy tính bật bridge :19510...`);
+            setSyncStatusBanner('loading', `Lệnh TikTok đang chờ PC nhận (${elapsedSec}s) — đảm bảo máy tính bật bridge :19510...`);
           } else if (cur.status === 'RUNNING') {
-            setSyncStatusBanner('loading', `🔄 Máy tính đang đọc dữ liệu tài chính TikTok Seller Center (${elapsedSec}s)...`);
+            setSyncStatusBanner('loading', `Máy tính đang đọc dữ liệu tài chính TikTok Seller Center (${elapsedSec}s)...`);
           } else if (cur.status === 'COMPLETED' || cur.status === 'FAILED' || cur.status === 'REAUTH_REQUIRED') {
             terminalCmd = cur;
             break;
@@ -2529,27 +2529,27 @@
       }
 
       if (hadReauth) {
-        const reauthMsg = '⚠️ Phiên TikTok Seller Center trên Chrome máy tính cần đăng nhập lại hoặc vượt CAPTCHA.';
+        const reauthMsg = 'Phiên TikTok Seller Center trên Chrome máy tính cần đăng nhập lại hoặc vượt CAPTCHA.';
         setSyncStatusBanner('warn', reauthMsg);
         notifyToast(reauthMsg, 6000);
       } else if (errorMsg) {
-        const failMsg = `❌ Đồng bộ TikTok chưa xong: ${errorMsg}`;
+        const failMsg = `Đồng bộ TikTok chưa xong: ${errorMsg}`;
         setSyncStatusBanner('error', failMsg);
         notifyToast(failMsg, 6000);
       } else if (hadTimeout) {
-        const timeoutMsg = '⏳ Đã gửi lệnh TikTok nhưng máy tính chưa phản hồi trong 90s — kiểm tra PC đang bật bridge :19510.';
+        const timeoutMsg = 'Đã gửi lệnh TikTok nhưng máy tính chưa phản hồi trong 90s — kiểm tra PC đang bật bridge :19510.';
         setSyncStatusBanner('warn', timeoutMsg);
         notifyToast(timeoutMsg, 6000);
       } else {
         const estSuffix = totalEstimated > 0 ? ` (+${totalEstimated} ước tính)` : '';
-        const okMsg = `✅ TikTok: +${totalSynced} sự kiện mới, ${totalSettled} đơn đã quyết toán, ${totalReplayed} đã khớp trước đó.${estSuffix}`;
+        const okMsg = `TikTok: +${totalSynced} sự kiện mới, ${totalSettled} đơn đã quyết toán, ${totalReplayed} đã khớp trước đó.${estSuffix}`;
         setSyncStatusBanner('success', okMsg);
         notifyToast(okMsg, 6000);
       }
       state.filterSheetOpen = false;
       await refresh({ force: true });
     } catch (err) {
-      const catchMsg = `❌ Lỗi gửi lệnh đồng bộ TikTok: ${err.message || String(err)}`;
+      const catchMsg = `Lỗi gửi lệnh đồng bộ TikTok: ${err.message || String(err)}`;
       setSyncStatusBanner('error', catchMsg);
       notifyToast(catchMsg, 6000);
     } finally {

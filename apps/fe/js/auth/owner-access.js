@@ -69,12 +69,12 @@
     wrapper.innerHTML =
       '<div class="modal-box" style="max-width:460px;">' +
         '<div class="modal-header">' +
-          '<div class="modal-title">🔐 Thiết Lập Mật Khẩu Chủ Sở Hữu OmiHub</div>' +
+          '<div class="modal-title">Thiết lập mật khẩu Chủ sở hữu OmiHub</div>' +
           '<button type="button" class="modal-close" id="btn-close-owner-setup-modal">✕</button>' +
         '</div>' +
         '<div class="modal-body">' +
           '<div id="owner-setup-verify-info" style="padding:10px 12px; border-radius:8px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a8a; font-size:12px; margin-bottom:12px;">' +
-            '⏳ Đang xác thực liên kết một lần...' +
+            'Đang xác thực liên kết một lần...' +
           '</div>' +
           '<form id="owner-setup-form" autocomplete="off">' +
             '<div class="form-group">' +
@@ -92,7 +92,7 @@
             '<div id="owner-setup-alert" style="display:none; padding:8px 12px; border-radius:6px; font-size:12px; margin-bottom:10px;"></div>' +
             '<div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px;">' +
               '<button type="button" class="btn btn-secondary" id="btn-cancel-owner-setup">Đóng</button>' +
-              '<button type="submit" class="btn btn-primary" id="btn-submit-owner-setup">✅ Lưu Mật Khẩu & Đăng Nhập</button>' +
+              '<button type="submit" class="btn btn-primary" id="btn-submit-owner-setup">Lưu mật khẩu & Đăng nhập</button>' +
             '</div>' +
           '</form>' +
         '</div>' +
@@ -158,7 +158,7 @@
       var infoEl = document.getElementById('owner-setup-verify-info');
       var reqFn = requester();
       if (!reqFn) {
-        if (infoEl) infoEl.textContent = '❌ Bridge API chưa sẵn sàng để xác thực liên kết.';
+        if (infoEl) infoEl.textContent = 'Hệ thống kết nối chưa sẵn sàng để xác thực liên kết.';
         isProcessingSetupToken = false;
         return true;
       }
@@ -178,7 +178,7 @@
           infoEl.style.background = '#fef2f2';
           infoEl.style.borderColor = '#fecaca';
           infoEl.style.color = '#991b1b';
-          infoEl.textContent = '❌ Liên kết thiết lập không hợp lệ hoặc đã hết hạn: ' + errText;
+          infoEl.textContent = 'Liên kết thiết lập không hợp lệ hoặc đã hết hạn: ' + errText;
         }
         isProcessingSetupToken = false;
         return true;
@@ -194,7 +194,7 @@
         infoEl.style.borderColor = '#a7f3d0';
         infoEl.style.color = '#065f46';
         infoEl.innerHTML =
-          '<div><strong>✅ Liên kết hợp lệ cho tài khoản Chủ sở hữu:</strong> ' + esc(info.maskedEmail) + '</div>' +
+          '<div><strong>Liên kết hợp lệ cho tài khoản Chủ sở hữu:</strong> ' + esc(info.maskedEmail) + '</div>' +
           '<div style="font-size:11px; margin-top:3px;">Hiệu lực đến: <strong>' + esc(formatEpochVn(info.expiresAt)) + '</strong> (chỉ dùng 1 lần)</div>';
       }
       setSetupInputsDisabled(false);
@@ -231,7 +231,7 @@
     var submitBtn = document.getElementById('btn-submit-owner-setup');
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = '⏳ Đang lưu mật khẩu...';
+      submitBtn.textContent = 'Đang lưu mật khẩu...';
     }
 
     try {
@@ -246,7 +246,7 @@
       });
 
       if (!res.ok || !res.json || !res.json.data || !res.json.data.token) {
-        showSetupAlert('❌ ' + extractErr(res, 'Không thể hoàn tất thiết lập mật khẩu Chủ sở hữu.'), true);
+        showSetupAlert(extractErr(res, 'Không thể hoàn tất thiết lập mật khẩu Chủ sở hữu.'), true);
         return;
       }
 
@@ -257,17 +257,17 @@
       window.localStorage.setItem('omihub_staff_token', res.json.data.token);
       document.getElementById('modal-owner-password-setup')?.classList.remove('open');
       if (typeof window.showToast === 'function') {
-        window.showToast('✅ Đã đặt mật khẩu Chủ sở hữu và đăng nhập thành công!');
+        window.showToast('Đã đặt mật khẩu Chủ sở hữu và đăng nhập thành công.');
       }
       if (window.omihubLiveApi && typeof window.omihubLiveApi.hydrate === 'function') {
         await window.omihubLiveApi.hydrate();
       }
     } catch (err) {
-      showSetupAlert('❌ Lỗi kết nối: ' + (err && err.message ? err.message : 'Unknown error'), true);
+      showSetupAlert('Lỗi kết nối: ' + (err && err.message ? err.message : 'Unknown error'), true);
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
-        submitBtn.textContent = '✅ Lưu Mật Khẩu & Đăng Nhập';
+        submitBtn.textContent = 'Lưu mật khẩu & Đăng nhập';
       }
     }
   }
@@ -280,7 +280,7 @@
       drawerBtn.id = 'btn-mobile-drawer-logout';
       drawerBtn.className = 'btn btn-outline';
       drawerBtn.style.cssText = 'display:none; width:100%; margin-top:10px; justify-content:center; border-color:rgba(239,68,68,0.45); color:#dc2626; font-weight:700;';
-      drawerBtn.textContent = '🚪 Đăng xuất tài khoản';
+      drawerBtn.textContent = 'Đăng xuất tài khoản';
       drawerBtn.addEventListener('click', logoutCurrentStaff);
       drawerFooter.appendChild(drawerBtn);
     }
@@ -293,7 +293,7 @@
       headerBtn.className = 'sidebar-collapse-btn';
       headerBtn.setAttribute('aria-label', 'Đăng xuất');
       headerBtn.style.cssText = 'display:none; padding:3px 8px; border-radius:6px; border:1px solid #fecaca; background:#fef2f2; color:#dc2626; font-size:11px; font-weight:700; width:auto;';
-      headerBtn.textContent = '🚪 Thoát';
+      headerBtn.textContent = 'Thoát';
       headerBtn.addEventListener('click', logoutCurrentStaff);
       mobileHeaderRight.appendChild(headerBtn);
     }
@@ -320,9 +320,10 @@
     btn.id = 'btn-staff-logout';
     btn.className = 'action-chip';
     btn.style.display = 'none';
-    btn.style.borderColor = 'rgba(239, 68, 68, 0.45)';
-    btn.style.color = '#fca5a5';
-    btn.textContent = '🚪 Đăng xuất';
+    btn.style.background = '#fef2f2';
+    btn.style.borderColor = '#fecaca';
+    btn.style.color = '#dc2626';
+    btn.textContent = 'Đăng xuất';
     btn.addEventListener('click', logoutCurrentStaff);
     loginBtn.parentElement.insertBefore(btn, loginBtn.nextSibling);
     return btn;
@@ -341,12 +342,21 @@
       tbody.innerHTML =
         '<tr id="staff-auth-required-row">' +
           '<td colspan="8" style="text-align:center; padding:28px 16px; color:#64748b;">' +
-            '<div style="font-size:24px; margin-bottom:6px;">🔒</div>' +
             '<div style="font-weight:700; color:#0f172a;">Cần đăng nhập tài khoản Quản trị viên để xem và quản lý nhân sự</div>' +
             '<div style="font-size:12px; margin-top:4px; margin-bottom:12px;">Phiên làm việc hiện tại ở chế độ xem chỉ đọc.</div>' +
-            '<button type="button" class="btn btn-primary" onclick="openOmihubStaffLoginModal()">🔑 Đăng Nhập Ngay</button>' +
+            '<button type="button" class="btn btn-primary" onclick="openOmihubStaffLoginModal()">Đăng nhập ngay</button>' +
           '</td>' +
         '</tr>';
+    }
+
+    var mobCards = document.getElementById('shv-staff-mobile-cards');
+    if (mobCards) {
+      mobCards.innerHTML =
+        '<div class="shv-mob-empty-card">' +
+          '<div style="font-weight:700; color:#0f172a; margin-bottom:6px;">Cần đăng nhập Quản trị viên</div>' +
+          '<div style="margin-bottom:12px;">Đăng nhập bằng tài khoản Quản trị để xem danh sách nhân sự.</div>' +
+          '<button type="button" class="btn btn-primary" style="min-height:44px;" onclick="openOmihubStaffLoginModal()">Đăng nhập ngay</button>' +
+        '</div>';
     }
 
     var adminPanel = document.getElementById('owner-access-admin-panel');
@@ -368,12 +378,25 @@
     var mobileTag = document.getElementById('mobile-drawer-staff-tag');
     if (mobileTag) mobileTag.textContent = 'Chế độ xem chỉ đọc';
     var staffBadge = document.getElementById('staff-auth-badge');
-    if (staffBadge) staffBadge.textContent = '🔑 Đăng nhập';
+    if (staffBadge) staffBadge.textContent = 'Đăng nhập';
 
     ensureLogoutButton();
     syncLogoutButtonVisibility(false);
 
     renderUnauthenticatedStaffView();
+  }
+
+  function formatStaffRoleLabel(role) {
+    var map = {
+      ADMIN: 'Quản trị viên',
+      WAREHOUSE_LEAD: 'Trưởng kho',
+      PACKER: 'Đóng gói',
+      SHIPPER: 'Giao vận',
+      CSKH: 'Chăm sóc khách hàng',
+      CASHIER: 'Thu ngân',
+      OPERATOR: 'Vận hành',
+    };
+    return map[String(role || '').toUpperCase()] || String(role || 'Nhân viên');
   }
 
   function renderAdminSecurityPanel(profile, statusData, ownerSetupDisabled) {
@@ -390,14 +413,14 @@
       '<div class="owner-security-card">' +
         '<div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">' +
           '<div>' +
-            '<div style="font-size:15px; font-weight:700; color:#0f172a;">🛡️ Bảo Mật Tài Khoản Chủ Sở Hữu & Dọn Nhân Sự Cũ</div>' +
-            '<div style="font-size:12px; color:#64748b; margin-top:2px;">Đang đăng nhập: <strong>' + esc(profile.email) + '</strong> (' + esc(profile.role) + ')</div>' +
+            '<div style="font-size:15px; font-weight:700; color:#0f172a;">Bảo mật tài khoản & Quản lý nhân sự</div>' +
+            '<div style="font-size:12px; color:#64748b; margin-top:2px;">Đang đăng nhập: <strong>' + esc(profile.email) + '</strong> (' + esc(formatStaffRoleLabel(profile.role)) + ')</div>' +
           '</div>' +
-          '<button type="button" class="btn btn-outline" id="btn-panel-staff-logout">🚪 Đăng xuất tất cả phiên của tôi</button>' +
+          '<button type="button" class="btn btn-outline" id="btn-panel-staff-logout">Đăng xuất tất cả phiên</button>' +
         '</div>' +
         '<div class="owner-security-grid">' +
           '<form id="staff-change-password-form" style="padding:12px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc;">' +
-            '<div style="font-weight:700; font-size:13px; color:#0f172a; margin-bottom:8px;">🔑 Đổi Mật Khẩu Đang Dùng</div>' +
+            '<div style="font-weight:700; font-size:13px; color:#0f172a; margin-bottom:8px;">Đổi mật khẩu đang dùng</div>' +
             '<div class="form-group">' +
               '<label class="form-label">Mật khẩu hiện tại</label>' +
               '<input type="password" class="form-input" id="change-current-password" autocomplete="current-password" />' +
@@ -412,20 +435,20 @@
           (isAdmin ? (
             isSetupDisabled ? (
               '<div id="owner-setup-gated-notice" style="padding:12px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc;">' +
-                '<div style="font-weight:700; font-size:13px; color:#0f172a; margin-bottom:6px;">🔒 Thiết lập Chủ sở hữu & Thu hồi Nhân sự Cũ</div>' +
+                '<div style="font-weight:700; font-size:13px; color:#0f172a; margin-bottom:6px;">Thiết lập Chủ sở hữu & Thu hồi tài khoản cũ</div>' +
                 '<div style="font-size:12px; color:#475569; line-height:1.5;">' +
-                  'Tính năng đang khóa theo cấu hình an toàn production (<code>OMIHUB_ENABLE_OWNER_SETUP=false</code>). Tài khoản quản trị hiện hành hoạt động bình thường.' +
+                  'Tính năng thiết lập bổ sung đang khóa theo chính sách an toàn hệ thống. Tài khoản quản trị hiện hành hoạt động bình thường.' +
                 '</div>' +
               '</div>'
             ) : (
               '<div style="padding:12px; border:1px solid #fed7aa; border-radius:10px; background:#fff7ed;">' +
-                '<div style="font-weight:700; font-size:13px; color:#9a3412; margin-bottom:6px;">🧹 Quyền Chủ Sở Hữu & Thu Hồi Tài Khoản Nhân Sự Cũ</div>' +
+                '<div style="font-weight:700; font-size:13px; color:#9a3412; margin-bottom:6px;">Quyền Chủ sở hữu & Thu hồi tài khoản cũ</div>' +
                 '<div style="font-size:12px; color:#7c2d12; line-height:1.5; margin-bottom:10px;">' +
-                  '• Chủ sở hữu xác thực: <strong>' + (ownerEnrolled ? esc(statusData.ownerMaskedEmail || profile.email) : 'Chưa kích hoạt') + '</strong><br>' +
-                  '• Tài khoản nhân sự cũ còn trong bảng users: <strong id="owner-legacy-staff-count">' + legacyCount + '</strong><br>' +
-                  '• Khóa bootstrap công khai: <strong>' + (statusData && statusData.publicBootstrapDisabled ? 'Đã khóa' : 'Chưa khóa') + '</strong>' +
+                  '• Chủ sở hữu: <strong>' + (ownerEnrolled ? esc(statusData.ownerMaskedEmail || profile.email) : 'Chưa kích hoạt') + '</strong><br>' +
+                  '• Tài khoản cũ còn trong danh sách: <strong id="owner-legacy-staff-count">' + legacyCount + '</strong><br>' +
+                  '• Khóa khởi tạo công khai: <strong>' + (statusData && statusData.publicBootstrapDisabled ? 'Đã khóa' : 'Chưa khóa') + '</strong>' +
                 '</div>' +
-                '<button type="button" class="btn btn-danger" id="btn-purge-legacy-staff">🗑️ Xóa toàn bộ tài khoản nhân sự cũ</button>' +
+                '<button type="button" class="btn btn-danger" id="btn-purge-legacy-staff">Xóa toàn bộ tài khoản nhân sự cũ</button>' +
                 '<div id="owner-purge-result" style="font-size:12px; margin-top:8px; color:#0f172a;"></div>' +
               '</div>'
             )
@@ -438,6 +461,38 @@
     document.getElementById('btn-purge-legacy-staff')?.addEventListener('click', executePurgeLegacyStaff);
   }
 
+  function renderStaffMobileCards(users, currentUserId) {
+    var host = document.getElementById('shv-staff-mobile-cards');
+    if (!host) return;
+    var list = Array.isArray(users) ? users : [];
+    if (list.length === 0) {
+      host.innerHTML = '<div class="shv-mob-empty-card">Chưa có tài khoản nhân viên nào.</div>';
+      return;
+    }
+    host.innerHTML = list.map(function (u) {
+      var isSelf = currentUserId && u.id === currentUserId;
+      var roleLabel = formatStaffRoleLabel(u.role);
+      var statusCls = u.status === 'ACTIVE' ? 'success' : 'danger';
+      var statusText = u.status === 'ACTIVE' ? 'Hoạt động' : 'Đã khóa';
+      var shopScope = Array.isArray(u.allowedShopIds) && u.allowedShopIds.includes('*')
+        ? 'Toàn bộ cửa hàng'
+        : ((u.allowedShopIds || []).join(', ') || 'Chưa gán shop');
+      var createdStr = u.createdAt ? new Date(u.createdAt).toLocaleDateString('vi-VN') : '—';
+      return '<div class="shv-mob-card shv-staff-mob-card" data-staff-id="' + esc(u.id) + '">' +
+        '<div class="shv-mob-card-head">' +
+          '<div><div class="shv-mob-card-title">' + esc(u.fullName || u.email) + '</div><div class="shv-mob-card-sub">' + esc(u.email) + '</div></div>' +
+          '<span class="status-badge ' + statusCls + '">' + esc(statusText) + '</span>' +
+        '</div>' +
+        '<div class="shv-mob-card-meta">' +
+          '<div><span class="shv-mob-meta-label">Vai trò</span><span class="shv-mob-meta-val">' + esc(roleLabel) + '</span></div>' +
+          '<div><span class="shv-mob-meta-label">Ngày tạo</span><span class="shv-mob-meta-val">' + esc(createdStr) + '</span></div>' +
+          '<div><span class="shv-mob-meta-label">Phạm vi</span><span class="shv-mob-meta-val">' + esc(shopScope) + '</span></div>' +
+          '<div><span class="shv-mob-meta-label">Phiên</span><span class="shv-mob-meta-val">' + (isSelf ? 'Đang đăng nhập' : 'Tài khoản hệ thống') + '</span></div>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+  }
+
   function renderStaffTable(users, currentUserId) {
     var totalEl = document.getElementById('staff-total-count');
     var onlineEl = document.getElementById('staff-online-count');
@@ -446,7 +501,9 @@
 
     if (totalEl) totalEl.textContent = list.length + ' nhân sự';
     if (onlineEl) onlineEl.textContent = list.filter(function (u) { return u.status === 'ACTIVE'; }).length + ' hoạt động';
-    if (auditEl) auditEl.textContent = 'Đang theo dõi D1';
+    if (auditEl) auditEl.textContent = 'Đang hoạt động';
+
+    renderStaffMobileCards(list, currentUserId);
 
     var tbody = document.getElementById('staff-members-tbody');
     if (!tbody) return;
@@ -457,14 +514,15 @@
 
     tbody.innerHTML = list.map(function (u) {
       var isSelf = currentUserId && u.id === currentUserId;
+      var roleLabel = formatStaffRoleLabel(u.role);
       var roleBadge = u.role === 'ADMIN'
-        ? '<span class="status-badge" style="background:#fee2e2; color:#b91c1c; font-weight:700;">👑 ADMIN</span>'
-        : '<span class="status-badge info">' + esc(u.role) + '</span>';
+        ? '<span class="status-badge" style="background:#fee2e2; color:#b91c1c; font-weight:700;">' + esc(roleLabel) + '</span>'
+        : '<span class="status-badge info">' + esc(roleLabel) + '</span>';
       var statusBadge = u.status === 'ACTIVE'
         ? '<span class="status-badge success">Hoạt động</span>'
         : '<span class="status-badge danger">Đã khóa</span>';
       var shopScope = Array.isArray(u.allowedShopIds) && u.allowedShopIds.includes('*')
-        ? 'Toàn quyền hệ thống'
+        ? 'Toàn bộ cửa hàng'
         : esc((u.allowedShopIds || []).join(', ') || 'Chưa gán shop');
       var createdStr = u.createdAt ? new Date(u.createdAt).toLocaleDateString('vi-VN') : '—';
       return (
@@ -492,7 +550,7 @@
     if (!currentPassword || !newPassword || newPassword.length < 10) {
       if (statusEl) {
         statusEl.style.color = '#b91c1c';
-        statusEl.textContent = '⚠️ Vui lòng nhập mật khẩu hiện tại và mật khẩu mới tối thiểu 10 ký tự.';
+        statusEl.textContent = 'Vui lòng nhập mật khẩu hiện tại và mật khẩu mới tối thiểu 10 ký tự.';
       }
       return;
     }
@@ -504,7 +562,7 @@
     if (!res.ok || !res.json || !res.json.data || !res.json.data.token) {
       if (statusEl) {
         statusEl.style.color = '#b91c1c';
-        statusEl.textContent = '❌ ' + extractErr(res, 'Đổi mật khẩu thất bại.');
+        statusEl.textContent = extractErr(res, 'Đổi mật khẩu thất bại.');
       }
       return;
     }
@@ -514,10 +572,10 @@
     window.localStorage.setItem('omihub_staff_token', res.json.data.token);
     if (statusEl) {
       statusEl.style.color = '#047857';
-      statusEl.textContent = '✅ Đã đổi mật khẩu thành công và vô hiệu hóa mọi phiên JWT cũ.';
+      statusEl.textContent = 'Đã đổi mật khẩu thành công và vô hiệu hóa mọi phiên đăng nhập cũ.';
     }
     if (typeof window.showToast === 'function') {
-      window.showToast('✅ Đã đổi mật khẩu thành công!');
+      window.showToast('Đã đổi mật khẩu thành công.');
     }
   }
 
@@ -534,21 +592,21 @@
       if (!res.ok || !res.json || !res.json.data) {
         if (resultEl) {
           resultEl.style.color = '#b91c1c';
-          resultEl.textContent = '❌ ' + extractErr(res, 'Không thể xóa tài khoản nhân sự cũ.');
+          resultEl.textContent = extractErr(res, 'Không thể xóa tài khoản nhân sự cũ.');
         }
         return;
       }
 
       var data = res.json.data;
       var successHtml =
-        '✅ Đã xóa <strong>' + Number(data.purgedCount || 0) + '</strong> tài khoản nhân sự cũ và thu hồi vĩnh viễn JWT cũ. ' +
+        'Đã xóa <strong>' + Number(data.purgedCount || 0) + '</strong> tài khoản nhân sự cũ và thu hồi vĩnh viễn phiên đăng nhập cũ. ' +
         'Shop, đơn hàng, tồn kho và chứng từ vẫn được giữ nguyên.';
       if (resultEl) {
         resultEl.style.color = '#047857';
         resultEl.innerHTML = successHtml;
       }
       if (typeof window.showToast === 'function') {
-        window.showToast('🧹 Đã thu hồi ' + Number(data.purgedCount || 0) + ' tài khoản nhân sự cũ!');
+        window.showToast('Đã thu hồi ' + Number(data.purgedCount || 0) + ' tài khoản nhân sự cũ.');
       }
       await refreshProfile();
       var freshResultEl = document.getElementById('owner-purge-result');
@@ -559,7 +617,7 @@
     } catch (err) {
       if (resultEl) {
         resultEl.style.color = '#b91c1c';
-        resultEl.textContent = '❌ Lỗi: ' + (err && err.message ? err.message : 'Unknown error');
+        resultEl.textContent = 'Lỗi: ' + (err && err.message ? err.message : 'Unknown error');
       }
     } finally {
       if (btn) btn.disabled = false;
@@ -587,11 +645,11 @@
       var sidebarEmail = document.getElementById('sidebar-staff-email');
       if (sidebarEmail) sidebarEmail.textContent = claims.email || claims.sub || 'Đã đăng nhập';
       var sidebarRole = document.getElementById('sidebar-staff-role');
-      if (sidebarRole) sidebarRole.textContent = 'Vai trò: ' + (claims.role || 'STAFF');
+      if (sidebarRole) sidebarRole.textContent = formatStaffRoleLabel(claims.role || 'STAFF');
       var mobileTag = document.getElementById('mobile-drawer-staff-tag');
-      if (mobileTag) mobileTag.textContent = (claims.email || '') + ' • ' + (claims.role || '');
+      if (mobileTag) mobileTag.textContent = (claims.email || '') + ' • ' + formatStaffRoleLabel(claims.role || '');
       var staffBadge = document.getElementById('staff-auth-badge');
-      if (staffBadge) staffBadge.textContent = '👤 ' + (claims.role || 'STAFF');
+      if (staffBadge) staffBadge.textContent = formatStaffRoleLabel(claims.role || 'STAFF');
 
       ensureLogoutButton();
       syncLogoutButtonVisibility(true);

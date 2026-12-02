@@ -955,18 +955,18 @@
 
     function renderErrorBanner(opts) {
       if (!opts.error) return '';
-      return '<div id="' + opts.id + '" data-state="error" class="r35-banner r35-banner-err">⚠️ <div style="flex:1">' +
+      return '<div id="' + opts.id + '" data-state="error" class="r35-banner r35-banner-err"><div style="flex:1">' +
         escapeHtml(opts.error) +
-        ' <button type="button" id="' + opts.retryId + '" class="r35-btn r35-btn-sm r35-btn-primary" style="min-height:44px;margin-left:6px" onclick="' + opts.retryCall + '">🔄 Thử lại</button>' +
-        (opts.needsLogin ? ' <a id="' + opts.reloginId + '" href="/login" class="r35-btn r35-btn-sm" style="min-height:44px">🔐 Đăng nhập</a>' : '') +
+        ' <button type="button" id="' + opts.retryId + '" class="r35-btn r35-btn-sm r35-btn-primary" style="min-height:44px;margin-left:6px" onclick="' + opts.retryCall + '">Thử lại</button>' +
+        (opts.needsLogin ? ' <a id="' + opts.reloginId + '" href="/login" class="r35-btn r35-btn-sm" style="min-height:44px">Đăng nhập</a>' : '') +
         '</div></div>';
     }
 
     function renderSubTabs(subTab, mob) {
       var btnS = mob ? ' style="min-height:44px;flex:1"' : '';
       return '<div id="r35-ledger-subtabs" class="r35-flex-wrap" role="tablist" aria-label="Phân hệ nhật ký kho" style="margin-bottom:10px">' +
-        '<button type="button" id="r35-ledger-subtab-entries" role="tab" aria-selected="' + (subTab === 'entries') + '" class="r35-btn ' + (subTab === 'entries' ? 'r35-btn-primary' : '') + '"' + btnS + ' onclick="OmiHubInventory.setLedgerSubTab(\'entries\')">📜 Nhật ký biến động</button>' +
-        '<button type="button" id="r35-ledger-subtab-period" role="tab" aria-selected="' + (subTab === 'period') + '" class="r35-btn ' + (subTab === 'period' ? 'r35-btn-primary' : '') + '"' + btnS + ' onclick="OmiHubInventory.setLedgerSubTab(\'period\')">📊 Nhập / Xuất theo kỳ (SKU)</button>' +
+        '<button type="button" id="r35-ledger-subtab-entries" role="tab" aria-selected="' + (subTab === 'entries') + '" class="r35-btn ' + (subTab === 'entries' ? 'r35-btn-primary' : '') + '"' + btnS + ' onclick="OmiHubInventory.setLedgerSubTab(\'entries\')">Nhật ký biến động</button>' +
+        '<button type="button" id="r35-ledger-subtab-period" role="tab" aria-selected="' + (subTab === 'period') + '" class="r35-btn ' + (subTab === 'period' ? 'r35-btn-primary' : '') + '"' + btnS + ' onclick="OmiHubInventory.setLedgerSubTab(\'period\')">Nhập / Xuất theo kỳ (SKU)</button>' +
         '</div>';
     }
 
@@ -980,10 +980,10 @@
         var balNote = meta.balanceScope === 'REDACTED'
           ? ' · Số dư sau biến động (physical_after / reserved_after) được ẩn theo quyền (' + bScope + ').'
           : (bScope ? ' · Số dư: ' + bScope : '');
-        html += '<div id="r35-ledger-scope-banner" class="r35-banner r35-banner-info">🔒 Phạm vi nhật ký: <strong>' + lScope + '</strong> — ' + desc + balNote + '</div>';
+        html += '<div id="r35-ledger-scope-banner" class="r35-banner r35-banner-info">Phạm vi nhật ký: <strong>' + lScope + '</strong> — ' + desc + balNote + '</div>';
       }
       if (meta && meta.ledgerPage && meta.ledgerPage.limitReached === true) {
-        html += '<div id="r35-ledger-limit-reached-banner" class="r35-banner r35-banner-warn">⚠️ Đã chạm giới hạn phân trang tối đa (offset + limit &gt; 10.000). Vui lòng thu hẹp bộ lọc để xem thêm.</div>';
+        html += '<div id="r35-ledger-limit-reached-banner" class="r35-banner r35-banner-warn">Đã chạm giới hạn phân trang tối đa (offset + limit &gt; 10.000). Vui lòng thu hẹp bộ lọc để xem thêm.</div>';
       }
       return html;
     }
@@ -1033,11 +1033,11 @@
       });
       var scopeLbl = lg.loadedScopeLabel || buildScopeLabel(lg, lg.meta);
       var staleBox = lg.stale && has
-        ? '<div id="r35-ledger-stale-banner" data-state="stale" class="r35-banner r35-banner-warn">⚠️ Dữ liệu cũ (' + escapeHtml(scopeLbl) + ') — bấm Tải nhật ký để làm mới.</div>'
+        ? '<div id="r35-ledger-stale-banner" data-state="stale" class="r35-banner r35-banner-warn">Dữ liệu cũ (' + escapeHtml(scopeLbl) + ') — bấm Tải nhật ký để làm mới.</div>'
         : '';
       var banners = renderLedgerBanners(lg);
-      var emptyMsg = lg.loading ? '⏳ Đang tải nhật ký biến động tồn kho...'
-        : lg.error ? '⚠️ Không thể tải nhật ký tồn kho. Bấm "Thử lại" ở trên.'
+      var emptyMsg = lg.loading ? 'Đang tải nhật ký biến động tồn kho...'
+        : lg.error ? 'Không thể tải nhật ký tồn kho. Bấm "Thử lại" ở trên.'
         : !lg.loaded ? 'Nhấn "Tải nhật ký" hoặc chọn bộ lọc để xem biến động tồn kho.'
         : 'Chưa có giao dịch biến động tồn kho phù hợp bộ lọc.';
 
@@ -1085,8 +1085,8 @@
       if (mob) {
         return '<div id="r35-ledger-mobile-shell">' +
           '<div style="display:flex;gap:8px;margin-bottom:8px">' +
-          '<button type="button" id="r35-btn-ledger-mobile-filter" class="r35-btn" style="min-height:44px;flex:1;font-size:15px" onclick="OmiHubInventory.toggleLedgerMobileFilter()">🎛️ Bộ lọc' + (cnt ? ' (' + cnt + ')' : '') + '</button>' +
-          '<button type="button" id="r35-btn-ledger-load" class="r35-btn r35-btn-primary" style="min-height:44px;min-width:108px;font-size:15px" onclick="OmiHubInventory.loadLedger()">' + (lg.loading ? '⏳' : '🔄') + ' Tải</button>' +
+          '<button type="button" id="r35-btn-ledger-mobile-filter" class="r35-btn" style="min-height:44px;flex:1;font-size:15px" onclick="OmiHubInventory.toggleLedgerMobileFilter()">Bộ lọc' + (cnt ? ' (' + cnt + ')' : '') + '</button>' +
+          '<button type="button" id="r35-btn-ledger-load" class="r35-btn r35-btn-primary" style="min-height:44px;min-width:108px;font-size:15px" onclick="OmiHubInventory.loadLedger()">' + (lg.loading ? '' : '') + ' Tải</button>' +
           '</div>' +
           '<div id="r35-ledger-mobile-sheet" style="display:' + (lg.mobileFilterOpen ? 'flex' : 'none') + ';flex-direction:column;gap:8px;padding:10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;margin-bottom:10px">' +
           fHtml + '<div style="display:flex;gap:8px">' + rBtn +
@@ -1096,7 +1096,7 @@
       }
 
       return '<div class="r35-toolbar r35-ledger-toolbar" id="r35-ledger-toolbar">' + fHtml +
-        '<button type="button" id="r35-btn-ledger-load" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.loadLedger()">🔄 Tải nhật ký</button>' + rBtn + '</div>' +
+        '<button type="button" id="r35-btn-ledger-load" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.loadLedger()">Tải nhật ký</button>' + rBtn + '</div>' +
         errBox + staleBox + banners +
         '<div class="r35-scroll-x" style="margin-top:12px"><table class="r35-table" id="r35-ledger-table"><thead><tr>' +
         '<th>Thời gian</th><th>SKU</th><th>Kho</th><th>Loại biến động</th><th class="r35-tc">Δ Vật lý</th><th class="r35-tc">Tồn VL sau</th><th class="r35-tc">Δ Giữ đơn</th><th class="r35-tc">Giữ đơn sau</th><th>Ghi chú</th>' +
@@ -1106,8 +1106,8 @@
     function renderPeriodResult(pr, mob) {
       var d = pr.data;
       if (!d) {
-        var idleMsg = pr.loading ? '⏳ Đang tổng hợp biến động quan sát trong kỳ...'
-          : pr.error ? '⚠️ Không hiển thị số liệu tổng hợp vì yêu cầu chưa thành công hoặc chưa hợp lệ.'
+        var idleMsg = pr.loading ? 'Đang tổng hợp biến động quan sát trong kỳ...'
+          : pr.error ? 'Không hiển thị số liệu tổng hợp vì yêu cầu chưa thành công hoặc chưa hợp lệ.'
           : 'Nhập chính xác 1 mã SKU và (tùy chọn) khoảng ngày Từ ngày → Đến trước ngày (toExclusive, tối đa 31 ngày, để trống cả 2 để xem tháng hiện tại giờ VN).';
         return mob
           ? '<div id="r35-period-mobile-cards"><div id="r35-period-empty-state" class="r35-card" style="padding:18px;text-align:center">' + idleMsg + '</div></div>'
@@ -1117,7 +1117,7 @@
       var p = d.period;
       var windowText = escapeHtml(p.from) + ' → ' + escapeHtml(p.toExclusive) + ' (' + escapeHtml(p.timeZone || 'Asia/Ho_Chi_Minh') + ')';
       var honestyBanner = '<div id="r35-period-honesty-banner" class="r35-banner r35-banner-info">' +
-        'ℹ️ <strong>Chỉ thống kê biến động quan sát (OBSERVED_MOVEMENTS_ONLY · coverageVerified: ' + escapeHtml(String(d.coverageVerified)) + ')</strong> — ' +
+        '<strong>Chỉ thống kê biến động quan sát (OBSERVED_MOVEMENTS_ONLY · coverageVerified: ' + escapeHtml(String(d.coverageVerified)) + ')</strong> — ' +
         'Không chứng nhận tồn đầu/cuối kỳ toàn kho; số dư chưa xác nhận hiển thị <code>Chưa xác nhận (null)</code>.</div>';
 
       var b = d.observedBoundary;
@@ -1126,7 +1126,7 @@
           ' · Sau bản ghi cuối (VL/Giữ): <strong>' + escapeHtml(formatNullableBalance(b.afterLastPhysical)) + ' / ' + escapeHtml(formatNullableBalance(b.afterLastReserved)) + '</strong>'
         : (b.state === 'LEDGER_GAP' ? ' · Số điểm gián đoạn: <strong>' + escapeHtml(formatNum(b.discontinuities || 0)) + '</strong>' : '');
       var boundaryBanner = '<div id="r35-period-boundary-banner" class="r35-banner ' + (b.state === 'RECORDED_CHAIN_CONSISTENT' || b.state === 'NO_MOVEMENTS' ? 'r35-banner-ok' : 'r35-banner-warn') + '">' +
-        '🔎 Trạng thái chuỗi biên (observedBoundary): <strong>' + escapeHtml(BOUNDARY_LABELS[b.state] || b.state) + '</strong>' + bDetail + '</div>';
+        'Trạng thái chuỗi biên (observedBoundary): <strong>' + escapeHtml(BOUNDARY_LABELS[b.state] || b.state) + '</strong>' + bDetail + '</div>';
 
       var balances = [
         ['Tồn vật lý đầu kỳ (openingPhysical)', formatNullableBalance(d.openingPhysical)],
@@ -1168,7 +1168,7 @@
       var role = getCurrentStaffRole();
       if (role !== null && role !== 'ADMIN') {
         return '<div id="r35-period-role-restricted" class="r35-banner r35-banner-warn" data-state="restricted">' +
-          '🔒 Báo cáo nhập/xuất theo kỳ toàn kho chỉ dành cho quản trị viên (<strong>ADMIN</strong>). Vai trò hiện tại: <code>' + escapeHtml(role) + '</code>.</div>';
+          'Báo cáo nhập/xuất theo kỳ toàn kho chỉ dành cho quản trị viên (<strong>ADMIN</strong>). Vai trò hiện tại: <code>' + escapeHtml(role) + '</code>.</div>';
       }
 
       var errBox = renderErrorBanner({
@@ -1186,8 +1186,8 @@
         var fCnt = (String(pr.sku || '').trim() ? 1 : 0) + (pr.from ? 1 : 0) + (pr.to ? 1 : 0);
         return '<div id="r35-period-mobile-shell">' +
           '<div style="display:flex;gap:8px;margin-bottom:8px">' +
-          '<button type="button" id="r35-btn-period-mobile-filter" class="r35-btn" style="min-height:44px;flex:1;font-size:15px" onclick="OmiHubInventory.togglePeriodMobileSheet()">🎛️ Bộ lọc kỳ' + (fCnt ? ' (' + fCnt + ')' : '') + '</button>' +
-          '<button type="button" id="r35-btn-period-load" class="r35-btn r35-btn-primary" style="min-height:44px;min-width:116px;font-size:15px" onclick="OmiHubInventory.loadPeriodMovements()">' + (pr.loading ? '⏳' : '📊') + ' Xem kỳ</button>' +
+          '<button type="button" id="r35-btn-period-mobile-filter" class="r35-btn" style="min-height:44px;flex:1;font-size:15px" onclick="OmiHubInventory.togglePeriodMobileSheet()">Bộ lọc kỳ' + (fCnt ? ' (' + fCnt + ')' : '') + '</button>' +
+          '<button type="button" id="r35-btn-period-load" class="r35-btn r35-btn-primary" style="min-height:44px;min-width:116px;font-size:15px" onclick="OmiHubInventory.loadPeriodMovements()">' + (pr.loading ? '' : '') + ' Xem kỳ</button>' +
           '</div>' +
           '<div id="r35-period-mobile-sheet" style="display:' + (pr.mobileFilterOpen ? 'flex' : 'none') + ';flex-direction:column;gap:8px;padding:10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;margin-bottom:10px">' +
           '<label class="r35-label" for="r35-period-sku-input">Mã SKU chính xác</label>' + skuInput +
@@ -1201,7 +1201,7 @@
       return '<div class="r35-toolbar r35-ledger-toolbar" id="r35-period-toolbar">' + skuInput +
         '<label class="r35-sub" for="r35-period-from-input">Từ ngày</label>' + fromInput +
         '<label class="r35-sub" for="r35-period-to-input">Đến trước ngày (toExclusive)</label>' + toInput +
-        '<button type="button" id="r35-btn-period-load" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.loadPeriodMovements()">' + (pr.loading ? '⏳ Đang tải...' : '📊 Xem báo cáo kỳ') + '</button>' +
+        '<button type="button" id="r35-btn-period-load" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.loadPeriodMovements()">' + (pr.loading ? 'Đang tải...' : 'Xem báo cáo kỳ') + '</button>' +
         resetBtn + '</div>' + errBox + resultHtml;
     }
 

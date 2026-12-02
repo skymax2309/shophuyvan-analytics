@@ -86,9 +86,9 @@ for (const deletedLegacy of [
 const forbiddenJsInteractions = [
   /\bwindow\.alert\s*\(/,
   /\bwindow\.confirm\s*\(/,
-  /(^|[^\w.])alert\s*\(/,
-  /(^|[^\w.])confirm\s*\(/,
+  /(?:^|[\s!;({])(?:alert|confirm)\s*\(/m,
 ]
+const decorativeEmojiPattern = /[\u{1F300}-\u{1FAFF}\u2139\u21A9\u2300-\u23FF\u2600-\u26FF\u2700-\u2712\u2714\u2716\u2718-\u27BF\u2B00-\u2BFF]/u
 
 const canonicalCodeFiles = [
   'apps/fe/index.html',
@@ -121,6 +121,53 @@ const canonicalCodeFiles = [
 for (const filePath of canonicalCodeFiles) {
   const txt = read(filePath)
   assert(!mojibakePattern.test(txt), `${filePath} contains mojibake`)
+  assert(!decorativeEmojiPattern.test(txt), `${filePath} contains decorative emoji`)
+  if (!filePath.endsWith('.css')) {
+    assert(!txt.includes('onclick="showToast('), `${filePath} contains fake onclick="showToast(" stub`)
+    assert(!/<button[^>]*>\s*<\/button>/i.test(txt), `${filePath} contains empty <button></button> tag`)
+  }
+  if (filePath.endsWith('.js')) {
+    const codeOnly = txt.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    for (const pat of forbiddenJsInteractions) {
+      assert(!pat.test(codeOnly), `${filePath} contains native alert/confirm dialog (${pat})`)
+    }
+  }
 }
+
+for (const cssPath of [
+  'apps/fe/css/auth/admin-login.css',
+  'apps/fe/css/omihub-dashboard-shell.css',
+  'apps/fe/css/orders/order-fulfillment.css',
+  'apps/fe/css/r35-erp-mobile.css',
+]) {
+  const cssTxt = read(cssPath)
+  assert(!/transition\s*:\s*all\b/i.test(cssTxt), `${cssPath} contains transition: all`)
+}
+
+// 5. Enforce 8-view active dashboard shell contract & mobile card parity
+const appShellTs = read('services/app/src/modules/auth/app-shell.service.ts')
+const expectedActiveViews = [
+  'view-sales-statistics',
+  'view-order-list',
+  'view-product-list',
+  'view-stock-warning',
+  'view-scan-packing',
+  'view-recorder',
+  'view-shop-list',
+  'view-organization-members',
+]
+const viewsBlockMatch = appShellTs.match(/ALL_DASHBOARD_VIEWS[\s\S]*?\[([\s\S]*?)\];/)
+assert(viewsBlockMatch, 'ALL_DASHBOARD_VIEWS definition missing in app-shell.service.ts')
+const parsedViews = Array.from(viewsBlockMatch[1].matchAll(/'([^']+)'/g)).map((m) => m[1])
+assert(
+  JSON.stringify(parsedViews) === JSON.stringify(expectedActiveViews),
+  `ALL_DASHBOARD_VIEWS must hold strictly the 8 real views, got: ${parsedViews.join(', ')}`
+)
+
+assert(read('services/app/src/modules/auth/shell/dashboard-shell-part1.ts').includes('id=\\"shv-shops-mobile-cards\\"'), 'Missing #shv-shops-mobile-cards')
+assert(read('services/app/src/modules/auth/shell/dashboard-shell-part2.ts').includes('id=\\"shv-staff-mobile-cards\\"'), 'Missing #shv-staff-mobile-cards')
+assert(read('apps/fe/js/dashboard/omihub-live-bootstrap.js').includes('function renderShopsMobileCards('), 'Missing renderShopsMobileCards')
+assert(read('apps/fe/js/auth/owner-access.js').includes('function renderStaffMobileCards('), 'Missing renderStaffMobileCards')
+assert(read('dashboard.html') === read('apps/fe/dashboard.html'), 'Root dashboard.html and apps/fe/dashboard.html must stay byte-identical')
 
 writeLine('UI design system guard smoke passed')

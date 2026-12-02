@@ -2031,7 +2031,7 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     await inv.setWorkspace('catalog');
     assert.equal(inv.getState().advancedOpen, false, 'Opening catalog tab keeps advanced tools bar collapsed');
     assert.ok(rootEl.innerHTML.includes('shv-cat-filter-pills'));
-    assert.ok(rootEl.innerHTML.includes('🔓 Gỡ liên kết'));
+    assert.ok(rootEl.innerHTML.includes('Gỡ liên kết'));
 
     // Row inline 2-step unlink confirm & PENDING_MAPPING filter persistence (even with preserved historical draftVersion)
     inv.requestCatalogUnlink('lazada', 'lzd-fe-1', '102', '1021');
@@ -2053,7 +2053,7 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     assert.ok(rootEl.innerHTML.includes('id="r35-sku-suggestion-banner"'));
     assert.ok(rootEl.innerHTML.includes('id="r35-btn-open-quick-create-sku"'));
     assert.ok(rootEl.innerHTML.includes('id="r35-btn-recipe-save-activate"'));
-    assert.ok(rootEl.innerHTML.includes('✅ Lưu liên kết'));
+    assert.ok(rootEl.innerHTML.includes('Lưu liên kết'));
 
     // Quick-create inside modal creates SKU and selects it (userEdited=true)
     inv.toggleQuickCreateSkuInModal(true);

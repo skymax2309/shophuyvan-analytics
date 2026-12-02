@@ -2286,13 +2286,13 @@ test('TC-R39-INV-UI-15: flags case-insensitive SKU collisions (aBc vs ABC & SHV 
 
   const prodHtml = harness.getRootHtml();
   assert.ok(prodHtml.includes('id="r35-btn-stocktake-csv"'), 'Must render #r35-btn-stocktake-csv toolbar button');
-  assert.ok(prodHtml.includes('📋 Phiếu kiểm kê'));
-  const prodBadgeCount = prodHtml.split('⚠️ Trùng HOA/thường — kiểm nhãn, không gộp').length - 1;
+  assert.ok(prodHtml.includes('Phiếu kiểm kê'));
+  const prodBadgeCount = prodHtml.split('Trùng HOA/thường — kiểm nhãn, không gộp').length - 1;
   assert.equal(prodBadgeCount, 6, 'Must render collision warning badge on all 6 colliding SKUs only');
 
   await harness.controller.setWorkspace('alerts');
   const alertHtml = harness.getRootHtml();
-  const alertBadgeCount = alertHtml.split('⚠️ Trùng HOA/thường — kiểm nhãn, không gộp').length - 1;
+  const alertBadgeCount = alertHtml.split('Trùng HOA/thường — kiểm nhãn, không gộp').length - 1;
   assert.equal(alertBadgeCount, 4, 'Must render collision warning badge on colliding alerts rows');
   assert.equal(harness.calls.filter(c => c.method !== 'GET').length, 0, 'Collision detection must emit 0 write calls');
 });
@@ -2361,7 +2361,7 @@ test('TC-R39-INV-UI-16: stocktake CSV export preserves exact-case SKUs, escapes 
   const directRows = parseCsvRecords(directCsv);
   assert.equal(directRows.length, 5);
   assert.deepEqual(directRows[0], [
-    'SKU', 'Tên sản phẩm', 'Vị trí kệ', 'Tồn D1 hiện tại', 'Đang giữ', 'Khả dụng',
+    'SKU', 'Tên sản phẩm', 'Vị trí kệ', 'Tồn kho hiện tại', 'Đang giữ', 'Khả dụng',
     'Cảnh báo trùng HOA/thường', 'Tồn thực tế KHO NHÀ', 'Tồn thực tế KHO 91/16',
     'Tồn kho chung được duyệt', 'Hư hỏng / Chênh lệch', 'Thời điểm kiểm',
     'Người kiểm', 'Ghi chú / Minh chứng', 'Đề xuất điều chỉnh', 'Trạng thái duyệt',
@@ -2376,7 +2376,7 @@ test('TC-R39-INV-UI-16: stocktake CSV export preserves exact-case SKUs, escapes 
   assert.equal(directRows[3][1], '\'-2+3');
   assert.equal(directRows[4][0], '162114_COMBO_2_LO_YUHAO_268G');
   for (let r = 1; r < directRows.length; r++) {
-    assert.ok(directRows[r][6].includes('⚠️ Trùng HOA/thường — kiểm nhãn, không gộp'));
+    assert.ok(directRows[r][6].includes('Trùng HOA/thường — kiểm nhãn, không gộp'));
     for (let col = 7; col <= 14; col++) {
       assert.equal(directRows[r][col], '', `Column ${col} on row ${r} MUST be strictly BLANK (never "0")`);
     }
@@ -3920,8 +3920,8 @@ test('TC-R39-INV-SLICE1B-01: clean mobile header, unlocked Name/SKU, Cách A poo
 
   await h.controller.init();
   const mobHtml = h.getRootHtml();
-  assert.ok(mobHtml.includes('id="r35-ws-products"') && mobHtml.includes('📦 Sản phẩm'), 'Mobile tab 1 must use compact single-row label');
-  assert.ok(mobHtml.includes('📜 Lịch sử') && mobHtml.includes('🔔 Cảnh báo'), 'Mobile tabs 2-3 must use compact single-row labels');
+  assert.ok(mobHtml.includes('id="r35-ws-products"') && mobHtml.includes('Sản phẩm'), 'Mobile tab 1 must use compact single-row label');
+  assert.ok(mobHtml.includes('Lịch sử') && mobHtml.includes('Cảnh báo'), 'Mobile tabs 2-3 must use compact single-row labels');
 
   const modalHtml = String(h.elements.get('r35-inventory-modals-host')?.innerHTML || '');
   assert.ok(!modalHtml.includes('id="r35-edit-sku" class="r35-input" readonly'), 'SKU field in Quick Edit modal must be unlocked (editable)');
@@ -4052,7 +4052,7 @@ test('TC-R39-INV-SLICE1B-01: clean mobile header, unlocked Name/SKU, Cách A poo
         },
       },
     };
-  }, { windowOverrides: { innerWidth: 390 }, contextOverrides: { alert(msg: string) { alerts.push(String(msg)); } } });
+  }, { windowOverrides: { innerWidth: 390, showToast(msg: string) { alerts.push(String(msg)); } }, contextOverrides: { alert(msg: string) { alerts.push(String(msg)); } } });
 
   await hGuard.controller.init();
   hGuard.controller.openQuickEdit('SKU-G');

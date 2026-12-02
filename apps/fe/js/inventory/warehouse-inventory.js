@@ -23,7 +23,7 @@
         ? (document.getElementById('inventory-dynamic-root') || document.getElementById('view-product-list'))
         : null;
       if (root) {
-        root.innerHTML = '<div id="r35-inventory-dependency-error" data-state="dependency-error" class="r35-banner r35-banner-err">⚠️ Không thể khởi tạo mô-đun Kho hàng: thiếu tệp phụ thuộc lõi (inventory-core-state.js / inventory-ledger.js).</div>';
+        root.innerHTML = '<div id="r35-inventory-dependency-error" data-state="dependency-error" class="r35-banner r35-banner-err">Không thể khởi tạo mô-đun Kho hàng: thiếu tệp phụ thuộc lõi (inventory-core-state.js / inventory-ledger.js).</div>';
       }
     };
     renderDependencyFailure();
@@ -114,7 +114,7 @@
       `<div id="${id}" class="r35-modal-backdrop" style="display:none;" onclick="if(event.target===this) OmiHubInventory.closeModals()"><div class="r35-modal r35-modal-box" role="dialog" aria-modal="true" aria-labelledby="${titleId}"${extraBoxStyle ? ` style="${extraBoxStyle}"` : ''}>${mHdr(titleId, title, closeLbl, closeId)}<div class="r35-modal-body">${body}</div><div class="r35-modal-footer">${footer}</div></div></div>`;
     const poolSel = (id, onchange) => `<select id="${id}" class="r35-select"${onchange ? ` onchange="${onchange}"` : ''}><option value="">Kho chung / Tổng kho (Mặc định)</option></select>`;
 
-    const advPool = (id, label, onchange) => `<details class="r35-adv-details"><summary>⚙️ Tùy chọn nâng cao (Chọn kho phụ)</summary>${fg(id, label, poolSel(id, onchange))}</details>`;
+    const advPool = (id, label, onchange) => `<details class="r35-adv-details"><summary>Tùy chọn nâng cao (Chọn kho phụ)</summary>${fg(id, label, poolSel(id, onchange))}</details>`;
 
     const modalHtml = [
       mWrap(
@@ -162,7 +162,7 @@
       mWrap(
         'r35-modal-channel-sync', 'r35-title-modal-sync', 'Đồng bộ tồn kho đa kênh', 'Đóng hộp thoại đồng bộ tồn kho',
         '<div style="font-size:13px;line-height:1.6;color:#334155;"><p>Trạng thái đồng bộ tự động theo kênh:</p><ul style="padding-left:20px;margin:8px 0;"><li><strong>Shopee:</strong> Đang hoạt động qua Open API.</li><li><strong>Lazada:</strong> Đang hoạt động qua Open API.</li><li><strong>TikTok Shop:</strong> <span class="r35-badge r35-badge-verified" id="r35-tiktok-sync-cap-badge">BRIDGE READY</span> Hỗ trợ đồng bộ danh mục &amp; đẩy tồn kho qua trình kết nối Seller Center trên máy tính (chạy được từ cả điện thoại &amp; máy tính).</li></ul><div id="r35-modal-tiktok-sync-result" style="margin-top:10px;font-size:12.5px;"></div></div>',
-        '<button type="button" id="r35-btn-tiktok-sync-catalog" class="r35-btn" onclick="OmiHubInventory.triggerTikTokCatalogSync()">📦 Đồng bộ SP TikTok</button><button type="button" id="r35-btn-tiktok-push-stock" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.triggerTikTokStockPush()">🚀 Đẩy tồn kho TikTok</button><button type="button" id="r35-btn-sync-close" class="r35-btn" onclick="OmiHubInventory.closeModals()">Đóng</button>',
+        '<button type="button" id="r35-btn-tiktok-sync-catalog" class="r35-btn" onclick="OmiHubInventory.triggerTikTokCatalogSync()">Đồng bộ SP TikTok</button><button type="button" id="r35-btn-tiktok-push-stock" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.triggerTikTokStockPush()">Đẩy tồn kho TikTok</button><button type="button" id="r35-btn-sync-close" class="r35-btn" onclick="OmiHubInventory.closeModals()">Đóng</button>',
         ''
       ),
     ].join('');
@@ -251,7 +251,7 @@
     if (!ed) return '';
     return `<div id="r35-inline-alert-editor" class="r35-inline-panel" style="margin-bottom:12px;background:#fff7ed;border-color:#fed7aa;">
 <div class="r35-flex-between">
-<div><strong style="color:#9a3412;">🔔 Chỉnh ngưỡng cảnh báo tồn thấp — <code>${escapeHtml(ed.sku)}</code></strong>
+<div><strong style="color:#9a3412;">Chỉnh ngưỡng cảnh báo tồn thấp — <code>${escapeHtml(ed.sku)}</code></strong>
 <div class="r35-sub" style="color:#7c2d12;margin-top:2px;">${escapeHtml(ed.productName || ed.sku)} · Khả dụng hiện tại: <strong>${formatNum(ed.available)}</strong> · Ngưỡng cũ: <strong>${formatNum(ed.expectedThreshold)}</strong></div></div>
 <button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.closeInlineAlertEditor()">Đóng</button>
 </div>
@@ -261,8 +261,8 @@
 <button type="button" id="r35-inline-alert-save" class="r35-btn r35-btn-sm r35-btn-primary" ${ed.saving ? 'disabled' : ''} onclick="OmiHubInventory.saveInlineAlertThreshold()">${ed.saving ? 'Đang lưu...' : 'Lưu ngưỡng'}</button>
 <span class="r35-muted" style="color:#7c2d12;">Nhập <code>0</code> để tắt cảnh báo sắp hết (vẫn báo đỏ khi hết hàng &le; 0).</span>
 </div>
-${msgBox('r35-inline-alert-error', 'r35-msg-err', '⚠️', ed.error, ' <button type="button" class="r35-btn r35-btn-sm" style="margin-left:6px;" onclick="OmiHubInventory.reload()">Tải lại</button>')}
-${msgBox('r35-inline-alert-notice', 'r35-msg-ok', '✅', ed.notice)}
+${msgBox('r35-inline-alert-error', 'r35-msg-err', '', ed.error, ' <button type="button" class="r35-btn r35-btn-sm" style="margin-left:6px;" onclick="OmiHubInventory.reload()">Tải lại</button>')}
+${msgBox('r35-inline-alert-notice', 'r35-msg-ok', '', ed.notice)}
 </div>`;
   }
 
@@ -275,7 +275,7 @@ ${msgBox('r35-inline-alert-notice', 'r35-msg-ok', '✅', ed.notice)}
     const srcMeta = describeImageSource(ed.imageSource, ed.ownerImageUrl, ed.currentImageUrl);
     return `<div id="r35-inline-image-editor" class="r35-inline-panel" style="margin-bottom:12px;border-color:#bfdbfe;">
 <div class="r35-flex-between">
-<div><strong style="color:#1e3a8a;">🖼️ Ảnh sản phẩm Chủ shop — <code>${escapeHtml(ed.sku)}</code></strong>
+<div><strong style="color:#1e3a8a;">Ảnh sản phẩm Chủ shop — <code>${escapeHtml(ed.sku)}</code></strong>
 <div class="r35-sub" style="margin-top:2px;">${escapeHtml(ed.productName || ed.sku)} · Nguồn hiện tại: <span id="r35-owner-image-source-pill" class="r35-badge r35-image-source-pill ${srcMeta.badgeClass}">${escapeHtml(srcMeta.label)}</span></div></div>
 <button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.closeInlineImageEditor()">Đóng</button>
 </div>
@@ -285,13 +285,13 @@ ${msgBox('r35-inline-alert-notice', 'r35-msg-ok', '✅', ed.notice)}
 <label class="r35-label" for="r35-owner-image-url-input">Đường dẫn ảnh ghi đè (chỉ hỗ trợ HTTPS hoặc assets/...):</label>
 <input type="text" id="r35-owner-image-url-input" class="r35-input" style="width:100%;margin-top:4px;" placeholder="https://cdn.example.com/san-pham.webp hoặc assets/img/sp.webp" value="${escapeHtml(ed.inputUrl)}" oninput="OmiHubInventory.updateInlineImageUrl(this.value)" />
 <div class="r35-muted" style="margin-top:4px;">Thứ tự ưu tiên ảnh: <strong>1. Ảnh Chủ shop</strong> → <strong>2. Ảnh biến thể sàn</strong> → <strong>3. Ảnh sản phẩm sàn</strong> → <strong>4. Ảnh đơn hàng xác minh</strong>.</div>
-${invalidInput ? '<div class="r35-msg-err">⚠️ Đường dẫn chưa hợp lệ — chỉ chấp nhận https:// hoặc assets/</div>' : ''}
+${invalidInput ? '<div class="r35-msg-err">Đường dẫn chưa hợp lệ — chỉ chấp nhận https:// hoặc assets/</div>' : ''}
 <div class="r35-toolbar" style="margin-top:8px;margin-bottom:0;">
-<button type="button" id="r35-btn-owner-image-save" class="r35-btn r35-btn-sm r35-btn-primary" ${ed.saving ? 'disabled' : ''} onclick="OmiHubInventory.saveOwnerProductImage()">${ed.saving ? 'Đang lưu...' : '💾 Lưu ảnh Chủ shop'}</button>
-<button type="button" id="r35-btn-owner-image-clear" class="r35-btn r35-btn-sm" ${ed.saving ? 'disabled' : ''} onclick="OmiHubInventory.clearOwnerProductImage()">↩️ Xóa ảnh ghi đè (Dùng mặc định)</button>
+<button type="button" id="r35-btn-owner-image-save" class="r35-btn r35-btn-sm r35-btn-primary" ${ed.saving ? 'disabled' : ''} onclick="OmiHubInventory.saveOwnerProductImage()">${ed.saving ? 'Đang lưu...' : 'Lưu ảnh Chủ shop'}</button>
+<button type="button" id="r35-btn-owner-image-clear" class="r35-btn r35-btn-sm" ${ed.saving ? 'disabled' : ''} onclick="OmiHubInventory.clearOwnerProductImage()">Xóa ảnh ghi đè (Dùng mặc định)</button>
 </div></div></div>
-${msgBox('r35-inline-image-error', 'r35-msg-err', '⚠️', ed.error)}
-${msgBox('r35-inline-image-notice', 'r35-msg-ok', '✅', ed.notice)}
+${msgBox('r35-inline-image-error', 'r35-msg-err', '', ed.error)}
+${msgBox('r35-inline-image-notice', 'r35-msg-ok', '', ed.notice)}
 </div>`;
   }
 
@@ -311,24 +311,24 @@ ${msgBox('r35-inline-image-notice', 'r35-msg-ok', '✅', ed.notice)}
       return {
         stateAttr: 'error',
         isError: true,
-        html: `<div style="font-size:26px;margin-bottom:6px;">⚠️</div>
+        html: `<div style="font-size:26px;margin-bottom:6px;"></div>
 <div style="font-weight:700;font-size:14px;color:#7f1d1d;">Không tải được dữ liệu sản phẩm kho (${escapeHtml(statusLabel)} · ${escapeHtml(state.error.code || 'API_ERROR')})</div>
 <div style="font-size:12.5px;margin-top:4px;">${escapeHtml(state.error.message || 'Vui lòng kiểm tra phiên đăng nhập hoặc kết nối Core API.')}</div>
-<div class="r35-flex-wrap" style="margin-top:12px;justify-content:center;"><button type="button" id="r35-btn-inventory-retry" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.reload()">🔄 Thử lại</button>${state.error.needsLogin ? '<button type="button" id="r35-btn-inventory-relogin" class="r35-btn r35-btn-sm r35-btn-primary" onclick="window.location.href=\'/login\'">🔐 Đăng nhập lại</button>' : ''}</div>`,
+<div class="r35-flex-wrap" style="margin-top:12px;justify-content:center;"><button type="button" id="r35-btn-inventory-retry" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.reload()">Thử lại</button>${state.error.needsLogin ? '<button type="button" id="r35-btn-inventory-relogin" class="r35-btn r35-btn-sm r35-btn-primary" onclick="window.location.href=\'/login\'">Đăng nhập lại</button>' : ''}</div>`,
       };
     }
     if (state.loading && state.products.length === 0) {
       return {
         stateAttr: 'loading',
         isError: false,
-        html: '<div style="font-weight:600;">⏳ Đang tải danh sách sản phẩm...</div>',
+        html: '<div style="font-weight:600;">Đang tải danh sách sản phẩm...</div>',
       };
     }
     if (state.products.length === 0) {
       return {
         stateAttr: 'empty',
         isError: false,
-        html: '<div style="font-size:32px;margin-bottom:8px;">📦</div><div style="font-weight:700;font-size:14px;color:#0f172a;">Không có sản phẩm nào phù hợp</div><div style="margin-top:4px;">Thử thay đổi bộ lọc hoặc thêm sản phẩm mới vào kho.</div>',
+        html: '<div style="font-size:32px;margin-bottom:8px;"></div><div style="font-weight:700;font-size:14px;color:#0f172a;">Không có sản phẩm nào phù hợp</div><div style="margin-top:4px;">Thử thay đổi bộ lọc hoặc thêm sản phẩm mới vào kho.</div>',
       };
     }
     return null;
@@ -398,8 +398,8 @@ ${renderSkuCaseWarnBadge(p.sku, collisionMap)}
 <div class="shv-sx-card-actions">
 <button type="button" class="r35-btn r35-btn-sm shv-sx-act-main${touchCls}" data-action="quick-edit" data-sku="${escapeHtml(p.sku)}" onclick="OmiHubInventory.openQuickEdit(this.getAttribute('data-sku'))">Sửa</button>
 <button type="button" class="r35-btn r35-btn-sm shv-sx-act-main${touchCls}" data-action="price-stock" data-sku="${escapeHtml(p.sku)}" onclick="OmiHubInventory.openQuickEdit(this.getAttribute('data-sku'))">Giá / Tồn</button>
-<button type="button" class="r35-btn r35-btn-sm shv-sx-act-icon${touchCls}" data-action="edit-image" data-sku="${escapeHtml(p.sku)}" onclick="OmiHubInventory.openInlineImageEditor(this.getAttribute('data-sku'))" title="Đổi ảnh sản phẩm" aria-label="Đổi ảnh sản phẩm">🖼️</button>
-<button type="button" class="r35-btn r35-btn-sm shv-sx-act-icon${touchCls}" data-action="edit-alert" data-sku="${escapeHtml(p.sku)}" onclick="OmiHubInventory.openInlineAlertEditor(this.getAttribute('data-sku'))" title="Sửa mức cảnh báo hết hàng" aria-label="Sửa mức cảnh báo hết hàng">🔔</button>
+<button type="button" class="r35-btn r35-btn-sm shv-sx-act-icon${touchCls}" data-action="edit-image" data-sku="${escapeHtml(p.sku)}" onclick="OmiHubInventory.openInlineImageEditor(this.getAttribute('data-sku'))" title="Đổi ảnh sản phẩm" aria-label="Đổi ảnh sản phẩm"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg></button>
+<button type="button" class="r35-btn r35-btn-sm shv-sx-act-icon${touchCls}" data-action="edit-alert" data-sku="${escapeHtml(p.sku)}" onclick="OmiHubInventory.openInlineAlertEditor(this.getAttribute('data-sku'))" title="Sửa mức cảnh báo hết hàng" aria-label="Sửa mức cảnh báo hết hàng"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8A6 6 0 006 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg></button>
 </div></article>`;
   }
 
@@ -426,7 +426,7 @@ ${renderSkuCaseWarnBadge(p.sku, collisionMap)}
     ];
     const viewToggleHtml = isMob ? '' : `<div id="r35-view-mode-toggle" class="shv-sx-view-toggle" role="group" aria-label="Kiểu hiển thị">
 <button type="button" id="r35-btn-view-grid" class="r35-btn r35-btn-sm${!isTable ? ' r35-btn-primary' : ''}" onclick="OmiHubInventory.setViewMode('grid')" title="Xem dạng thẻ giống ShipXanh">⊞ Thẻ</button>
-<button type="button" id="r35-btn-view-table" class="r35-btn r35-btn-sm${isTable ? ' r35-btn-primary' : ''}" onclick="OmiHubInventory.setViewMode('table')" title="Xem dạng bảng">☰ Bảng</button>
+<button type="button" id="r35-btn-view-table" class="r35-btn r35-btn-sm${isTable ? ' r35-btn-primary' : ''}" onclick="OmiHubInventory.setViewMode('table')" title="Xem dạng bảng">Bảng</button>
 </div>`;
     const listHtml = isMob
       ? `<div id="r35-products-mobile-list" data-products-surface="mobile" class="shv-sx-mobile-list" style="margin-top:12px;">${renderProductCards(true)}</div>`
@@ -439,8 +439,8 @@ ${renderSkuCaseWarnBadge(p.sku, collisionMap)}
     return `<div id="r35-products-workspace-panel" data-products-surface="${isMob ? 'mobile' : (isTable ? 'desktop-table' : 'desktop-grid')}">
 <div class="feature-tabs-bar shv-sx-status-tabs" style="margin-top:12px;">${tabs.map(t => `<button type="button" data-tab="${t[0]}" class="feature-tab-btn ${state.tab === t[0] ? 'active' : ''}" onclick="OmiHubInventory.setTab('${t[0]}')">${t[1]} <span class="tab-counter" ${t[3] ? `style="${t[3]}"` : ''}>${formatNum(t[2])}</span></button>`).join('')}</div>
 <div class="r35-toolbar" style="margin-top:10px;">
-<div class="shv-inv-search-row"><input type="text" id="r35-product-search" class="r35-input" style="flex:1;min-width:200px;" placeholder="🔍 Tìm tên, mã SKU, barcode..." value="${escapeHtml(state.searchInputDraft !== undefined ? state.searchInputDraft : state.search)}" oninput="OmiHubInventory.onSearchInput(this.value)" onkeyup="if(event.key==='Enter')OmiHubInventory.onSearch(this.value)" /><button type="button" class="r35-btn" onclick="OmiHubInventory.onSearch(document.getElementById('r35-product-search').value)">Tìm kiếm</button></div>
-<div class="shv-inv-filter-row"><select id="r35-category-filter" class="r35-select" onchange="OmiHubInventory.setCategory(this.value)">${renderCategoryOptions()}</select><button type="button" id="r35-btn-stocktake-csv" class="r35-btn" ${state.stocktakeExporting ? 'disabled' : ''} onclick="OmiHubInventory.exportStocktakeCsv()">${state.stocktakeExporting ? '⏳ Đang xuất...' : '📋 Phiếu kiểm kê'}</button></div>
+<div class="shv-inv-search-row"><input type="text" id="r35-product-search" class="r35-input" style="flex:1;min-width:200px;" placeholder="Tìm tên, mã SKU, barcode..." value="${escapeHtml(state.searchInputDraft !== undefined ? state.searchInputDraft : state.search)}" oninput="OmiHubInventory.onSearchInput(this.value)" onkeyup="if(event.key==='Enter')OmiHubInventory.onSearch(this.value)" /><button type="button" class="r35-btn" onclick="OmiHubInventory.onSearch(document.getElementById('r35-product-search').value)">Tìm kiếm</button></div>
+<div class="shv-inv-filter-row"><select id="r35-category-filter" class="r35-select" onchange="OmiHubInventory.setCategory(this.value)">${renderCategoryOptions()}</select><button type="button" id="r35-btn-stocktake-csv" class="r35-btn" ${state.stocktakeExporting ? 'disabled' : ''} onclick="OmiHubInventory.exportStocktakeCsv()">${state.stocktakeExporting ? 'Đang xuất...' : 'Phiếu kiểm kê'}</button></div>
 ${viewToggleHtml}
 </div>
 ${state.stocktakeMsg ? msgBox('r35-stocktake-csv-msg', state.stocktakeMsg.cls, state.stocktakeMsg.icon, state.stocktakeMsg.text) : ''}
@@ -524,12 +524,12 @@ ${renderPagination()}</div>`;
 <div class="r35-muted">Gian hàng gán: <strong>${formatNum(assignedShops.length)}</strong>${alloc ? ` · SKU ${escapeHtml(ps.selectedSku)}: <strong>${formatNum(allocEntry ? allocEntry.quantity : 0)}</strong>` : ''}</div>
 <div class="r35-pool-card-actions">
 <button type="button" class="r35-btn r35-btn-sm" data-pool-action="expand" data-pool-id="${escapeHtml(p.id)}" onclick="OmiHubInventory.togglePoolExpand(this.getAttribute('data-pool-id'))">${isExpanded ? 'Thu gọn' : 'Chi tiết'}</button>
-<button type="button" class="r35-btn r35-btn-sm" data-pool-action="rename" data-pool-id="${escapeHtml(p.id)}" onclick="OmiHubInventory.startRenamePool(this.getAttribute('data-pool-id'))">✏️ Đổi tên</button>
-<button type="button" class="r35-btn r35-btn-sm r35-btn-danger" data-pool-action="archive" data-pool-id="${escapeHtml(p.id)}" onclick="OmiHubInventory.requestArchivePool(this.getAttribute('data-pool-id'))">🗃️ Lưu trữ</button>
+<button type="button" class="r35-btn r35-btn-sm" data-pool-action="rename" data-pool-id="${escapeHtml(p.id)}" onclick="OmiHubInventory.startRenamePool(this.getAttribute('data-pool-id'))">Đổi tên</button>
+<button type="button" class="r35-btn r35-btn-sm r35-btn-danger" data-pool-action="archive" data-pool-id="${escapeHtml(p.id)}" onclick="OmiHubInventory.requestArchivePool(this.getAttribute('data-pool-id'))">Lưu trữ</button>
 </div>
-${isRenaming ? `<div class="r35-pool-expand-box" id="r35-pool-rename-box"><label class="r35-label" for="r35-pool-rename-input">Tên kho phụ mới:</label><input type="text" id="r35-pool-rename-input" class="r35-input" style="min-height:34px;margin-top:4px;width:100%;" value="${escapeHtml(ps.renameValue)}" oninput="OmiHubInventory.setPoolRenameValue(this.value)" /><div class="r35-flex-wrap" style="margin-top:6px;"><button type="button" id="r35-btn-pool-rename-save" class="r35-btn r35-btn-sm r35-btn-primary" ${ps.renameSaving ? 'disabled' : ''} onclick="OmiHubInventory.submitRenamePool()">${ps.renameSaving ? 'Đang lưu...' : 'Lưu tên'}</button><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.cancelRenamePool()">Hủy</button></div>${msgBox('r35-pool-rename-error', 'r35-msg-err', '⚠️', ps.renameError)}</div>` : ''}
-${isArchiving ? `<div class="r35-pool-expand-box" id="r35-pool-archive-box" style="background:#fef2f2;border-color:#fecaca;"><div class="r35-msg-err" style="margin-top:0;">Xác nhận lưu trữ kho "${escapeHtml(p.name)}"? Hệ thống chặn nếu còn tồn phân bổ, giữ hàng đơn hoặc shop đang dùng kho này.</div><div class="r35-flex-wrap" style="margin-top:6px;"><button type="button" id="r35-btn-pool-archive-confirm" class="r35-btn r35-btn-sm r35-btn-danger" ${ps.archiveSubmitting ? 'disabled' : ''} onclick="OmiHubInventory.confirmArchivePool()">${ps.archiveSubmitting ? 'Đang xử lý...' : 'Xác nhận lưu trữ'}</button><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.cancelArchivePool()">Hủy</button></div>${msgBox('r35-pool-archive-error', 'r35-msg-err', '⚠️', ps.archiveError)}</div>` : ''}
-${isExpanded ? `<div class="r35-pool-expand-box"><div style="font-size:11.5px;font-weight:700;color:#334155;">Gian hàng đang dùng kho này:</div>${assignedShops.length ? `<ul style="margin:4px 0 0 16px;padding:0;font-size:11.5px;color:#475569;">${assignedShops.map(s => `<li>[${escapeHtml(s.channel.toUpperCase())}] ${escapeHtml(s.name)} (${escapeHtml(s.shopId)})</li>`).join('')}</ul>` : '<div class="r35-muted">Chưa có gian hàng nào gán vào kho này.</div>'}<div style="margin-top:6px;"><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.openLedgerForPool('${escapeHtml(p.id)}')">📜 Xem nhật ký kho này</button></div></div>` : ''}
+${isRenaming ? `<div class="r35-pool-expand-box" id="r35-pool-rename-box"><label class="r35-label" for="r35-pool-rename-input">Tên kho phụ mới:</label><input type="text" id="r35-pool-rename-input" class="r35-input" style="min-height:34px;margin-top:4px;width:100%;" value="${escapeHtml(ps.renameValue)}" oninput="OmiHubInventory.setPoolRenameValue(this.value)" /><div class="r35-flex-wrap" style="margin-top:6px;"><button type="button" id="r35-btn-pool-rename-save" class="r35-btn r35-btn-sm r35-btn-primary" ${ps.renameSaving ? 'disabled' : ''} onclick="OmiHubInventory.submitRenamePool()">${ps.renameSaving ? 'Đang lưu...' : 'Lưu tên'}</button><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.cancelRenamePool()">Hủy</button></div>${msgBox('r35-pool-rename-error', 'r35-msg-err', '', ps.renameError)}</div>` : ''}
+${isArchiving ? `<div class="r35-pool-expand-box" id="r35-pool-archive-box" style="background:#fef2f2;border-color:#fecaca;"><div class="r35-msg-err" style="margin-top:0;">Xác nhận lưu trữ kho "${escapeHtml(p.name)}"? Hệ thống chặn nếu còn tồn phân bổ, giữ hàng đơn hoặc shop đang dùng kho này.</div><div class="r35-flex-wrap" style="margin-top:6px;"><button type="button" id="r35-btn-pool-archive-confirm" class="r35-btn r35-btn-sm r35-btn-danger" ${ps.archiveSubmitting ? 'disabled' : ''} onclick="OmiHubInventory.confirmArchivePool()">${ps.archiveSubmitting ? 'Đang xử lý...' : 'Xác nhận lưu trữ'}</button><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.cancelArchivePool()">Hủy</button></div>${msgBox('r35-pool-archive-error', 'r35-msg-err', '', ps.archiveError)}</div>` : ''}
+${isExpanded ? `<div class="r35-pool-expand-box"><div style="font-size:11.5px;font-weight:700;color:#334155;">Gian hàng đang dùng kho này:</div>${assignedShops.length ? `<ul style="margin:4px 0 0 16px;padding:0;font-size:11.5px;color:#475569;">${assignedShops.map(s => `<li>[${escapeHtml(s.channel.toUpperCase())}] ${escapeHtml(s.name)} (${escapeHtml(s.shopId)})</li>`).join('')}</ul>` : '<div class="r35-muted">Chưa có gian hàng nào gán vào kho này.</div>'}<div style="margin-top:6px;"><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.openLedgerForPool('${escapeHtml(p.id)}')">Xem nhật ký kho này</button></div></div>` : ''}
 </div>`;
         }).join('')}</div>`
       : scopeFilter === 'UNALLOCATED'
@@ -538,12 +538,12 @@ ${isExpanded ? `<div class="r35-pool-expand-box"><div style="font-size:11.5px;fo
 
     let allocPanelHtml = '';
     if (ps.allocLoading) {
-      allocPanelHtml = `<div class="r35-sub" style="padding:12px;">⏳ Đang tải chi tiết phân bổ kho của SKU <code>${escapeHtml(ps.selectedSku)}</code>...</div>`;
+      allocPanelHtml = `<div class="r35-sub" style="padding:12px;">Đang tải chi tiết phân bổ kho của SKU <code>${escapeHtml(ps.selectedSku)}</code>...</div>`;
     } else if (ps.allocError) {
-      allocPanelHtml = msgBox('', 'r35-banner-err', '⚠️', ps.allocError);
+      allocPanelHtml = msgBox('', 'r35-banner-err', '', ps.allocError);
     } else if (alloc) {
       const staleBanner = alloc.state === 'RECONCILIATION_REQUIRED'
-        ? '<div class="r35-banner-warn" style="font-weight:700;">⚠️ RECONCILIATION_REQUIRED — Dữ liệu tồn vật lý / đang giữ / phân bổ đang lệch, cần đối soát trước khi sử dụng!</div>'
+        ? '<div class="r35-banner-warn" style="font-weight:700;">RECONCILIATION_REQUIRED — Dữ liệu tồn vật lý / đang giữ / phân bổ đang lệch, cần đối soát trước khi sử dụng!</div>'
         : '';
       const subtabsMob = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
       const allocContentHtml = subtabsMob && typeof subtabsMob.renderPoolsAllocBody === 'function'
@@ -562,12 +562,12 @@ ${allocContentHtml}</div>`;
     const fromLabel = getPoolDisplayName(xfer.fromPoolId || null);
     const toLabel = getPoolDisplayName(xfer.toPoolId || null);
     return `<div id="r35-pools-workspace-panel" style="margin-top:14px;">
-<div class="r35-draft-banner"><div><span class="r35-badge r35-badge-draft">NHÁP (DRAFT)</span><strong style="margin-left:6px;">Cấu hình Kho phụ & Phân bổ tồn (Chưa kích hoạt trừ tồn đơn thật)</strong><div class="r35-sub" style="margin-top:3px;">Tồn vật lý gốc & tồn đang giữ đơn luôn ở bảng chuẩn. Phân bổ kho phụ dùng để kiểm tra thử & chuẩn bị trước cutover.</div></div><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.loadPools()">🔄 Làm mới kho phụ</button></div>
-${msgBox('', 'r35-banner-err', '⚠️', ps.error)}
+<div class="r35-draft-banner"><div><span class="r35-badge r35-badge-draft">NHÁP (DRAFT)</span><strong style="margin-left:6px;">Cấu hình Kho phụ & Phân bổ tồn (Chưa kích hoạt trừ tồn đơn thật)</strong><div class="r35-sub" style="margin-top:3px;">Tồn vật lý gốc & tồn đang giữ đơn luôn ở bảng chuẩn. Phân bổ kho phụ dùng để kiểm tra thử & chuẩn bị trước cutover.</div></div><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.loadPools()">Làm mới kho phụ</button></div>
+${msgBox('', 'r35-banner-err', '', ps.error)}
 <div class="r35-inline-panel">
 <div style="font-weight:700;color:#0f172a;font-size:13.5px;">1. Danh sách, Bộ lọc động & Quản lý Kho phụ (Tạo / Đổi tên / Lưu trữ)</div>
 <div class="r35-toolbar" style="margin-top:8px;margin-bottom:0;"><input type="text" id="r35-pool-new-name" class="r35-input" style="flex:1;min-width:200px;" placeholder="Nhập tên kho phụ (vd: Kho Phụ 1, Kho TikTok HCM...)" value="${escapeHtml(ps.newName)}" oninput="OmiHubInventory.setPoolNewName(this.value)" /><button type="button" id="r35-btn-create-pool" class="r35-btn r35-btn-primary" ${ps.creating ? 'disabled' : ''} onclick="OmiHubInventory.createPool()">${ps.creating ? 'Đang tạo...' : '+ Tạo kho phụ (Nháp)'}</button></div>
-${poolScopeFilterHtml}${msgBox('r35-pool-create-error', 'r35-msg-err', '⚠️', ps.formError)}${msgBox('r35-pool-create-notice', 'r35-msg-ok', '✅', ps.notice)}${poolCardsHtml}
+${poolScopeFilterHtml}${msgBox('r35-pool-create-error', 'r35-msg-err', '', ps.formError)}${msgBox('r35-pool-create-notice', 'r35-msg-ok', '', ps.notice)}${poolCardsHtml}
 ${ps.nextCursor ? '<div style="margin-top:10px;"><button type="button" id="r35-btn-pools-more" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.loadMorePools()">Tải thêm kho phụ →</button></div>' : ''}
 </div>
 <div class="r35-inline-panel">
@@ -578,7 +578,7 @@ ${allocPanelHtml}
 <div style="font-weight:700;font-size:12.5px;color:#334155;margin-bottom:8px;">Chuyển phân bổ tồn (Atomic Transfer — Nháp)</div>
 <div class="r35-grid-2"><div class="r35-form-group" style="margin-bottom:0;"><label class="r35-label" for="r35-transfer-from">Từ kho nguồn</label><select id="r35-transfer-from" class="r35-select" onchange="OmiHubInventory.updateTransferField('fromPoolId',this.value)">${renderPoolOptions(xfer.fromPoolId)}</select></div><div class="r35-form-group" style="margin-bottom:0;"><label class="r35-label" for="r35-transfer-to">Đến kho đích</label><select id="r35-transfer-to" class="r35-select" onchange="OmiHubInventory.updateTransferField('toPoolId',this.value)">${renderPoolOptions(xfer.toPoolId)}</select></div></div>
 <div class="r35-toolbar" style="margin-top:10px;margin-bottom:0;"><label class="r35-label" for="r35-transfer-qty" style="margin:0;">Số lượng chuyển:</label><input type="number" id="r35-transfer-qty" class="r35-input" style="width:120px;min-height:36px;" min="1" step="1" value="${escapeHtml(xfer.quantity)}" oninput="OmiHubInventory.updateTransferField('quantity',this.value)" /><label class="r35-flex-wrap" style="font-size:12.5px;color:#0f172a;cursor:pointer;"><input type="checkbox" id="r35-transfer-confirm" ${xfer.confirmed ? 'checked' : ''} onchange="OmiHubInventory.updateTransferField('confirmed',this.checked)" /> Xác nhận chuyển nháp: <strong>${escapeHtml(xfer.quantity || '0')}</strong> ${escapeHtml(ps.selectedSku || 'SKU')} (${escapeHtml(fromLabel)} → ${escapeHtml(toLabel)})</label><button type="button" id="r35-btn-transfer-submit" class="r35-btn r35-btn-primary" ${xfer.submitting ? 'disabled' : ''} onclick="OmiHubInventory.submitPoolTransfer()">${xfer.submitting ? 'Đang chuyển...' : 'Xác nhận chuyển tồn (Nháp)'}</button></div>
-${msgBox('r35-pool-transfer-error', 'r35-msg-err', '⚠️', xfer.error)}${msgBox('r35-pool-transfer-notice', 'r35-msg-ok', '✅', xfer.notice)}
+${msgBox('r35-pool-transfer-error', 'r35-msg-err', '', xfer.error)}${msgBox('r35-pool-transfer-notice', 'r35-msg-ok', '', xfer.notice)}
 </div></div></div>`;
   }
 
@@ -590,10 +590,10 @@ ${msgBox('r35-pool-transfer-error', 'r35-msg-err', '⚠️', xfer.error)}${msgBo
       ? subtabsMob.renderAlertsBody(al, collisionMap, isMobileSurface())
       : '';
     return `<div id="r35-alerts-workspace-panel" style="margin-top:14px;">
-<div class="r35-inline-panel" style="margin-top:0;background:#fff7ed;border-color:#fed7aa;"><div class="r35-flex-between"><div><strong style="color:#9a3412;">🔔 Cảnh báo tồn kho thấp theo Tổng kho (TOTAL)</strong><div class="r35-sub" style="color:#7c2d12;margin-top:2px;">Quét theo trang có giới hạn (không polling nền). Ngưỡng <code>0</code> tắt cảnh báo sắp hết nhưng vẫn cảnh báo đỏ khi hết hàng (<code>available = 0</code>).</div></div><button type="button" id="r35-btn-alerts-refresh" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.loadStockAlerts()">🔄 Quét lại từ đầu</button></div></div>
-${msgBox('r35-alerts-error', 'r35-banner-err', '⚠️', al.error)}
-${msgBox('r35-alerts-op-error', 'r35-banner-err', '⚠️', al.opError)}
-${msgBox('r35-alerts-notice', 'r35-banner-ok', '✅', al.notice)}
+<div class="r35-inline-panel" style="margin-top:0;background:#fff7ed;border-color:#fed7aa;"><div class="r35-flex-between"><div><strong style="color:#9a3412;">Cảnh báo tồn kho thấp theo Tổng kho (TOTAL)</strong><div class="r35-sub" style="color:#7c2d12;margin-top:2px;">Quét theo trang có giới hạn (không polling nền). Ngưỡng <code>0</code> tắt cảnh báo sắp hết nhưng vẫn cảnh báo đỏ khi hết hàng (<code>available = 0</code>).</div></div><button type="button" id="r35-btn-alerts-refresh" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.loadStockAlerts()">Quét lại từ đầu</button></div></div>
+${msgBox('r35-alerts-error', 'r35-banner-err', '', al.error)}
+${msgBox('r35-alerts-op-error', 'r35-banner-err', '', al.opError)}
+${msgBox('r35-alerts-notice', 'r35-banner-ok', '', al.notice)}
 ${alertsContentHtml}
 <div class="r35-flex-between r35-sub" style="margin-top:12px;"><div>Đã quét: <strong id="r35-alerts-scanned-count">${formatNum(al.scanned)}</strong> SKU · Đang hiển thị <strong>${formatNum(al.items.length)}</strong> cảnh báo</div><div>${al.nextCursor ? `<button type="button" id="r35-btn-alerts-more" class="r35-btn r35-btn-sm r35-btn-primary" ${al.loading ? 'disabled' : ''} onclick="OmiHubInventory.loadMoreStockAlerts()">${al.loading ? 'Đang tải...' : 'Tải thêm trang tiếp theo →'}</button>` : '<span class="r35-muted">Đã quét hết danh sách SKU.</span>'}</div></div>
 </div>`;
@@ -635,8 +635,8 @@ ${alertsContentHtml}
     const rp = cat.retirePending;
     return `<div id="r35-catalog-workspace-panel" style="margin-top:14px;">
 <div class="r35-draft-banner" style="background:#f0fdf4;border-color:#bbf7d0;color:#14532d;">
-<div><strong>🗂️ Liên kết SKU Sàn &amp; Combo phân loại</strong><div class="r35-sub" style="color:#14532d;margin-top:3px;">Mã SKU sàn trùng mã kho tự động khớp 1:1; bấm <strong>Liên kết / Combo</strong> ở từng phân loại để chọn sản phẩm kho hoặc ghép Combo nhiều SKU.</div></div>
-<div class="r35-flex-wrap"><button type="button" id="r35-btn-catalog-auto-activate" class="r35-btn r35-btn-sm r35-btn-primary" ${cat.autoActivating ? 'disabled' : ''} onclick="OmiHubInventory.autoActivateCatalogExact()">${cat.autoActivating ? 'Đang khớp...' : '⚡ Khớp tự động SKU trùng mã'}</button><button type="button" id="r35-btn-catalog-refresh" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.loadCatalogVariants(null)">🔄 Tải lại danh mục</button>${activeShopId ? '<button type="button" id="r35-btn-catalog-retire-shop" class="r35-btn r35-btn-sm r35-btn-danger" onclick="OmiHubInventory.requestRetireStaleCatalog(\'shop\')">🗃️ Đánh dấu tin lỗi thời</button>' : ''}</div>
+<div><strong>Liên kết SKU Sàn &amp; Combo phân loại</strong><div class="r35-sub" style="color:#14532d;margin-top:3px;">Mã SKU sàn trùng mã kho tự động khớp 1:1; bấm <strong>Liên kết / Combo</strong> ở từng phân loại để chọn sản phẩm kho hoặc ghép Combo nhiều SKU.</div></div>
+<div class="r35-flex-wrap"><button type="button" id="r35-btn-catalog-auto-activate" class="r35-btn r35-btn-sm r35-btn-primary" ${cat.autoActivating ? 'disabled' : ''} onclick="OmiHubInventory.autoActivateCatalogExact()">${cat.autoActivating ? 'Đang khớp...' : 'Khớp tự động SKU trùng mã'}</button><button type="button" id="r35-btn-catalog-refresh" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.loadCatalogVariants(null)">Tải lại danh mục</button>${activeShopId ? '<button type="button" id="r35-btn-catalog-retire-shop" class="r35-btn r35-btn-sm r35-btn-danger" onclick="OmiHubInventory.requestRetireStaleCatalog(\'shop\')">Đánh dấu tin lỗi thời</button>' : ''}</div>
 </div>
 <div class="r35-toolbar">
 <div class="shv-cat-search-wrap">
@@ -648,11 +648,11 @@ ${cat.searchDraft ? '<button type="button" class="r35-btn r35-btn-sm" aria-label
 <select id="r35-catalog-mapping-filter" class="r35-select" onchange="OmiHubInventory.setCatalogMappingFilter(this.value)"><option value="ALL" ${cat.mappingFilter === 'ALL' ? 'selected' : ''}>Mọi trạng thái</option><option value="PENDING_MAPPING" ${cat.mappingFilter === 'PENDING_MAPPING' ? 'selected' : ''}>Chưa liên kết</option><option value="DRAFT" ${cat.mappingFilter === 'DRAFT' ? 'selected' : ''}>Bản nháp</option><option value="ACTIVE" ${cat.mappingFilter === 'ACTIVE' ? 'selected' : ''}>Đã liên kết</option><option value="STALE" ${cat.mappingFilter === 'STALE' ? 'selected' : ''}>Ngừng bán</option></select>
 </div>
 <div class="shv-cat-filter-pills" role="group" aria-label="Lọc trạng thái liên kết">
-${[['ALL', 'Tất cả'], ['PENDING_MAPPING', '🟠 Chưa liên kết'], ['ACTIVE', '🟢 Đã liên kết'], ['DRAFT', '🔵 Bản nháp'], ['STALE', '🔴 Ngừng bán']].map(([val, lbl]) => `<button type="button" class="shv-cat-filter-pill ${cat.mappingFilter === val ? 'active' : ''}" data-filter-state="${val}" onclick="OmiHubInventory.setCatalogMappingFilter('${val}')">${lbl}</button>`).join('')}
+${[['ALL', 'Tất cả'], ['PENDING_MAPPING', 'Chưa liên kết'], ['ACTIVE', 'Đã liên kết'], ['DRAFT', 'Bản nháp'], ['STALE', 'Ngừng bán']].map(([val, lbl]) => `<button type="button" class="shv-cat-filter-pill ${cat.mappingFilter === val ? 'active' : ''}" data-filter-state="${val}" onclick="OmiHubInventory.setCatalogMappingFilter('${val}')">${lbl}</button>`).join('')}
 </div>
-${rp ? `<div id="r35-catalog-retire-confirm" class="r35-banner-warn"><div>⚠️ Xác nhận đánh dấu Lỗi thời / Ngừng bán (${rp.mode === 'single' ? `Biến thể ${escapeHtml(rp.itemId)} / ${escapeHtml(rp.variantId)}` : `Gian hàng ${escapeHtml(rp.shopId)}`})? Không xóa SKU vật lý hay lịch sử kho.</div><div class="r35-flex-wrap" style="margin-top:8px;"><button type="button" id="r35-btn-catalog-retire-confirm" class="r35-btn r35-btn-sm r35-btn-danger" ${cat.retiring ? 'disabled' : ''} onclick="OmiHubInventory.confirmRetireStaleCatalog()">${cat.retiring ? 'Đang xử lý...' : 'Xác nhận đánh dấu lỗi thời'}</button><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.cancelRetireStaleCatalog()">Hủy</button></div></div>` : ''}
-${msgBox('r35-catalog-error', 'r35-banner-err', '⚠️', cat.error)}
-${msgBox('r35-catalog-notice', 'r35-banner-ok', '✅', cat.notice)}
+${rp ? `<div id="r35-catalog-retire-confirm" class="r35-banner-warn"><div>Xác nhận đánh dấu Lỗi thời / Ngừng bán (${rp.mode === 'single' ? `Biến thể ${escapeHtml(rp.itemId)} / ${escapeHtml(rp.variantId)}` : `Gian hàng ${escapeHtml(rp.shopId)}`})? Không xóa SKU vật lý hay lịch sử kho.</div><div class="r35-flex-wrap" style="margin-top:8px;"><button type="button" id="r35-btn-catalog-retire-confirm" class="r35-btn r35-btn-sm r35-btn-danger" ${cat.retiring ? 'disabled' : ''} onclick="OmiHubInventory.confirmRetireStaleCatalog()">${cat.retiring ? 'Đang xử lý...' : 'Xác nhận đánh dấu lỗi thời'}</button><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.cancelRetireStaleCatalog()">Hủy</button></div></div>` : ''}
+${msgBox('r35-catalog-error', 'r35-banner-err', '', cat.error)}
+${msgBox('r35-catalog-notice', 'r35-banner-ok', '', cat.notice)}
 ${catalogBodyHtml}
 <div id="r35-catalog-pagination" class="r35-flex-between r35-sub" style="margin-top:12px;"><div>Trang danh mục: <strong>${formatNum(cat.pageIndex)}</strong> · Hiển thị <strong>${formatNum(visibleItems.length)}</strong> phân loại</div><div class="r35-flex-wrap">${cat.pageIndex > 1 ? '<button type="button" id="r35-btn-catalog-first" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.loadCatalogVariants(null)">← Về trang đầu</button>' : ''}${cat.nextCursor ? `<button type="button" id="r35-btn-catalog-next" class="r35-btn r35-btn-sm r35-btn-primary" ${cat.loading ? 'disabled' : ''} onclick="OmiHubInventory.loadNextCatalogPage()">${cat.loading ? 'Đang tải...' : 'Trang tiếp theo →'}</button>` : '<span class="r35-muted">Đã đến cuối trang danh mục.</span>'}</div></div>
 ${catalogModalHtml}
@@ -705,20 +705,20 @@ ${catalogModalHtml}
       const isMob = isMobileSurface();
       lastProductsMobile = isMob;
       const wsTabs = isMob
-        ? [['products', '📦 Sản phẩm'], ['catalog', '🔗 Liên kết SKU'], ['ledger', '📜 Lịch sử'], ['alerts', '🔔 Cảnh báo']]
-        : [['products', '📦 Tất cả sản phẩm'], ['catalog', '🔗 Liên kết SKU sàn'], ['ledger', '📜 Lịch sử trừ tồn'], ['alerts', '🔔 Cảnh báo hết hàng']];
+        ? [['products', 'Sản phẩm'], ['catalog', 'Liên kết SKU'], ['ledger', 'Lịch sử'], ['alerts', 'Cảnh báo']]
+        : [['products', 'Tất cả sản phẩm'], ['catalog', 'Liên kết SKU sàn'], ['ledger', 'Lịch sử trừ tồn'], ['alerts', 'Cảnh báo hết hàng']];
       const advTabs = [
-        ['pools', '🏬 Kho phụ (Nháp)'],
+        ['pools', 'Kho phụ (Nháp)'],
       ];
       const showAdv = Boolean(state.advancedOpen || ws === 'pools');
       const advBarHtml = showAdv
-        ? `<div id="r35-advanced-tools-bar" class="shv-sx-adv-bar">${advTabs.map(t => `<button type="button" id="r35-ws-${t[0]}" class="r35-workspace-tab ${ws === t[0] ? 'active' : ''}" onclick="OmiHubInventory.setWorkspace('${t[0]}')">${t[1]}</button>`).join('')}<button type="button" id="r35-btn-sync-status" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.openSyncModal()">⚡ Đồng bộ tồn sàn</button></div>`
+        ? `<div id="r35-advanced-tools-bar" class="shv-sx-adv-bar">${advTabs.map(t => `<button type="button" id="r35-ws-${t[0]}" class="r35-workspace-tab ${ws === t[0] ? 'active' : ''}" onclick="OmiHubInventory.setWorkspace('${t[0]}')">${t[1]}</button>`).join('')}<button type="button" id="r35-btn-sync-status" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.openSyncModal()">Đồng bộ tồn sàn</button></div>`
         : '';
       const actHtml = isMob
-        ? `<button type="button" id="r35-btn-new-product" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.openCreateModal()">+ Tạo SP</button><button type="button" id="r35-btn-po-modal" class="r35-btn" onclick="OmiHubInventory.openPoModal()">📥 Nhập</button><button type="button" id="r35-btn-bulk-modal" class="r35-btn" onclick="OmiHubInventory.openBulkModal()">✏️ Sửa loạt</button><button type="button" id="r35-btn-toggle-advanced" class="r35-btn${showAdv ? ' r35-btn-primary' : ''}" aria-expanded="${showAdv}" onclick="OmiHubInventory.toggleAdvancedTools()" aria-label="Nâng cao">⚙️</button>`
-        : `<button type="button" id="r35-btn-bulk-modal" class="r35-btn" onclick="OmiHubInventory.openBulkModal()">✏️ Sửa hàng loạt</button><button type="button" id="r35-btn-po-modal" class="r35-btn" onclick="OmiHubInventory.openPoModal()">📥 Nhập hàng</button><button type="button" id="r35-btn-toggle-advanced" class="r35-btn${showAdv ? ' r35-btn-primary' : ''}" aria-expanded="${showAdv}" onclick="OmiHubInventory.toggleAdvancedTools()">⚙️ Nâng cao</button><button type="button" id="r35-btn-new-product" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.openCreateModal()">+ Tạo sản phẩm</button>`;
+        ? `<button type="button" id="r35-btn-new-product" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.openCreateModal()">+ Tạo SP</button><button type="button" id="r35-btn-po-modal" class="r35-btn" onclick="OmiHubInventory.openPoModal()">Nhập</button><button type="button" id="r35-btn-bulk-modal" class="r35-btn" onclick="OmiHubInventory.openBulkModal()">Sửa loạt</button><button type="button" id="r35-btn-toggle-advanced" class="r35-btn${showAdv ? ' r35-btn-primary' : ''}" aria-expanded="${showAdv}" onclick="OmiHubInventory.toggleAdvancedTools()" aria-label="Nâng cao"><svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg></button>`
+        : `<button type="button" id="r35-btn-bulk-modal" class="r35-btn" onclick="OmiHubInventory.openBulkModal()">Sửa hàng loạt</button><button type="button" id="r35-btn-po-modal" class="r35-btn" onclick="OmiHubInventory.openPoModal()">Nhập hàng</button><button type="button" id="r35-btn-toggle-advanced" class="r35-btn${showAdv ? ' r35-btn-primary' : ''}" aria-expanded="${showAdv}" onclick="OmiHubInventory.toggleAdvancedTools()">Nâng cao</button><button type="button" id="r35-btn-new-product" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.openCreateModal()">+ Tạo sản phẩm</button>`;
       root.innerHTML = `<div class="r35-card shv-inv-card-top">
-<div class="r35-header-bar"><div class="shv-inv-title-block"><h2 style="margin:0;font-size:18px;color:#0f172a;">📦 Sản Phẩm Kho</h2><div class="r35-sub" style="margin-top:2px;">Quản lý sản phẩm, giá bán, giá nhập và tồn kho</div></div>
+<div class="r35-header-bar"><div class="shv-inv-title-block"><h2 style="margin:0;font-size:18px;color:#0f172a;">Sản Phẩm Kho</h2><div class="r35-sub" style="margin-top:2px;">Quản lý sản phẩm, giá bán, giá nhập và tồn kho</div></div>
 <div class="r35-flex-wrap shv-inv-actions">${actHtml}</div></div>
 <div class="r35-workspace-tabs shv-inv-ws-tabs" role="tablist" aria-label="Danh mục kho">${wsTabs.map(t => `<button type="button" id="r35-ws-${t[0]}" class="r35-workspace-tab ${ws === t[0] ? 'active' : ''}" onclick="OmiHubInventory.setWorkspace('${t[0]}')">${t[1]}</button>`).join('')}</div>
 ${advBarHtml}${renderSkuDatalist()}${bodyHtml}</div>`;
@@ -780,7 +780,7 @@ ${advBarHtml}${renderSkuDatalist()}${bodyHtml}</div>`;
     const sp = state.shopPools;
     const poolMap = new Map((sp.pools || []).map(p => [p.id, p.name]));
     const rowsHtml = sp.loading && (!sp.shops || sp.shops.length === 0)
-      ? '<div class="r35-sub">⏳ Đang tải cấu hình kho sử dụng (Nháp) cho các gian hàng...</div>'
+      ? '<div class="r35-sub">Đang tải cấu hình kho sử dụng (Nháp) cho các gian hàng...</div>'
       : (sp.shops || []).length === 0
         ? '<div class="r35-sub">Chưa có gian hàng nào để gán kho sử dụng.</div>'
         : sp.shops.map(s => {
@@ -799,12 +799,12 @@ ${advBarHtml}${renderSkuDatalist()}${bodyHtml}</div>`;
             const targetName = draftPoolId ? poolMap.get(draftPoolId) || draftPoolId : 'Kho chung (chưa phân bổ)';
             const isSaving = sp.savingKey === key;
             return `<div class="r35-shop-pool-row" data-shop-pool-key="${escapeHtml(key)}">
-<div style="min-width:200px;"><div style="font-weight:700;color:#0f172a;font-size:13px;">[${escapeHtml(ch.toUpperCase())}] ${escapeHtml(s.shop_name || s.name || sid)}</div><div class="r35-muted">Shop ID: <code>${escapeHtml(sid)}</code> · Hiện tại: <strong>${escapeHtml(savedName)}</strong> (v${formatNum(savedVer)})</div>${msgBox('', 'r35-msg-err', '⚠️', rec.error)}</div>
+<div style="min-width:200px;"><div style="font-weight:700;color:#0f172a;font-size:13px;">[${escapeHtml(ch.toUpperCase())}] ${escapeHtml(s.shop_name || s.name || sid)}</div><div class="r35-muted">Shop ID: <code>${escapeHtml(sid)}</code> · Hiện tại: <strong>${escapeHtml(savedName)}</strong> (v${formatNum(savedVer)})</div>${msgBox('', 'r35-msg-err', '', rec.error)}</div>
 <div class="r35-flex-wrap"><label class="r35-label">Kho sử dụng (Nháp):</label><select class="r35-select shv-shop-pool-select" style="min-height:36px;" data-channel="${escapeHtml(ch)}" data-shopid="${escapeHtml(sid)}" onchange="OmiHubInventory.stageShopPoolChange(this.getAttribute('data-channel'),this.getAttribute('data-shopid'),this.value)">${poolOptions}</select></div>
-${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-between" style="width:100%;margin-bottom:0;"><span>⚠️ <strong>Cảnh báo:</strong> Đổi kho sang <strong>${escapeHtml(targetName)}</strong> (Nháp) không làm thay đổi lịch sử đơn hàng cũ.</span><span class="r35-flex-wrap"><button type="button" class="r35-btn r35-btn-sm r35-btn-primary" ${isSaving ? 'disabled' : ''} data-channel="${escapeHtml(ch)}" data-shopid="${escapeHtml(sid)}" onclick="OmiHubInventory.confirmShopPoolAssignment(this.getAttribute('data-channel'),this.getAttribute('data-shopid'))">${isSaving ? 'Đang lưu...' : 'Xác nhận gán kho'}</button><button type="button" class="r35-btn r35-btn-sm" data-channel="${escapeHtml(ch)}" data-shopid="${escapeHtml(sid)}" onclick="OmiHubInventory.cancelShopPoolChange(this.getAttribute('data-channel'),this.getAttribute('data-shopid'))">Hủy</button></span></div>` : ''}
+${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-between" style="width:100%;margin-bottom:0;"><span><strong>Cảnh báo:</strong> Đổi kho sang <strong>${escapeHtml(targetName)}</strong> (Nháp) không làm thay đổi lịch sử đơn hàng cũ.</span><span class="r35-flex-wrap"><button type="button" class="r35-btn r35-btn-sm r35-btn-primary" ${isSaving ? 'disabled' : ''} data-channel="${escapeHtml(ch)}" data-shopid="${escapeHtml(sid)}" onclick="OmiHubInventory.confirmShopPoolAssignment(this.getAttribute('data-channel'),this.getAttribute('data-shopid'))">${isSaving ? 'Đang lưu...' : 'Xác nhận gán kho'}</button><button type="button" class="r35-btn r35-btn-sm" data-channel="${escapeHtml(ch)}" data-shopid="${escapeHtml(sid)}" onclick="OmiHubInventory.cancelShopPoolChange(this.getAttribute('data-channel'),this.getAttribute('data-shopid'))">Hủy</button></span></div>` : ''}
 </div>`;
           }).join('');
-    card.innerHTML = `<div class="r35-header-bar" style="margin-bottom:8px;"><div><strong style="font-size:14.5px;color:#0f172a;">🏬 Gán Kho Sử Dụng Theo Gian Hàng (Nháp / DRAFT)</strong><div class="r35-sub">Mỗi gian hàng chọn 1 kho phụ (hoặc dùng Kho chung). Chưa trừ tồn đơn thực tế cho tới khi cutover.</div></div><button type="button" id="shv-btn-refresh-shop-pools" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.ensureShopPoolSection(true)">🔄 Tải lại kho shop</button></div>${msgBox('shv-shop-pool-error', 'r35-banner-err', '⚠️', sp.globalError)}${msgBox('shv-shop-pool-notice', 'r35-banner-ok', '✅', sp.globalNotice)}${rowsHtml}`;
+    card.innerHTML = `<div class="r35-header-bar" style="margin-bottom:8px;"><div><strong style="font-size:14.5px;color:#0f172a;">Gán Kho Sử Dụng Theo Gian Hàng (Nháp / DRAFT)</strong><div class="r35-sub">Mỗi gian hàng chọn 1 kho phụ (hoặc dùng Kho chung). Chưa trừ tồn đơn thực tế cho tới khi cutover.</div></div><button type="button" id="shv-btn-refresh-shop-pools" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.ensureShopPoolSection(true)">Tải lại kho shop</button></div>${msgBox('shv-shop-pool-error', 'r35-banner-err', '', sp.globalError)}${msgBox('shv-shop-pool-notice', 'r35-banner-ok', '', sp.globalNotice)}${rowsHtml}`;
     renderShopPoolBadges(sp.assignments, sp.pools);
   }
 
@@ -988,11 +988,11 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
         const filename = `phieu-kiem-ke-${new Date().toISOString().slice(0, 10)}.csv`;
         triggerCsvDownload(csv, filename);
         const collisions = Object.keys(buildSkuCaseCollisionMap(items)).length;
-        state.stocktakeMsg = { cls: 'r35-banner-ok', icon: '✅', text: `Đã xuất phiếu kiểm kê ${formatNum(items.length)} SKU (trống cột kiểm thực tế${collisions ? `, ${collisions} SKU cảnh báo trùng HOA/thường` : ''}).` };
+        state.stocktakeMsg = { cls: 'r35-banner-ok', icon: '', text: `Đã xuất phiếu kiểm kê ${formatNum(items.length)} SKU (trống cột kiểm thực tế${collisions ? `, ${collisions} SKU cảnh báo trùng HOA/thường` : ''}).` };
         return { ok: true, rowCount: items.length, collisionCount: collisions, filename, csv };
       } catch (err) {
         const msg = (err && err.message) || 'Xuất phiếu kiểm kê thất bại.';
-        state.stocktakeMsg = { cls: 'r35-banner-err', icon: '⚠️', text: msg };
+        state.stocktakeMsg = { cls: 'r35-banner-err', icon: '', text: msg };
         return { ok: false, error: msg };
       } finally {
         state.stocktakeExporting = false;
@@ -1928,9 +1928,12 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       focusModalElement('r35-edit-name');
     },
     saveQuickEdit: async function () {
+      const notifyErr = (m) => {
+        if (typeof window !== 'undefined' && typeof window.showToast === 'function') window.showToast(m, 'error');
+      };
       const built = Core.buildQuickEditPayload(state);
       if (built.error) {
-        alert(built.error);
+        notifyErr(built.error);
         return;
       }
       const res = await apiRequest('PATCH', `/api/v1/inventory/products/${encodeURIComponent(built.origSku)}`, {
@@ -1940,7 +1943,7 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
         window.OmiHubWarehouseInventory.closeModals();
         loadData();
       } else {
-        alert(res.json.error?.message || 'Lỗi cập nhật');
+        notifyErr(res.json.error?.message || 'Lỗi cập nhật');
       }
     },
     openCreateModal: function () {
@@ -1954,6 +1957,9 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       focusModalElement('create-sku');
     },
     saveNewProduct: async function () {
+      const notifyErr = (m) => {
+        if (typeof window !== 'undefined' && typeof window.showToast === 'function') window.showToast(m, 'error');
+      };
       const sku = (document.getElementById('create-sku')?.value || document.getElementById('r35-new-sku')?.value || '').trim();
       const productName = (document.getElementById('create-name')?.value || document.getElementById('r35-new-name')?.value || '').trim();
       const barcode = (document.getElementById('r35-new-barcode').value || '').trim();
@@ -1963,7 +1969,7 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       const costPrice = Number(document.getElementById('r35-new-cost').value || 0);
 
       if (!sku || !productName) {
-        alert('Mã SKU và Tên sản phẩm là bắt buộc');
+        notifyErr('Mã SKU và Tên sản phẩm là bắt buộc');
         return;
       }
 
@@ -1974,7 +1980,7 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
         window.OmiHubWarehouseInventory.closeModals();
         loadData();
       } else {
-        alert(res.json.error?.message || 'Lỗi tạo sản phẩm');
+        notifyErr(res.json.error?.message || 'Lỗi tạo sản phẩm');
       }
     },
     openBulkModal: function () {
@@ -2051,8 +2057,8 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
         state.lastPreviewToken = null;
         window.OmiHubWarehouseInventory.closeModals();
         loadData();
-      } else {
-        alert(res.json.error?.message || 'Lỗi áp dụng');
+      } else if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
+        window.showToast(res.json.error?.message || 'Lỗi áp dụng', 'error');
       }
     },
     rollbackBulk: async function () {
@@ -2064,8 +2070,8 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
         state.lastBatchId = null;
         window.OmiHubWarehouseInventory.closeModals();
         loadData();
-      } else {
-        alert(res.json.error?.message || 'Lỗi rollback');
+      } else if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
+        window.showToast(res.json.error?.message || 'Lỗi rollback', 'error');
       }
     },
     openPoModal: function () {
@@ -2079,6 +2085,9 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       focusModalElement('r35-po-id');
     },
     submitPoReceipt: async function () {
+      const notifyErr = (m) => {
+        if (typeof window !== 'undefined' && typeof window.showToast === 'function') window.showToast(m, 'error');
+      };
       const poId = (document.getElementById('r35-po-id').value || '').trim();
       const sku = (document.getElementById('r35-po-sku').value || '').trim();
       const receivedQuantity = Number(document.getElementById('r35-po-qty').value || 0);
@@ -2086,7 +2095,7 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       const poolId = String(document.getElementById('r35-po-pool-id')?.value || '').trim();
 
       if (!poId || !sku || receivedQuantity <= 0) {
-        alert('Thông tin nhập PO không hợp lệ');
+        notifyErr('Thông tin nhập PO không hợp lệ');
         return;
       }
 
@@ -2100,7 +2109,7 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
         window.OmiHubWarehouseInventory.closeModals();
         loadData();
       } else {
-        alert(res.json.error?.message || 'Lỗi nhập PO');
+        notifyErr(res.json.error?.message || 'Lỗi nhập PO');
       }
     },
     openSyncModal: function () {
@@ -2121,20 +2130,20 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       const shopId = explicitShopId || singleShopId;
       if (!shopId) {
         const msg = 'Chưa chọn gian hàng TikTok Shop. Vui lòng mở mục Quản Lý Shop để chọn gian hàng trước.';
-        if (box) box.innerHTML = `<span style="color:#b91c1c;font-weight:600;">⚠️ ${escapeHtml(msg)}</span>`;
+        if (box) box.innerHTML = `<span style="color:#b91c1c;font-weight:600;">${escapeHtml(msg)}</span>`;
         if (typeof notify === 'function') notify('err', msg);
         return { ok: false, state: 'ERROR', code: 'INVALID_SHOP_ID', message: msg };
       }
-      if (box) box.innerHTML = '<span style="color:#1e40af;font-weight:600;">⏳ Đang đồng bộ danh mục sản phẩm TikTok...</span>';
+      if (box) box.innerHTML = '<span style="color:#1e40af;font-weight:600;">Đang đồng bộ danh mục sản phẩm TikTok...</span>';
       if (!bridge || typeof bridge.syncShopCatalog !== 'function') {
-        if (box) box.innerHTML = '<span style="color:#b91c1c;">⚠️ Module TikTok Bridge chưa sẵn sàng.</span>';
+        if (box) box.innerHTML = '<span style="color:#b91c1c;">Module TikTok Bridge chưa sẵn sàng.</span>';
         return { ok: false };
       }
       const res = await bridge.syncShopCatalog(shopId, { restart: true });
       if (box) {
         box.innerHTML = res && res.ok
           ? `<span style="color:#15803d;font-weight:600;">✓ ${escapeHtml(res.message || 'Đồng bộ danh mục TikTok xong.')}</span>`
-          : `<span style="color:#b45309;font-weight:600;">⚠️ ${escapeHtml((res && res.message) || 'Đồng bộ danh mục chưa hoàn tất.')}</span>`;
+          : `<span style="color:#b45309;font-weight:600;">${escapeHtml((res && res.message) || 'Đồng bộ danh mục chưa hoàn tất.')}</span>`;
       }
       return res;
     },
@@ -2149,20 +2158,20 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       const shopId = explicitShopId || singleShopId;
       if (!shopId) {
         const msg = 'Chưa chọn gian hàng TikTok Shop. Vui lòng mở mục Quản Lý Shop để chọn gian hàng trước.';
-        if (box) box.innerHTML = `<span style="color:#b91c1c;font-weight:600;">⚠️ ${escapeHtml(msg)}</span>`;
+        if (box) box.innerHTML = `<span style="color:#b91c1c;font-weight:600;">${escapeHtml(msg)}</span>`;
         if (typeof notify === 'function') notify('err', msg);
         return { ok: false, state: 'ERROR', code: 'INVALID_SHOP_ID', message: msg };
       }
-      if (box) box.innerHTML = '<span style="color:#1e40af;font-weight:600;">⏳ Đang gửi lệnh đẩy tồn kho sang TikTok Seller Center trên máy tính...</span>';
+      if (box) box.innerHTML = '<span style="color:#1e40af;font-weight:600;">Đang gửi lệnh đẩy tồn kho sang TikTok Seller Center trên máy tính...</span>';
       if (!bridge || typeof bridge.pushStockRemote !== 'function') {
-        if (box) box.innerHTML = '<span style="color:#b91c1c;">⚠️ Module TikTok Bridge chưa sẵn sàng.</span>';
+        if (box) box.innerHTML = '<span style="color:#b91c1c;">Module TikTok Bridge chưa sẵn sàng.</span>';
         return { ok: false };
       }
       const res = await bridge.pushStockRemote(shopId, {});
       if (box) {
         box.innerHTML = res && res.ok
           ? `<span style="color:#15803d;font-weight:600;">✓ ${escapeHtml(res.message || 'Đã đẩy tồn kho TikTok thành công.')}</span>`
-          : `<span style="color:#b45309;font-weight:600;">⚠️ ${escapeHtml((res && res.message) || 'Chưa đẩy được tồn kho TikTok.')}</span>`;
+          : `<span style="color:#b45309;font-weight:600;">${escapeHtml((res && res.message) || 'Chưa đẩy được tồn kho TikTok.')}</span>`;
       }
       return res;
     },

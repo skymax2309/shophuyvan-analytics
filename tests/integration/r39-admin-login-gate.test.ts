@@ -90,7 +90,7 @@ describe('R39 Slice B — Independent OmiHub Admin Login Gate & Server-Enforced 
     assert.notEqual(browserCallback.status, 401);
   });
 
-  it('rejects wrong password, logs in ADMIN safely, serves 19-view shellHtml, and revokes on logout or account lock', async () => {
+  it('rejects wrong password, logs in ADMIN safely, serves 8-view shellHtml, and revokes on logout or account lock', async () => {
     const sqlite = buildFullSqliteDb();
     const auth = new StaffAuthService(JWT_SECRET);
     const env = createEnv(sqlite);
@@ -141,7 +141,7 @@ describe('R39 Slice B — Independent OmiHub Admin Login Gate & Server-Enforced 
     assert.ok(String(shellRes.headers.get('cache-control') || '').includes('no-store'));
     const shellBody = (await shellRes.json()) as any;
     assert.equal(shellBody.data.navigation.role, 'ADMIN');
-    assert.equal(shellBody.data.navigation.allowedViews.length, 19);
+    assert.equal(shellBody.data.navigation.allowedViews.length, 8);
     for (const viewId of ALL_DASHBOARD_VIEWS) {
       assert.ok(shellBody.data.navigation.allowedViews.includes(viewId), `ADMIN missing ${viewId}`);
       assert.ok(shellBody.data.shellHtml.includes(`id="${viewId}"`), `ADMIN shellHtml missing panel ${viewId}`);

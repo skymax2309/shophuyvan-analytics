@@ -308,29 +308,18 @@ describe('R14 Direct Deep Link & Mobile Responsive Shop UI', () => {
     }
   });
 
-  it('TC-R39-SHELL-UNIT-04: resolveViewFromHash covers all 19 canonical ALL_DASHBOARD_VIEWS without ghost views and coalesces popstate+hashchange', async () => {
+  it('TC-R39-SHELL-UNIT-04: resolveViewFromHash covers all 8 canonical ALL_DASHBOARD_VIEWS without ghost views and coalesces popstate+hashchange', async () => {
     const expectedMap: Array<[string, string]> = [
-      ['#order-return', 'view-order-return'],
-      ['#print-tasks', 'view-print-tasks'],
-      ['#pick-list', 'view-pick-list'],
-      ['#delivery-bills', 'view-delivery-bills'],
-      ['#import-orders', 'view-import-orders'],
-      ['#customers', 'view-customer-list'],
-      ['#bot', 'view-auto-bot'],
       ['#stock-warning', 'view-stock-warning'],
-      ['#copy', 'view-copy-products'],
       ['#shops', 'view-shop-list'],
       ['#orders', 'view-order-list'],
       ['#products', 'view-product-list'],
-      ['#pos', 'view-pos-list'],
-      ['#pos-create', 'view-pos-create'],
-      ['#chat', 'view-omnichannel-chat'],
       ['#staff', 'view-organization-members'],
       ['#scan', 'view-scan-packing'],
       ['#video', 'view-recorder'],
       ['#sales-statistics', 'view-sales-statistics'],
     ];
-    assert.deepEqual(expectedMap.map(x => x[1]).sort(), ALL_DASHBOARD_VIEWS.slice().sort(), 'Expected hash map must cover exact 19 ALL_DASHBOARD_VIEWS');
+    assert.deepEqual(expectedMap.map(x => x[1]).sort(), ALL_DASHBOARD_VIEWS.slice().sort(), 'Expected hash map must cover exact 8 ALL_DASHBOARD_VIEWS');
     const allViews = [...ALL_DASHBOARD_VIEWS];
     const panels = new Map<string, any>();
     for (const v of allViews) {
@@ -396,7 +385,6 @@ describe('R14 Direct Deep Link & Mobile Responsive Shop UI', () => {
       assert.equal(resolvedView, expectedView, `resolveViewFromHash(${hash}) must resolve ${expectedView}`);
       assert.ok(ALL_DASHBOARD_VIEWS.includes(resolvedView), `${resolvedView} must be a canonical view in ALL_DASHBOARD_VIEWS`);
     }
-    assert.equal(windowMock.OmiHubDashboardBootstrap.resolveViewFromHash('#pos-ship')[0], 'view-pos-create', '#pos-ship must route to canonical view-pos-create');
 
     const pushBefore = pushLog.length;
     windowMock.switchMainView('view-order-list', 'Đơn bán');
@@ -441,8 +429,7 @@ describe('R14 Direct Deep Link & Mobile Responsive Shop UI', () => {
         );
       }
     }
-    assert.ok(part1Ts.includes("switchMainView('view-recorder', 'Tra Cứu Video Đóng Gói R2')"));
+    assert.ok(part1Ts.includes("switchMainView('view-recorder', 'Video đóng hàng')"));
     assert.ok(orderFulfillmentJs.includes("switchMainView('view-recorder', 'Tra Cứu Video Đóng Gói')"));
-    assert.ok(orderFulfillmentJs.includes("switchMainView('view-print-tasks', 'Lịch Sử In Đơn')"));
   });
 });

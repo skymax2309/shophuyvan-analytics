@@ -233,8 +233,8 @@
     bar.innerHTML =
       '<div id="order-period-load-more-status" style="font-size:12px; color:#475569;"></div>' +
       '<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">' +
-        '<button type="button" class="period-btn" id="btn-period-load-more">⬇️ Tải thêm 200 đơn</button>' +
-        '<button type="button" class="period-btn" id="btn-period-load-all">📚 Tải toàn bộ</button>' +
+        '<button type="button" class="period-btn" id="btn-period-load-more">Tải thêm 200 đơn</button>' +
+        '<button type="button" class="period-btn" id="btn-period-load-all">Tải toàn bộ</button>' +
       '</div>';
 
     var dataCard = typeof orderView.querySelector === 'function' ? orderView.querySelector('.data-card') : null;
@@ -255,7 +255,7 @@
       btnAll.addEventListener('click', function () {
         ensureAllLoaded({ maxPages: MAX_LAZY_LOAD_ALL_PAGES, reason: 'load_all_button' }).then(function () {
           if (hasMorePages() && typeof window.showToast === 'function') {
-            window.showToast('ℹ️ Đã tải tối đa ' + MAX_LAZY_LOAD_ALL_PAGES + ' trang (' + getLoadedOrders().length + ' đơn). Bấm "Tải thêm" để tải tiếp.');
+            window.showToast('Đã tải tối đa ' + MAX_LAZY_LOAD_ALL_PAGES + ' trang (' + getLoadedOrders().length + ' đơn). Bấm "Tải thêm" để tải tiếp.');
           }
         });
       });
@@ -295,8 +295,8 @@
     if (btnMore) {
       btnMore.disabled = isBusy;
       btnMore.textContent = activeState.loadingMore && !activeState.ensureAllPromise
-        ? '⏳ Đang tải thêm...'
-        : '⬇️ Tải thêm ' + nextBatch + ' đơn';
+        ? 'Đang tải thêm...'
+        : 'Tải thêm ' + nextBatch + ' đơn';
     }
 
     var btnAll = document.getElementById('btn-period-load-all');
@@ -304,8 +304,8 @@
       btnAll.disabled = isBusy;
       var ratio = hasKnownTotal ? (loadedCount + '/' + totalServer) : (loadedCount + '+');
       btnAll.textContent = activeState.ensureAllPromise
-        ? '⏳ Đang tải toàn bộ (' + ratio + ')...'
-        : '📚 Tải toàn bộ (' + ratio + ')';
+        ? 'Đang tải toàn bộ (' + ratio + ')...'
+        : 'Tải toàn bộ (' + ratio + ')';
     }
     if (window.OmiHubOrdersMobile && typeof window.OmiHubOrdersMobile.sync === 'function') {
       window.OmiHubOrdersMobile.sync();
@@ -326,27 +326,27 @@
         '<div class="period-toolbar-row">' +
           '<div class="period-btn-group">' +
             '<button type="button" class="period-btn active" id="btn-period-current-month" data-period-scope="current_month">' +
-              '📅 <span id="label-period-current-month">Tháng hiện tại</span> <span class="period-badge" id="badge-current-month-count">0</span>' +
+              '<span id="label-period-current-month">Tháng hiện tại</span> <span class="period-badge" id="badge-current-month-count">0</span>' +
             '</button>' +
             '<label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#475569; font-weight:600;">' +
               '<span>Chọn tháng:</span>' +
               '<input type="month" class="period-month-picker" id="order-period-month-picker" aria-label="Chọn tháng đơn hàng" />' +
             '</label>' +
             '<button type="button" class="period-btn" id="btn-period-history" data-period-scope="history">' +
-              '🗂️ Lịch sử đơn hàng <span class="period-badge" id="badge-history-count">0</span>' +
+              'Lịch sử đơn hàng <span class="period-badge" id="badge-history-count">0</span>' +
             '</button>' +
             '<button type="button" class="period-btn warn-queue" id="btn-period-old-pending" data-period-scope="old_pending">' +
-              '⏳ Đơn cũ chờ xử lý <span class="period-badge" id="badge-old-pending-count">0</span>' +
+              'Đơn cũ chờ xử lý <span class="period-badge" id="badge-old-pending-count">0</span>' +
             '</button>' +
             '<button type="button" class="period-btn danger-queue" id="btn-period-old-complaints" data-period-scope="old_complaints">' +
-              '⚠️ Đơn cũ khiếu nại <span class="period-badge" id="badge-old-complaints-count">0</span>' +
+              'Đơn cũ khiếu nại <span class="period-badge" id="badge-old-complaints-count">0</span>' +
             '</button>' +
           '</div>' +
-          '<button type="button" class="btn btn-outline" id="btn-toggle-monthly-archive" style="font-size:12px;">📦 Lưu trữ >60 ngày</button>' +
+          '<button type="button" class="btn btn-outline" id="btn-toggle-monthly-archive" style="font-size:12px;">Lưu trữ >60 ngày</button>' +
         '</div>' +
         '<div class="period-active-summary">' +
           '<span id="order-period-active-label">Mặc định hiển thị đơn hàng theo tháng hiện tại (giờ Việt Nam UTC+7).</span>' +
-          '<span style="font-size:11px; color:#64748b;">Đơn hoàn tất &gt; 60 ngày có thể đóng gói lưu trữ định kỳ mà không xóa dữ liệu D1.</span>' +
+          '<span style="font-size:11px; color:#64748b;">Đơn hoàn tất &gt; 60 ngày có thể đóng gói lưu trữ định kỳ mà không xóa dữ liệu hệ thống.</span>' +
         '</div>';
 
       if (anchor && anchor.parentNode === orderView) {
@@ -391,10 +391,10 @@
     panel.innerHTML =
       '<div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">' +
         '<div>' +
-          '<div style="font-weight:700; font-size:14px; color:#0f172a;">📦 Lưu Trữ Định Kỳ Hằng Tháng (Đơn Hoàn Tất &gt; 60 Ngày)</div>' +
-          '<div style="font-size:12px; color:#64748b; margin-top:2px;">Mã hóa AES-256-GCM di động trên mọi máy, lưu R2 và kiểm tra giải mã phục hồi tức thì (không chạy cron 10 phút, 0 bản ghi D1 bị xóa).</div>' +
+          '<div style="font-weight:700; font-size:14px; color:#0f172a;">Lưu Trữ Định Kỳ Hằng Tháng (Đơn Hoàn Tất &gt; 60 Ngày)</div>' +
+          '<div style="font-size:12px; color:#64748b; margin-top:2px;">Mã hóa AES-256-GCM di động trên mọi máy, lưu R2 và kiểm tra giải mã phục hồi tức thì (không chạy cron 10 phút, 0 bản ghi hệ thống bị xóa).</div>' +
         '</div>' +
-        '<button type="button" class="btn btn-secondary" id="btn-refresh-archive-batches">🔄 Tải lại danh sách lô</button>' +
+        '<button type="button" class="btn btn-secondary" id="btn-refresh-archive-batches">Tải lại danh sách lô</button>' +
       '</div>' +
       '<div class="archive-form-row">' +
         '<div style="flex:1; min-width:220px;">' +
@@ -405,7 +405,7 @@
           '<label class="form-label" for="archive-period-key-input">Kỳ lưu trữ (YYYY-MM)</label>' +
           '<input type="month" class="form-input" id="archive-period-key-input" />' +
         '</div>' +
-        '<button type="button" class="btn btn-primary" id="btn-run-monthly-archive">🔒 Chạy Lưu Trữ Tháng</button>' +
+        '<button type="button" class="btn btn-primary" id="btn-run-monthly-archive">Chạy Lưu Trữ Tháng</button>' +
       '</div>' +
       '<div id="archive-run-result" style="font-size:12px; margin-top:10px;"></div>' +
       '<div id="archive-batches-list" style="margin-top:12px; font-size:12px; color:#475569;">Đang chờ kiểm tra danh sách lô lưu trữ...</div>';
@@ -510,7 +510,7 @@
       if (!res.ok || !res.json || !Array.isArray(res.json.data)) {
         var errInfo = setOrdersLoadError(res);
         if (typeof window.showToast === 'function') {
-          window.showToast('❌ Không tải được danh sách đơn: ' + errInfo.message);
+          window.showToast('Không tải được danh sách đơn: ' + errInfo.message);
         }
         return;
       }
@@ -539,7 +539,7 @@
       if (activeState.requestSeq === reqSeq) {
         var netErr = setOrdersLoadError(err);
         if (typeof window.showToast === 'function') {
-          window.showToast('❌ Lỗi kết nối tải đơn hàng: ' + netErr.message);
+          window.showToast('Lỗi kết nối tải đơn hàng: ' + netErr.message);
         }
       }
     } finally {
@@ -748,7 +748,7 @@
         }
         if (!res.ok || !res.json || !Array.isArray(res.json.data)) {
           if (typeof window.showToast === 'function') {
-            window.showToast('❌ Không tải thêm được đơn hàng: ' + extractErr(res, 'HTTP ' + res.status));
+            window.showToast('Không tải thêm được đơn hàng: ' + extractErr(res, 'HTTP ' + res.status));
           }
           return getLoadedOrders();
         }
@@ -782,7 +782,7 @@
         return merged;
       } catch (err) {
         if (typeof window.showToast === 'function') {
-          window.showToast('❌ Lỗi tải thêm đơn hàng: ' + (err && err.message ? err.message : 'Unknown error'));
+          window.showToast('Lỗi tải thêm đơn hàng: ' + (err && err.message ? err.message : 'Unknown error'));
         }
         return getLoadedOrders();
       } finally {
@@ -979,12 +979,12 @@
     var listEl = document.getElementById('archive-batches-list');
     var reqFn = requester();
     if (!listEl || !reqFn) return;
-    listEl.textContent = '⏳ Đang tải lịch sử các lô lưu trữ 60 ngày...';
+    listEl.textContent = 'Đang tải lịch sử các lô lưu trữ 60 ngày...';
 
     try {
       var res = await reqFn('GET', '/api/v1/ops/archive/batches');
       if (!res.ok || !res.json) {
-        listEl.innerHTML = '<div style="color:#b91c1c;">❌ ' + esc(extractErr(res, 'Chỉ ADMIN mới xem được các lô lưu trữ.')) + '</div>';
+        listEl.innerHTML = '<div style="color:#b91c1c;">' + esc(extractErr(res, 'Chỉ ADMIN mới xem được các lô lưu trữ.')) + '</div>';
         return;
       }
       var batches = Array.isArray(res.json.data) ? res.json.data : [];
@@ -1006,13 +1006,13 @@
               'R2 Key: <code>' + esc(b.r2_archive_key || '—') + '</code> • ' +
               'Phục hồi R2: <strong>' + (b.restore_verified_at ? 'ĐÃ XÁC MINH SHA-256' : 'CHƯA XÁC MINH') + '</strong> • ' +
               'Bỏ qua (chờ/khiếu nại): <strong>' + Number(b.skipped_pending_count || 0) + '/' + Number(b.skipped_complaint_count || 0) + '</strong> • ' +
-              '<strong>0 bản ghi D1 bị xóa</strong>' +
+              '<strong>0 bản ghi hệ thống bị xóa</strong>' +
             '</div>' +
           '</div>'
         );
       }).join('');
     } catch (err) {
-      listEl.textContent = '❌ Lỗi tải danh sách lưu trữ: ' + (err && err.message ? err.message : 'Unknown error');
+      listEl.textContent = 'Lỗi tải danh sách lưu trữ: ' + (err && err.message ? err.message : 'Unknown error');
     }
   }
 
@@ -1027,7 +1027,7 @@
     if (!passphrase || passphrase.length < 12) {
       if (resultEl) {
         resultEl.style.color = '#b91c1c';
-        resultEl.textContent = '⚠️ Mật khẩu mã hóa di động phải dài tối thiểu 12 ký tự.';
+        resultEl.textContent = 'Mật khẩu mã hóa di động phải dài tối thiểu 12 ký tự.';
       }
       return;
     }
@@ -1045,7 +1045,7 @@
       if (!res.ok || !res.json || !res.json.data) {
         if (resultEl) {
           resultEl.style.color = '#b91c1c';
-          resultEl.textContent = '❌ ' + extractErr(res, 'Chạy lưu trữ thất bại.');
+          resultEl.textContent = '' + extractErr(res, 'Chạy lưu trữ thất bại.');
         }
         return;
       }
@@ -1054,15 +1054,15 @@
       if (resultEl) {
         resultEl.style.color = '#047857';
         resultEl.innerHTML =
-          '✅ Đã đóng gói lô <code>' + esc(r.batchId) + '</code> (kỳ <strong>' + esc(r.periodKey) + '</strong>): ' +
+          'Đã đóng gói lô <code>' + esc(r.batchId) + '</code> (kỳ <strong>' + esc(r.periodKey) + '</strong>): ' +
           '<strong>' + Number(r.orderCount || 0) + '</strong> đơn > 60 ngày, giải mã kiểm tra R2 <strong>PASS</strong>, trạng thái Drive: <strong>' + esc(r.status) + '</strong>, ' +
-          '<strong>0 đơn bị xóa khỏi D1</strong>.';
+          '<strong>0 đơn bị xóa khỏi hệ thống</strong>.';
       }
       await loadArchiveBatches();
     } catch (err) {
       if (resultEl) {
         resultEl.style.color = '#b91c1c';
-        resultEl.textContent = '❌ Lỗi lưu trữ: ' + (err && err.message ? err.message : 'Unknown error');
+        resultEl.textContent = 'Lỗi lưu trữ: ' + (err && err.message ? err.message : 'Unknown error');
       }
     } finally {
       if (runBtn) runBtn.disabled = false;
@@ -1507,7 +1507,7 @@
                 (descSuffix ? '<span class="shv-ord-tl-desc">' + esc(descSuffix) + '</span>' : '') +
               '</div>' +
               '<div class="shv-ord-tl-meta">' + esc(timeText + locText + moreBadge) +
-                (isStale ? ' <span class="shv-ord-tl-stale">⚠️ Chậm cập nhật</span>' : '') +
+                (isStale ? ' <span class="shv-ord-tl-stale">Chậm cập nhật</span>' : '') +
               '</div>' +
             '</div>' +
           '</div>' +
@@ -1516,15 +1516,15 @@
     }
 
     if (syncStatus === 'ERROR') {
-      return '<div class="shv-ord-card-timeline is-error">❌ Lỗi đồng bộ hành trình</div>';
+      return '<div class="shv-ord-card-timeline is-error">Lỗi đồng bộ hành trình</div>';
     }
     if (syncStatus === 'SCHEMA_PENDING') {
-      return '<div class="shv-ord-card-timeline is-muted">⏳ Chờ kích hoạt hành trình</div>';
+      return '<div class="shv-ord-card-timeline is-muted">Chờ kích hoạt hành trình</div>';
     }
     if (isStale) {
-      return '<div class="shv-ord-card-timeline is-warn">⚠️ Chậm cập nhật hành trình</div>';
+      return '<div class="shv-ord-card-timeline is-warn">Chậm cập nhật hành trình</div>';
     }
-    return '<div class="shv-ord-card-timeline is-muted">🚚 Chưa có hành trình vận chuyển</div>';
+    return '<div class="shv-ord-card-timeline is-muted">Chưa có hành trình vận chuyển</div>';
   }
 
   function renderChannelPill(channel) {
@@ -1557,10 +1557,10 @@
     var hasLabelPdf = Boolean(order.label_r2_key && String(order.label_r2_key).trim()) || String(order.warehouse_status || '').toUpperCase() === 'DA_IN_DON';
     var thumbHtml = typeof window.renderSafeOrderThumbHtml === 'function'
       ? window.renderSafeOrderThumbHtml(firstItem && firstItem.image_url, 18)
-      : '<span style="font-size:18px;">📦</span>';
+      : '<span style="font-size:18px;"></span>';
     var isChecked = checkedSet.has(String(orderId));
 
-    var carrierText = carrier ? ('🚚 ' + esc(carrier)) : '🚚 Chưa gán đơn vị VC';
+    var carrierText = carrier ? ('' + esc(carrier)) : 'Chưa gán đơn vị VC';
     var trackingText = cls.hasRealTracking
       ? '<span class="shv-ord-mvd-val">' + esc(cls.tracking) + '</span>'
       : '<span class="shv-ord-mvd-empty">Chưa có MVĐ</span>';
@@ -1579,8 +1579,8 @@
             '<input type="checkbox" class="shv-ord-mob-cb" data-mob-ordersn="' + esc(orderId) + '" aria-label="Chọn đơn ' + esc(orderId) + '"' + (isChecked ? ' checked' : '') + ' />' +
             renderChannelPill(pres.channel) +
             '<span class="shv-ord-shop-name" title="' + esc(pres.shopName) + '">' + esc(pres.shopName) + '</span>' +
-            (isExpress ? '<span class="shv-ord-exp-badge">⚡ HỎA TỐC</span>' : '') +
-            (hasPackVideo ? '<span class="shv-ord-vid-badge">🎥</span>' : '') +
+            (isExpress ? '<span class="shv-ord-exp-badge">HỎA TỐC</span>' : '') +
+            (hasPackVideo ? '<span class="shv-ord-vid-badge">Video</span>' : '') +
           '</div>' +
           '<div class="shv-ord-head-time">' +
             '<span>' + esc(pres.createdDisplay) + '</span>' +
@@ -1591,7 +1591,7 @@
         '<div class="shv-ord-hero-row">' +
           '<div class="shv-ord-sn-col">' +
             '<div class="shv-ord-sn">' + (orderId ? ('#' + esc(orderId)) : 'Chưa có mã') + '</div>' +
-            (buyerNameRaw ? '<div class="shv-ord-buyer">👤 ' + esc(buyerNameRaw) + '</div>' : '<div class="shv-ord-buyer is-muted">Chưa có tên khách</div>') +
+            (buyerNameRaw ? '<div class="shv-ord-buyer">' + esc(buyerNameRaw) + '</div>' : '<div class="shv-ord-buyer is-muted">Chưa có tên khách</div>') +
           '</div>' +
           '<div class="shv-ord-money-col">' +
             '<div class="shv-ord-total">' + pres.totalAmountHtml + '</div>' +
@@ -1603,7 +1603,7 @@
           '<div class="shv-ord-badges">' +
             cls.statusBadge +
             '<span class="shv-ord-wh-badge">' + esc(whBadgeText) + '</span>' +
-            (hasLabelPdf ? '<span class="shv-ord-label-badge">🖨️ Đã có phiếu</span>' : '') +
+            (hasLabelPdf ? '<span class="shv-ord-label-badge">Đã có phiếu</span>' : '') +
           '</div>' +
           '<div class="shv-ord-logistics-line">' +
             trackingText + pkgHtml +
@@ -1627,8 +1627,8 @@
 
         '<div class="shv-ord-card-actions">' +
           '<button type="button" class="r35-btn r35-btn-sm shv-ord-btn-detail" data-mob-action="detail" data-ordersn="' + esc(orderId) + '">Chi tiết &amp; Tài chính</button>' +
-          (cls.canPrepare ? '<button type="button" class="r35-btn r35-btn-sm r35-btn-primary shv-ord-btn-prep" data-mob-action="prepare" data-ordersn="' + esc(orderId) + '">📦 Chuẩn bị</button>' : '') +
-          (canPrint ? '<button type="button" class="r35-btn r35-btn-sm shv-ord-btn-print" data-mob-action="print" data-ordersn="' + esc(orderId) + '">🖨️ In</button>' : '') +
+          (cls.canPrepare ? '<button type="button" class="r35-btn r35-btn-sm r35-btn-primary shv-ord-btn-prep" data-mob-action="prepare" data-ordersn="' + esc(orderId) + '">Chuẩn bị</button>' : '') +
+          (canPrint ? '<button type="button" class="r35-btn r35-btn-sm shv-ord-btn-print" data-mob-action="print" data-ordersn="' + esc(orderId) + '">In</button>' : '') +
         '</div>' +
       '</article>'
     );
@@ -1652,7 +1652,7 @@
     var loaded = getOrdersPool().length;
     var totalServer = pState && typeof pState.totalServer === 'number' && Number.isFinite(pState.totalServer) ? pState.totalServer : null;
     var ratio = totalServer !== null && totalServer > loaded ? (loaded + '/' + totalServer) : String(totalServer !== null ? totalServer : loaded);
-    return '📅 ' + title + ' · ' + ratio + ' ▾';
+    return '' + title + ' · ' + ratio + ' ▾';
   }
 
   function countActiveFilters() {
@@ -1733,7 +1733,7 @@
       );
     }).join('');
     var syncDisabled = mobileState.tiktokSyncInFlight ? ' disabled' : '';
-    var syncLabel = mobileState.tiktokSyncInFlight ? '⏳ Đang đồng bộ TikTok...' : '🎵 Đồng bộ TikTok';
+    var syncLabel = mobileState.tiktokSyncInFlight ? 'Đang đồng bộ TikTok...' : 'Đồng bộ TikTok';
     bar.innerHTML =
       '<div class="shv-ord-desk-ch-pills" role="tablist" aria-label="Lọc nhanh theo sàn">' + pillsHtml + '</div>' +
       '<button type="button" id="btn-sync-tiktok-orders-desk" class="r35-btn r35-btn-sm shv-ord-desk-tt-sync" data-desk-action="sync-tiktok-orders"' + syncDisabled + '>' +
@@ -1773,15 +1773,15 @@
     }
     root.innerHTML =
       '<div class="shv-ord-mob-top" id="shv-ord-mob-top">' +
-        '<button type="button" class="r35-btn r35-btn-sm shv-ord-mob-period-btn" id="shv-ord-mob-period-btn" data-mob-action="open-filter-sheet">📅 Tháng hiện tại ▾</button>' +
+        '<button type="button" class="r35-btn r35-btn-sm shv-ord-mob-period-btn" id="shv-ord-mob-period-btn" data-mob-action="open-filter-sheet">Tháng hiện tại ▾</button>' +
         '<div class="shv-ord-mob-top-actions">' +
-          '<button type="button" class="r35-btn r35-btn-sm" id="shv-ord-mob-filter-btn" data-mob-action="open-filter-sheet" aria-label="Bộ lọc">🌪️ Lọc</button>' +
-          '<button type="button" class="r35-btn r35-btn-sm" id="shv-ord-mob-instant-btn" data-mob-action="toggle-instant" aria-label="Đơn hỏa tốc">⚡</button>' +
+          '<button type="button" class="r35-btn r35-btn-sm" id="shv-ord-mob-filter-btn" data-mob-action="open-filter-sheet" aria-label="Bộ lọc">Lọc</button>' +
+          '<button type="button" class="r35-btn r35-btn-sm" id="shv-ord-mob-instant-btn" data-mob-action="toggle-instant" aria-label="Đơn hỏa tốc">Hỏa tốc</button>' +
           '<button type="button" class="r35-btn r35-btn-sm" id="shv-ord-mob-actions-btn" data-mob-action="open-actions-sheet" aria-label="Thao tác đơn hàng">⋯</button>' +
         '</div>' +
       '</div>' +
       '<div class="shv-ord-mob-search-wrap">' +
-        '<input type="search" id="shv-ord-mob-search-input" class="r35-input shv-ord-mob-search" placeholder="🔍 Tìm mã đơn, MVĐ, SKU, tên khách..." autocomplete="off" />' +
+        '<input type="search" id="shv-ord-mob-search-input" class="r35-input shv-ord-mob-search" placeholder="Tìm mã đơn, MVĐ, SKU, tên khách..." autocomplete="off" />' +
         '<button type="button" id="shv-ord-mob-search-clear" class="shv-ord-mob-clear" data-mob-action="clear-search" style="display:none;" aria-label="Xóa tìm kiếm">✕</button>' +
       '</div>' +
       '<div class="shv-ord-mob-channels" id="shv-ord-mob-channel-pills"></div>' +
@@ -1824,8 +1824,8 @@
     if (filterBtn) {
       var activeCount = countActiveFilters();
       filterBtn.innerHTML = activeCount > 0
-        ? ('🌪️ Lọc <span class="shv-fin-filter-dot">' + activeCount + '</span>')
-        : '🌪️ Lọc';
+        ? ('Lọc <span class="shv-fin-filter-dot">' + activeCount + '</span>')
+        : 'Lọc';
     }
 
     var instantBtn = byId('shv-ord-mob-instant-btn');
@@ -1857,14 +1857,13 @@
         { key: 'da-giao', label: 'Đã giao', cnt: counts.delivered },
         { key: 'hoan-thanh', label: 'Hoàn thành', cnt: counts.completed },
         { key: 'da-huy', label: 'Đã huỷ', cnt: counts.cancelled },
-        { key: 'tra-hang', label: 'Trả hàng', cnt: counts.returned, isReturnNav: true },
+        { key: 'tra-hang', label: 'Trả hàng', cnt: counts.returned },
       ];
       mainEl.innerHTML = defs.map(function (d) {
         var active = currentMain === d.key ? ' active' : '';
-        var action = d.isReturnNav ? 'open-return-view' : 'select-main-tab';
-        var expHtml = d.express > 0 ? ('<span class="shv-ord-pill-exp">⚡' + d.express + '</span>') : '';
+        var expHtml = d.express > 0 ? ('<span class="shv-ord-pill-exp">' + d.express + '</span>') : '';
         return (
-          '<button type="button" class="r35-tab-btn shv-ord-pill' + active + '" data-mob-action="' + action + '" data-status="' + d.key + '">' +
+          '<button type="button" class="r35-tab-btn shv-ord-pill' + active + '" data-mob-action="select-main-tab" data-status="' + d.key + '">' +
             esc(d.label) + ' <span class="shv-ord-pill-cnt">' + d.cnt + '</span>' + expHtml +
           '</button>'
         );
@@ -1917,14 +1916,14 @@
       : '';
     var currentSub = window.currentOrderSubStatus || 'chua-xu-ly';
     var primaryCta = (currentSub === 'da-xu-ly' || currentSub === 'da-dong-goi')
-      ? '<button type="button" class="r35-btn r35-btn-sm r35-btn-primary" data-mob-action="bulk-print">🖨️ In phiếu</button>'
-      : '<button type="button" class="r35-btn r35-btn-sm r35-btn-primary" data-mob-action="bulk-prepare">📦 Chuẩn bị</button>';
+      ? '<button type="button" class="r35-btn r35-btn-sm r35-btn-primary" data-mob-action="bulk-print">In phiếu</button>'
+      : '<button type="button" class="r35-btn r35-btn-sm r35-btn-primary" data-mob-action="bulk-prepare">Chuẩn bị</button>';
     bar.style.display = 'flex';
     bar.innerHTML =
       '<div class="shv-ord-sel-info">Đã chọn <strong>' + count + '</strong> đơn' + esc(scopeNote) + '</div>' +
       '<div class="shv-ord-sel-btns">' +
         '<button type="button" class="r35-btn r35-btn-sm" data-mob-action="clear-selection">Bỏ chọn</button>' +
-        '<button type="button" class="r35-btn r35-btn-sm" data-mob-action="bulk-view-items">👁️ Xem</button>' +
+        '<button type="button" class="r35-btn r35-btn-sm" data-mob-action="bulk-view-items">Xem</button>' +
         primaryCta +
       '</div>';
   }
@@ -1976,8 +1975,8 @@
     el.innerHTML =
       '<div class="shv-ord-lm-info">' + (total !== null ? ('Đang xem <strong>' + loaded + '</strong> / <strong>' + total + '</strong> đơn') : ('Đang xem <strong>' + loaded + '</strong> đơn')) + '</div>' +
       '<div class="shv-ord-lm-btns">' +
-        '<button type="button" class="r35-btn r35-btn-sm" data-mob-action="load-more"' + (busy ? ' disabled' : '') + '>' + (busy ? '⏳ Đang tải...' : ('⬇️ Tải thêm ' + nextBatch)) + '</button>' +
-        '<button type="button" class="r35-btn r35-btn-sm" data-mob-action="load-all"' + (busy ? ' disabled' : '') + '>📚 Tất cả (' + esc(ratio) + ')</button>' +
+        '<button type="button" class="r35-btn r35-btn-sm" data-mob-action="load-more"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Đang tải...' : ('Tải thêm ' + nextBatch)) + '</button>' +
+        '<button type="button" class="r35-btn r35-btn-sm" data-mob-action="load-all"' + (busy ? ' disabled' : '') + '>Tất cả (' + esc(ratio) + ')</button>' +
       '</div>';
   }
 
@@ -1988,10 +1987,10 @@
     if (mobileState.authRequired) {
       listEl.innerHTML =
         '<div class="shv-ord-state-card is-auth">' +
-          '<div class="shv-ord-state-icon">🔒</div>' +
+          '<div class="shv-ord-state-icon"></div>' +
           '<div class="shv-ord-state-title">Chưa xác thực phiên nhân viên OmiHub</div>' +
           '<div class="shv-ord-state-sub">Vui lòng đăng nhập tài khoản Quản trị / Nhân viên để quản lý đơn bán sàn TMĐT.</div>' +
-          '<button type="button" class="r35-btn r35-btn-primary" data-mob-action="open-login">🔑 Đăng Nhập Nhân Viên OmiHub</button>' +
+          '<button type="button" class="r35-btn r35-btn-primary" data-mob-action="open-login">Đăng Nhập Nhân Viên OmiHub</button>' +
         '</div>';
       return;
     }
@@ -2000,15 +1999,15 @@
     var errStatus = loadErr ? Number(loadErr.status || 0) : 0;
     var errCode = loadErr ? String(loadErr.code || '') : '';
     var isQuotaErr = Boolean(loadErr && (errStatus === 429 || errStatus === 507 || /D1_QUOTA/i.test(errCode)));
-    var errIcon = isQuotaErr ? '⏳' : '⚠️';
+    var errIcon = isQuotaErr ? '' : '';
     var errTitle = isQuotaErr
-      ? ('Tạm giới hạn tải dữ liệu D1 (HTTP ' + (errStatus || 429) + ')')
+      ? ('Tạm giới hạn tải dữ liệu hệ thống (HTTP ' + (errStatus || 429) + ')')
       : ('Không tải được đơn hàng' + (errStatus ? (' (HTTP ' + errStatus + ')') : ''));
     var errRetry = loadErr && Number(loadErr.retryAfterSec || 0) > 0
       ? ('Thử lại sau ~' + Number(loadErr.retryAfterSec) + ' giây. ')
       : '';
     var errSub = loadErr
-      ? (errRetry + String(loadErr.message || (isQuotaErr ? 'Hệ thống bảo vệ hạn mức đọc D1.' : 'Vui lòng thử lại.')))
+      ? (errRetry + String(loadErr.message || (isQuotaErr ? 'Hệ thống bảo vệ hạn mức hệ thống.' : 'Vui lòng thử lại.')))
       : '';
 
     if (loadErr && totalValidOrders === 0) {
@@ -2017,22 +2016,22 @@
           '<div class="shv-ord-state-icon">' + errIcon + '</div>' +
           '<div class="shv-ord-state-title">' + esc(errTitle) + '</div>' +
           '<div class="shv-ord-state-sub">' + esc(errSub) + '</div>' +
-          '<button type="button" class="r35-btn r35-btn-primary" data-mob-action="retry-load-orders">🔄 Thử tải lại</button>' +
+          '<button type="button" class="r35-btn r35-btn-primary" data-mob-action="retry-load-orders">Thử tải lại</button>' +
         '</div>';
       return;
     }
 
     var errBannerHtml = loadErr
-      ? '<div class="shv-ord-mob-err-banner"><div><strong>' + errIcon + ' ' + esc(errTitle) + '</strong><div>' + esc(errSub) + '</div></div><button type="button" class="r35-btn" data-mob-action="retry-load-orders">🔄 Thử lại</button></div>'
+      ? '<div class="shv-ord-mob-err-banner"><div><strong>' + errIcon + ' ' + esc(errTitle) + '</strong><div>' + esc(errSub) + '</div></div><button type="button" class="r35-btn" data-mob-action="retry-load-orders">Thử lại</button></div>'
       : '';
 
     if (totalValidOrders === 0) {
       listEl.innerHTML =
         '<div class="shv-ord-state-card">' +
-          '<div class="shv-ord-state-icon">📋</div>' +
+          '<div class="shv-ord-state-icon"></div>' +
           '<div class="shv-ord-state-title">Chưa có đơn hàng nào phát sinh</div>' +
           '<div class="shv-ord-state-sub">Đơn hàng mới từ Shopee, TikTok Shop và Lazada sẽ đồng bộ về đây.</div>' +
-          '<button type="button" class="r35-btn r35-btn-primary" data-mob-action="refresh-orders">🔄 Kiểm tra &amp; Đồng bộ đơn mới</button>' +
+          '<button type="button" class="r35-btn r35-btn-primary" data-mob-action="refresh-orders">Kiểm tra &amp; Đồng bộ đơn mới</button>' +
         '</div>';
       return;
     }
@@ -2041,13 +2040,13 @@
       var activeChannel = getActiveChannelFilter();
       var extraTikTokBtn = activeChannel === 'tiktok'
         ? '<button type="button" class="r35-btn" data-mob-action="sync-tiktok-orders"' + (mobileState.tiktokSyncInFlight ? ' disabled' : '') + '>' +
-            (mobileState.tiktokSyncInFlight ? '⏳ Đang đồng bộ TikTok...' : '🎵 Đồng bộ đơn TikTok') +
+            (mobileState.tiktokSyncInFlight ? 'Đang đồng bộ TikTok...' : 'Đồng bộ đơn TikTok') +
           '</button>'
         : '';
       listEl.innerHTML =
         errBannerHtml +
         '<div class="shv-ord-state-card">' +
-          '<div class="shv-ord-state-icon">🔍</div>' +
+          '<div class="shv-ord-state-icon"></div>' +
           '<div class="shv-ord-state-title">Không có đơn hàng nào phù hợp bộ lọc</div>' +
           '<div class="shv-ord-state-sub">Hãy chuyển sang tab "Tất cả" hoặc xóa bộ lọc để xem toàn bộ danh sách.</div>' +
           '<div class="shv-ord-state-btns">' +
@@ -2085,17 +2084,17 @@
     });
 
     var periodChoices = [
-      { key: 'current_month', label: '📅 Tháng hiện tại' + (summary && summary.currentMonth ? ' (' + summary.currentMonth + ')' : ''), cnt: summary ? summary.currentMonthOrders : null },
-      { key: 'history', label: '🗂️ Lịch sử đơn hàng', cnt: summary ? summary.historyOrders : null },
-      { key: 'old_pending', label: '⏳ Đơn cũ chờ xử lý', cnt: summary ? summary.oldPendingCount : null },
-      { key: 'old_complaints', label: '⚠️ Đơn cũ khiếu nại', cnt: summary ? summary.oldComplaintsCount : null },
+      { key: 'current_month', label: 'Tháng hiện tại' + (summary && summary.currentMonth ? ' (' + summary.currentMonth + ')' : ''), cnt: summary ? summary.currentMonthOrders : null },
+      { key: 'history', label: 'Lịch sử đơn hàng', cnt: summary ? summary.historyOrders : null },
+      { key: 'old_pending', label: 'Đơn cũ chờ xử lý', cnt: summary ? summary.oldPendingCount : null },
+      { key: 'old_complaints', label: 'Đơn cũ khiếu nại', cnt: summary ? summary.oldComplaintsCount : null },
     ];
 
     var filterSheetHtml =
       '<div id="' + FILTER_SHEET_ID + '" class="shv-fin-sheet-backdrop shv-ord-sheet-backdrop' + (mobileState.filterSheetOpen ? ' is-open' : '') + '" aria-hidden="' + (mobileState.filterSheetOpen ? 'false' : 'true') + '" data-mob-action="backdrop-close-filter">' +
         '<div class="shv-fin-sheet-panel">' +
           '<div class="shv-fin-sheet-head">' +
-            '<strong>🌪️ Kỳ đơn hàng &amp; Bộ lọc</strong>' +
+            '<strong>Kỳ đơn hàng &amp; Bộ lọc</strong>' +
             '<button type="button" class="r35-btn r35-btn-sm" data-mob-action="close-filter-sheet">Đóng</button>' +
           '</div>' +
           '<div class="shv-fin-sheet-body">' +
@@ -2139,7 +2138,7 @@
               '</select>' +
             '</div>' +
             '<div class="r35-form-group">' +
-              '<label class="r35-label" for="shv-ord-mob-video-sel">Video đóng gói (R2 Proof)</label>' +
+              '<label class="r35-label" for="shv-ord-mob-video-sel">Video đóng gói</label>' +
               '<select id="shv-ord-mob-video-sel" class="r35-select">' +
                 '<option value="all"' + (adv.videoStatus === 'all' ? ' selected' : '') + '>Tất cả</option>' +
                 '<option value="has-video"' + (adv.videoStatus === 'has-video' ? ' selected' : '') + '>Đã có video đóng gói</option>' +
@@ -2148,7 +2147,7 @@
             '</div>' +
             '<label class="shv-ord-sheet-check">' +
               '<input type="checkbox" id="shv-ord-mob-instant-cb"' + (instantOn ? ' checked' : '') + ' />' +
-              '<span>⚡ Chỉ hiển thị đơn HỎA TỐC</span>' +
+              '<span>Chỉ hiển thị đơn HỎA TỐC</span>' +
             '</label>' +
             '<div class="shv-ord-sheet-footer">' +
               '<button type="button" class="r35-btn" data-mob-action="reset-filters-sheet">Đặt lại</button>' +
@@ -2162,21 +2161,21 @@
       '<div id="' + ACTIONS_SHEET_ID + '" class="shv-fin-sheet-backdrop shv-ord-sheet-backdrop' + (mobileState.actionsSheetOpen ? ' is-open' : '') + '" aria-hidden="' + (mobileState.actionsSheetOpen ? 'false' : 'true') + '" data-mob-action="backdrop-close-actions">' +
         '<div class="shv-fin-sheet-panel">' +
           '<div class="shv-fin-sheet-head">' +
-            '<strong>⚡ Thao tác xử lý đơn hàng</strong>' +
+            '<strong>Thao tác xử lý đơn hàng</strong>' +
             '<button type="button" class="r35-btn r35-btn-sm" data-mob-action="close-actions-sheet">Đóng</button>' +
           '</div>' +
           '<div class="shv-fin-sheet-body shv-fin-sheet-actions">' +
-            '<button type="button" class="r35-btn r35-btn-primary" data-mob-action="act-prepare-batch">📦 Chuẩn bị hàng loạt</button>' +
-            '<button type="button" class="r35-btn" data-mob-action="act-print-label">🖨️ In phiếu sàn (A6)</button>' +
-            '<button type="button" class="r35-btn" data-mob-action="act-print-instant">⚡ In đơn hỏa tốc</button>' +
-            '<button type="button" class="r35-btn" data-mob-action="act-view-items">👁️ Xem sản phẩm cần nhặt</button>' +
-            '<button type="button" class="r35-btn" data-mob-action="act-assign-pick">📋 Phân công nhặt hàng</button>' +
-            '<button type="button" class="r35-btn" data-mob-action="act-batch-pack">📦 Đóng gói hàng loạt</button>' +
-            '<button type="button" class="r35-btn" data-mob-action="act-thermal-cfg">⚙️ Cài đặt tem &amp; in QR</button>' +
-            '<button type="button" class="r35-btn" data-mob-action="act-export-csv">📊 Xuất Excel (CSV)</button>' +
-            '<button type="button" class="r35-btn" data-mob-action="act-archive">📦 Lưu trữ &gt;60 ngày</button>' +
-            '<button type="button" class="r35-btn" data-mob-action="sync-tiktok-orders"' + (mobileState.tiktokSyncInFlight ? ' disabled' : '') + '>' + (mobileState.tiktokSyncInFlight ? '⏳ Đang đồng bộ TikTok...' : '🎵 Đồng bộ đơn TikTok') + '</button>' +
-            '<button type="button" class="r35-btn" data-mob-action="refresh-orders">🔄 Đồng bộ đơn mới</button>' +
+            '<button type="button" class="r35-btn r35-btn-primary" data-mob-action="act-prepare-batch">Chuẩn bị hàng loạt</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="act-print-label">In phiếu sàn (A6)</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="act-print-instant">In đơn hỏa tốc</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="act-view-items">Xem sản phẩm cần nhặt</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="act-assign-pick">Phân công nhặt hàng</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="act-batch-pack">Đóng gói hàng loạt</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="act-thermal-cfg">Cài đặt tem &amp; in QR</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="act-export-csv">Xuất Excel (CSV)</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="act-archive">Lưu trữ &gt;60 ngày</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="sync-tiktok-orders"' + (mobileState.tiktokSyncInFlight ? ' disabled' : '') + '>' + (mobileState.tiktokSyncInFlight ? 'Đang đồng bộ TikTok...' : 'Đồng bộ đơn TikTok') + '</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="refresh-orders">Đồng bộ đơn mới</button>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -2349,14 +2348,14 @@
   async function syncTikTokOrdersFromUi(triggerEl) {
     if (mobileState.tiktokSyncInFlight) {
       if (typeof window.showToast === 'function') {
-        window.showToast('⏳ Đang đồng bộ đơn TikTok trên cầu nối PC...', 3000);
+        window.showToast('Đang đồng bộ đơn TikTok trên cầu nối PC...', 3000);
       }
       return { ok: false, error: 'IN_FLIGHT' };
     }
     var reqFn = reqApi();
     if (!reqFn) {
       if (typeof window.showToast === 'function') {
-        window.showToast('❌ Chưa có kết nối API để đồng bộ TikTok.', 4500);
+        window.showToast('Chưa có kết nối API để đồng bộ TikTok.', 4500);
       }
       return { ok: false, error: 'NO_REQUESTER' };
     }
@@ -2377,7 +2376,7 @@
     var shopId = ttShop ? String(ttShop.shop_id != null ? ttShop.shop_id : (ttShop.shopId || ttShop.id || '')).trim() : '';
     if (!shopId) {
       if (typeof window.showToast === 'function') {
-        window.showToast('⚠️ Chưa có gian hàng TikTok Shop đang kết nối.', 4500);
+        window.showToast('Chưa có gian hàng TikTok Shop đang kết nối.', 4500);
       }
       return { ok: false, error: 'NO_TIKTOK_SHOP' };
     }
@@ -2387,11 +2386,11 @@
     mobileState.tiktokSyncInFlight = true;
     if (isDomBtn) {
       triggerEl.disabled = true;
-      triggerEl.innerHTML = '⏳ Đang đồng bộ TikTok...';
+      triggerEl.innerHTML = 'Đang đồng bộ TikTok...';
     }
     sync();
     if (typeof window.showToast === 'function') {
-      window.showToast('🎵 Đang gửi lệnh đồng bộ đơn TikTok tới cầu nối PC...', 4000);
+      window.showToast('Đang gửi lệnh đồng bộ đơn TikTok tới cầu nối PC...', 4000);
     }
 
     try {
@@ -2407,7 +2406,7 @@
       if (!enqRes || !enqRes.ok || !enqRes.json || !enqRes.json.data || !enqRes.json.data.command || !enqRes.json.data.command.id) {
         var enqErr = (enqRes && enqRes.json && enqRes.json.error && enqRes.json.error.message) || ('HTTP ' + (enqRes ? enqRes.status : 0));
         if (typeof window.showToast === 'function') {
-          window.showToast('❌ Không gửi được lệnh đồng bộ TikTok: ' + enqErr, 4500);
+          window.showToast('Không gửi được lệnh đồng bộ TikTok: ' + enqErr, 4500);
         }
         return { ok: false, error: enqErr };
       }
@@ -2428,7 +2427,7 @@
         );
         if (!pollRes) {
           if (typeof window.showToast === 'function') {
-            window.showToast('❌ Mất kết nối mạng khi kiểm tra trạng thái đồng bộ TikTok.', 4500);
+            window.showToast('Mất kết nối mạng khi kiểm tra trạng thái đồng bộ TikTok.', 4500);
           }
           return { ok: false, error: 'NETWORK_ERROR' };
         }
@@ -2436,7 +2435,7 @@
         if (pollStatus === 401 || pollStatus === 403 || pollStatus === 404 || pollStatus === 429 || pollStatus === 507) {
           var abortMsg = (pollRes.json && pollRes.json.error && pollRes.json.error.message) || ('HTTP ' + pollStatus);
           if (typeof window.showToast === 'function') {
-            window.showToast('⚠️ Dừng chờ đồng bộ TikTok: ' + abortMsg, 4500);
+            window.showToast('Dừng chờ đồng bộ TikTok: ' + abortMsg, 4500);
           }
           return { ok: false, error: abortMsg, httpStatus: pollStatus };
         }
@@ -2449,33 +2448,33 @@
         await refreshOrdersAfterTikTokSync();
         var doneMsg = (finalCmd.result && finalCmd.result.message) || 'Đã đồng bộ đơn TikTok mới nhất.';
         if (typeof window.showToast === 'function') {
-          window.showToast('✅ ' + doneMsg, 4500);
+          window.showToast('' + doneMsg, 4500);
         }
         return { ok: true, command: finalCmd };
       }
       if (finalCmd && finalCmd.status === 'REAUTH_REQUIRED') {
         var reauthMsg = (finalCmd && finalCmd.errorMessage) || 'Phiên TikTok Seller Center trên PC cần đăng nhập lại hoặc xử lý CAPTCHA.';
         if (typeof window.showToast === 'function') {
-          window.showToast('⚠️ ' + reauthMsg, 5500);
+          window.showToast('' + reauthMsg, 5500);
         }
         return { ok: false, error: reauthMsg, command: finalCmd };
       }
       var errMsg = (finalCmd && finalCmd.errorMessage) || 'Cầu nối PC chưa hoàn tất đồng bộ đơn TikTok trong thời gian chờ.';
       if (typeof window.showToast === 'function') {
-        window.showToast('❌ ' + errMsg, 5000);
+        window.showToast('' + errMsg, 5000);
       }
       return { ok: false, error: errMsg, command: finalCmd };
     } catch (err) {
       var msg = (err && err.message) || String(err);
       if (typeof window.showToast === 'function') {
-        window.showToast('❌ Lỗi đồng bộ TikTok: ' + msg, 4500);
+        window.showToast('Lỗi đồng bộ TikTok: ' + msg, 4500);
       }
       return { ok: false, error: msg };
     } finally {
       mobileState.tiktokSyncInFlight = false;
       if (isDomBtn && triggerEl.isConnected) {
         triggerEl.disabled = false;
-        triggerEl.innerHTML = prevHtml || '🎵 Đồng bộ TikTok';
+        triggerEl.innerHTML = prevHtml || 'Đồng bộ TikTok';
       }
       sync();
     }
@@ -2652,11 +2651,6 @@
           case 'select-main-tab':
             selectMainTab(actionEl.getAttribute('data-status') || 'all');
             return;
-          case 'open-return-view':
-            if (typeof window.switchMainView === 'function') {
-              window.switchMainView('view-order-return', 'Quản Lý Trả Hàng');
-            }
-            return;
           case 'select-sub-tab':
             selectSubTab(actionEl.getAttribute('data-substatus') || 'all');
             return;
@@ -2711,7 +2705,7 @@
             }
             closeFilterSheet();
             if (typeof window.showToast === 'function') {
-              window.showToast('🌪️ Đã áp dụng bộ lọc đơn hàng.');
+              window.showToast('Đã áp dụng bộ lọc đơn hàng.');
             }
             return;
           }

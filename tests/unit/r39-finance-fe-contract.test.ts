@@ -449,7 +449,7 @@ describe('R39 Finance Frontend Contract & Elimination of Obsolete Manual Settlem
     assert.equal(bulkSyncCalls.length, 1, 'Bulk sync must call /sync-finance ONLY for live Shopee shop, skipping Lazada test shop');
     assert.equal(bulkSyncCalls[0].body.shopId, '166563639');
     assert.equal(toasts.some((t) => t.msg.includes('test sandbox') || t.msg.includes('Đồng bộ một phần')), false);
-    assert.ok(toasts.some((t) => t.msg.startsWith('✅ Đồng bộ xong:') && t.msg.includes('chế độ Test: LAZADA')));
+    assert.ok(toasts.some((t) => t.msg.startsWith('Đồng bộ xong:') && t.msg.includes('chế độ Test: LAZADA')));
     assert.equal(statusEl.attrs['data-tone'], 'success');
     assert.ok(statusEl.innerHTML.includes('Bỏ qua 1 shop chế độ Test: LAZADA'));
 
@@ -485,8 +485,8 @@ describe('R39 Finance Frontend Contract & Elimination of Obsolete Manual Settlem
 
     assert.equal(btnTikTok.disabled, false, 'Buttons must re-enable after completion');
     assert.equal(statusEl.attrs['data-tone'], 'success');
-    assert.ok(statusEl.innerHTML.includes('✅ TikTok: +20 sự kiện mới, 20 đơn đã quyết toán, 0 đã khớp trước đó.'));
-    assert.ok(toasts.some((t) => t.msg.includes('✅ TikTok: +20 sự kiện mới, 20 đơn đã quyết toán') && (t.dur ?? 0) >= 5000));
+    assert.ok(statusEl.innerHTML.includes('TikTok: +20 sự kiện mới, 20 đơn đã quyết toán, 0 đã khớp trước đó.'));
+    assert.ok(toasts.some((t) => t.msg.includes('TikTok: +20 sự kiện mới, 20 đơn đã quyết toán') && (t.dur ?? 0) >= 5000));
     assert.ok(statusSnapshots.length >= 2);
   });
 

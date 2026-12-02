@@ -349,9 +349,9 @@ const CONTROLS = [
   },
   {
     id: 'T05',
-    name: 'TikTok: Ngắt kết nối có xác nhận (Disconnect)',
+    name: 'TikTok: Ngắt kết nối có xác nhận 2 bước (Disconnect)',
     view: 'view-shop-list',
-    prep: 'confirm-dialog',
+    action: 'two-step-click',
     find: (p, vp) => (vp === 'mobile' ? p.locator('#r35-btn-bridge-disconnect-mobile') : p.locator('#r35-btn-bridge-disconnect')),
     effect: async (p, vp) => {
       return p.waitForFunction(() => {
@@ -1894,6 +1894,10 @@ try {
           }, null, { timeout: 4000 }).catch(() => {});
         } else if (c.action === 'verify-retired-csv-absent') {
           // Negative assertion evaluated cleanly in c.effect without clicking a retired modal trigger
+        } else if (c.action === 'two-step-click') {
+          await loc.click({ timeout: 4000 });
+          await page.waitForTimeout(150);
+          await loc.click({ timeout: 4000 });
         } else {
           await loc.click({ timeout: 4000 });
         }
@@ -2736,26 +2740,19 @@ try {
     }
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.waitForTimeout(150);
-    // Open POS group in sidebar and click #nav-pos-ship (must land & stay on view-pos-create, NOT redirect!)
-    await page.locator('#sidebar .menu-item', { hasText: 'Đơn Hàng POS' }).click().catch(() => {});
-    await page.waitForTimeout(100);
-    await page.locator('#nav-pos-ship').click();
-    await page.waitForTimeout(200);
-    const posShipSnap = await page.evaluate(() => ({
-      hash: window.location.hash,
-      activeView: window.state?.activeView,
-      posCreateVisible: getComputedStyle(document.getElementById('view-pos-create')).display !== 'none'
-    }));
-    await page.locator('#nav-auto-bot').click();
+    await page.locator('#nav-order-list').click();
     await page.waitForTimeout(150);
-    const botSnap = await page.evaluate(() => ({ hash: window.location.hash, activeView: window.state?.activeView }));
-    await page.locator('#nav-copy-products').click();
+    const ordSnap = await page.evaluate(() => ({ hash: window.location.hash, activeView: window.state?.activeView }));
+    await page.locator('#nav-scan-packing').click();
     await page.waitForTimeout(150);
-    const copySnap = await page.evaluate(() => ({ hash: window.location.hash, activeView: window.state?.activeView }));
+    const scanSnap = await page.evaluate(() => ({ hash: window.location.hash, activeView: window.state?.activeView }));
+    await page.locator('#nav-organization-members').click();
+    await page.waitForTimeout(150);
+    const staffSnap = await page.evaluate(() => ({ hash: window.location.hash, activeView: window.state?.activeView }));
     await page.locator('#nav-recorder').click();
     await page.waitForTimeout(150);
     const vidSnap = await page.evaluate(() => ({ hash: window.location.hash, activeView: window.state?.activeView }));
-    shellChecks.deepLinks = { backHash, fwdHash, reloadState, posShipSnap, botSnap, copySnap, vidSnap };
+    shellChecks.deepLinks = { backHash, fwdHash, reloadState, ordSnap, scanSnap, staffSnap, vidSnap };
     if (
       backHash.activeView !== 'view-product-list' ||
       backHash.hash !== '#products' ||
@@ -2763,10 +2760,9 @@ try {
       reloadState.hash !== '#shops' ||
       reloadState.activeView !== 'view-shop-list' ||
       !reloadState.shopVisible ||
-      posShipSnap.activeView !== 'view-pos-create' ||
-      !posShipSnap.posCreateVisible ||
-      botSnap.activeView !== 'view-auto-bot' ||
-      copySnap.activeView !== 'view-copy-products' ||
+      ordSnap.activeView !== 'view-order-list' ||
+      scanSnap.activeView !== 'view-scan-packing' ||
+      staffSnap.activeView !== 'view-organization-members' ||
       vidSnap.activeView !== 'view-recorder'
     ) {
       fail(`deep link / back / forward / reload / sidebar check failed: ${JSON.stringify(shellChecks.deepLinks)}`);

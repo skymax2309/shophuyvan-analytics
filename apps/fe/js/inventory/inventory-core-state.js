@@ -282,7 +282,7 @@
   function renderSkuCaseWarnBadge(sku, collisionMap) {
     const others = collisionMap && sku ? collisionMap[String(sku).trim()] : null;
     if (!others || !others.length) return '';
-    return `<span class="r35-badge r35-badge-reconcile" title="SKU khác HOA/thường: ${escapeHtml(others.join(', '))}">⚠️ Trùng HOA/thường — kiểm nhãn, không gộp</span>`;
+    return `<span class="r35-badge r35-badge-reconcile" title="SKU khác HOA/thường: ${escapeHtml(others.join(', '))}">Trùng HOA/thường — kiểm nhãn, không gộp</span>`;
   }
 
   function escapeCsvCell(val) {
@@ -294,7 +294,7 @@
   }
 
   const STOCKTAKE_CSV_HEADERS = [
-    'SKU', 'Tên sản phẩm', 'Vị trí kệ', 'Tồn D1 hiện tại', 'Đang giữ', 'Khả dụng',
+    'SKU', 'Tên sản phẩm', 'Vị trí kệ', 'Tồn kho hiện tại', 'Đang giữ', 'Khả dụng',
     'Cảnh báo trùng HOA/thường', 'Tồn thực tế KHO NHÀ', 'Tồn thực tế KHO 91/16',
     'Tồn kho chung được duyệt', 'Hư hỏng / Chênh lệch', 'Thời điểm kiểm',
     'Người kiểm', 'Ghi chú / Minh chứng', 'Đề xuất điều chỉnh', 'Trạng thái duyệt',
@@ -306,7 +306,7 @@
     const lines = [STOCKTAKE_CSV_HEADERS.map(escapeCsvCell).join(',')];
     for (const p of list) {
       const others = collisionMap[p.sku];
-      const warn = others && others.length ? `⚠️ Trùng HOA/thường — kiểm nhãn, không gộp (${others.join(', ')})` : '';
+      const warn = others && others.length ? `Trùng HOA/thường — kiểm nhãn, không gộp (${others.join(', ')})` : '';
       lines.push([
         p.sku, p.productName, p.shelfLocation || 'A-01',
         p.stockQuantity, p.reservedQuantity, p.availableStock, warn,
@@ -1288,7 +1288,7 @@
     const cells = mp.map((x, i) => `<div class="r35-form-group"><label class="r35-label" for="${x.inputId}">Kho ${i + 1} (${escapeHtml(x.name)})</label><input type="number" id="${x.inputId}" data-pool-id="${escapeHtml(x.id)}" class="r35-input shv-qe-pool-input" min="0" value="${x.quantity}" oninput="OmiHubInventory.syncQuickEditTotal('pool')" /></div>`);
     cells.push(`<div class="r35-form-group"><label class="r35-label" for="r35-edit-shared-stock">Kho chung (chưa chia)</label><input type="number" id="r35-edit-shared-stock" class="r35-input" min="0" value="${s.quickEditAlloc.shared}" oninput="OmiHubInventory.syncQuickEditTotal('pool')" /></div>`);
     const note = s.quickEditAlloc.reserved > 0 ? `<span>Đang giữ đơn: <strong>${formatNum(s.quickEditAlloc.reserved)}</strong></span>` : '<span>Cộng thẳng từng kho → Tổng tồn</span>';
-    return `<div class="shv-qe-pool-title"><span>🏬 Tồn kho theo từng kho</span>${note}</div><div class="shv-qe-grid-2">${cells.join('')}</div>`;
+    return `<div class="shv-qe-pool-title"><span>Tồn kho theo từng kho</span>${note}</div><div class="shv-qe-grid-2">${cells.join('')}</div>`;
   }
 
   function readQuickEditPoolInputs(s) {

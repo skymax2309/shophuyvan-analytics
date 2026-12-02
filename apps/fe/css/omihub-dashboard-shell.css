@@ -97,7 +97,7 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      transition: all 0.2s;
+      transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
     }
     .action-chip:hover {
       background: #334155;
@@ -106,8 +106,8 @@
 
     /* CANVAS STAGE & APP ROOT */
     .canvas-stage {
-      min-height: calc(100vh - 54px);
-      min-height: calc(100dvh - 54px);
+      min-height: 100vh;
+      min-height: 100dvh;
       display: flex;
       justify-content: flex-start;
       align-items: stretch;
@@ -166,10 +166,10 @@
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
-      height: calc(100vh - 54px);
-      height: calc(100dvh - 54px);
+      height: 100vh;
+      height: 100dvh;
       position: sticky;
-      top: 54px;
+      top: 0;
       transition: width 0.25s ease;
       z-index: 50;
     }
@@ -219,7 +219,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      transition: all 0.2s;
+      transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
     }
     .sidebar-collapse-btn:hover {
       background: var(--border-light);
@@ -245,7 +245,7 @@
       font-size: 13px;
       font-weight: 500;
       cursor: pointer;
-      transition: all 0.15s ease;
+      transition: background-color 0.15s ease, color 0.15s ease;
       position: relative;
       user-select: none;
       text-decoration: none;
@@ -289,7 +289,7 @@
       border-radius: 6px;
       display: block;
       text-decoration: none;
-      transition: all 0.15s;
+      transition: background-color 0.15s ease, color 0.15s ease;
     }
     .submenu-item:hover { color: var(--primary); background: #f8fafc; }
     .submenu-item.active { color: var(--primary); font-weight: 600; background: var(--primary-subtle); }
@@ -335,8 +335,8 @@
       min-width: 0;
       background: var(--bg-page);
       overflow-y: auto;
-      height: calc(100vh - 54px);
-      height: calc(100dvh - 54px);
+      height: 100vh;
+      height: 100dvh;
     }
 
     .content-topbar {
@@ -366,7 +366,7 @@
       color: #475569;
       border-radius: 6px;
       cursor: pointer;
-      transition: all 0.15s ease;
+      transition: background-color 0.15s ease, color 0.15s ease;
       font-family: inherit;
     }
     .date-pill.active {
@@ -537,7 +537,7 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      transition: all 0.15s;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
     }
     .btn-secondary { background: #ffffff; border-color: var(--border); color: #334155; }
     .btn-secondary:hover { background: #f1f5f9; }
@@ -866,7 +866,7 @@
       align-items: center;
       justify-content: center;
       gap: 6px;
-      transition: all 0.2s ease;
+      transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
       white-space: nowrap;
     }
     .scanner-mode-tab.active {
@@ -947,7 +947,7 @@
       color: #cbd5e1;
       border: 1px solid #334155;
       cursor: pointer;
-      transition: all 0.15s ease;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
     }
     .scanner-tool-btn:hover {
       background: #334155;
@@ -1096,7 +1096,7 @@
       border: 1px solid var(--border);
       border-radius: var(--radius);
       box-shadow: var(--shadow-md);
-      transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+      transition: box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s ease;
     }
     .feature-card:hover, .data-card:hover {
       box-shadow: 0 8px 20px -4px rgba(11, 26, 51, 0.08);
@@ -1145,7 +1145,7 @@
       padding: 8px 14px;
       border-radius: var(--radius-sm);
       cursor: pointer;
-      transition: all 0.15s ease;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
       text-decoration: none;
       white-space: nowrap;
       border: 1px solid transparent;
@@ -1193,7 +1193,7 @@
       font-size: 11.5px;
       font-weight: 600;
       cursor: pointer;
-      transition: all 0.15s ease;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
       white-space: nowrap;
     }
         .btn-api-config:hover {
@@ -1215,7 +1215,7 @@
       font-size: 11.5px;
       font-weight: 600;
       cursor: pointer;
-      transition: all 0.15s ease;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
       white-space: nowrap;
     }
     .btn-api-delete:hover {
@@ -1237,7 +1237,7 @@
       font-size: 11.5px;
       font-weight: 600;
       cursor: pointer;
-      transition: all 0.15s ease;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
       white-space: nowrap;
     }
     .btn-api-sync:hover {
@@ -1258,7 +1258,7 @@
       border: 1px solid #e2e8f0;
       color: #64748b;
       cursor: pointer;
-      transition: all 0.15s ease;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
     }
     .btn-sync-quick:hover {
       background: #fff7ed;
@@ -1391,7 +1391,7 @@
       color: #1e293b;
       background: #ffffff;
       outline: none;
-      transition: all 0.15s ease;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
       box-sizing: border-box;
     }
     .form-input:focus, .form-select:focus {
@@ -1505,7 +1505,7 @@
   font-weight: 600;
   cursor: pointer;
   font-family: inherit;
-  transition: all 0.15s ease;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 }
 .period-btn:hover {
   border-color: var(--primary);
@@ -2392,5 +2392,66 @@ body[data-shell-surface="mobile"].shv-keyboard-open .toast-container {
     right: 10px;
     width: auto;
     max-height: calc(100dvh - 130px);
+  }
+}
+
+/* M2 Topbar Craft, Tabular Numbers & Mobile 16px Inputs */
+.topbar-view-heading {
+  display: none;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--dark);
+}
+.topbar-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.content-topbar .action-chip {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  min-height: 36px;
+}
+.content-topbar .action-chip:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+.content-topbar .topbar-staff-chip {
+  background: #fff7ed;
+  border-color: #fed7aa;
+  color: #c2410c;
+}
+.content-topbar .topbar-staff-chip:hover {
+  background: #ffedd5;
+  color: #9a3412;
+}
+body[data-active-view]:not([data-active-view="view-sales-statistics"]) #topbar-date-filter-group {
+  display: none;
+}
+body[data-active-view]:not([data-active-view="view-sales-statistics"]) #topbar-view-heading {
+  display: block;
+}
+.kpi-value,
+.tab-counter,
+.shv-notif-badge,
+.period-badge,
+.data-table td,
+.custom-table td,
+.sr-kpi-val {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 768px) {
+  .search-input,
+  .select-input,
+  .form-input,
+  .form-select,
+  input[type="date"],
+  textarea {
+    font-size: 16px;
   }
 }

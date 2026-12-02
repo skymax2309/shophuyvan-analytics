@@ -119,8 +119,8 @@ describe('R27 Order Fulfillment Anti-Hardcode & Exact-Match Readback Verificatio
       'Must check if readback failed before displaying success toast'
     );
     assert.ok(
-      moduleJs.includes('(Đã đối soát ghi D1)'),
-      'Must explicitly indicate D1 verification in success toast'
+      moduleJs.includes('Chuẩn bị hàng thành công. Mã vận đơn:'),
+      'Must explicitly indicate verified tracking number in success toast'
     );
   });
 
@@ -345,7 +345,7 @@ describe('R27 Order Fulfillment Anti-Hardcode & Exact-Match Readback Verificatio
     assert.strictEqual(hydrated, true, 'Must hydrate when D1 tracking matches exactly');
 
     // Verify: must have success toast
-    const hasSuccessToast = toasts.some(t => t.includes('Chuẩn bị hàng thành công') && t.includes('Đã đối soát ghi D1'));
+    const hasSuccessToast = toasts.some(t => t.includes('Chuẩn bị hàng thành công') && t.includes('Mã vận đơn:'));
     assert.strictEqual(hasSuccessToast, true, 'Must show success toast with D1 confirmation on exact match');
 
     // Verify: button is updated to completed

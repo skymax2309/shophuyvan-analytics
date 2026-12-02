@@ -274,37 +274,37 @@
     switch (status) {
       case 'CONNECTED_VERIFIED':
         if (hasSyncedOrders && syncedCount > 0) {
-          return `<span class="r35-badge r35-badge-verified">🟢 Phiên Seller Center đã xác minh (Đã nhận ${syncedCount} đơn)</span>`;
+          return `<span class="r35-badge r35-badge-verified">Phiên Seller Center đã xác minh (Đã nhận ${syncedCount} đơn)</span>`;
         }
         if (hasSyncedOrders) {
-          return '<span class="r35-badge r35-badge-verified">🟢 Phiên Seller Center đã xác minh (Đã nhận đơn từ Seller Center)</span>';
+          return '<span class="r35-badge r35-badge-verified">Phiên Seller Center đã xác minh (Đã nhận đơn từ Seller Center)</span>';
         }
-        return '<span class="r35-badge r35-badge-verified">🟢 Phiên Seller Center đã xác minh</span>';
+        return '<span class="r35-badge r35-badge-verified">Phiên Seller Center đã xác minh</span>';
       case 'MANUAL_LOGIN_REPORTED_UNVERIFIED':
         if (hasSyncedOrders) {
-          return '<span class="r35-badge r35-badge-warn">🟡 Đang chờ xác minh phiên TikTok (Đã nhận dữ liệu tạm thời)</span>';
+          return '<span class="r35-badge r35-badge-warn">Đang chờ xác minh phiên TikTok (Đã nhận dữ liệu tạm thời)</span>';
         }
-        return '<span class="r35-badge r35-badge-warn">🟡 Đang chờ xác minh phiên TikTok — chưa thể đồng bộ tự động</span>';
+        return '<span class="r35-badge r35-badge-warn">Đang chờ xác minh phiên TikTok — chưa thể đồng bộ tự động</span>';
       case 'COLLECTOR_HEARTBEAT_ONLY':
-        return '<span class="r35-badge r35-badge-warn">🟡 Máy tính có tín hiệu nhưng chưa xác minh Seller Center</span>';
+        return '<span class="r35-badge r35-badge-warn">Máy tính có tín hiệu nhưng chưa xác minh Seller Center</span>';
       case 'WAITING_USER_LOGIN':
-        return '<span class="r35-badge r35-badge-warn">🟡 Đã mở Seller Center — chờ chủ shop tự đăng nhập</span>';
+        return '<span class="r35-badge r35-badge-warn">Đã mở Seller Center — chờ chủ shop tự đăng nhập</span>';
       case 'SYNCING_READ_ONLY':
-        return '<span class="r35-badge r35-badge-verified">🔄 Đang đọc dữ liệu chỉ đọc</span>';
+        return '<span class="r35-badge r35-badge-verified">Đang đọc dữ liệu chỉ đọc</span>';
       case 'PAUSED_PC_OFFLINE':
-        return '<span class="r35-badge r35-badge-warn">⏸️ Máy tính offline (Chờ kết nối Chrome Seller Center)</span>';
+        return '<span class="r35-badge r35-badge-warn">Máy tính offline (Chờ kết nối Chrome Seller Center)</span>';
       case 'REAUTH_REQUIRED':
-        return '<span class="r35-badge r35-badge-missing">⚠️ Cần đăng nhập lại trên Seller Center</span>';
+        return '<span class="r35-badge r35-badge-missing">Cần đăng nhập lại trên Seller Center</span>';
       case 'SESSION_EXPIRED':
-        return '<span class="r35-badge r35-badge-missing">🔴 Phiên Seller Center đã hết hạn</span>';
+        return '<span class="r35-badge r35-badge-missing">Phiên Seller Center đã hết hạn</span>';
       case 'SYNC_STALE':
-        return '<span class="r35-badge r35-badge-warn">⏳ Đồng bộ chậm (&gt;24h)</span>';
+        return '<span class="r35-badge r35-badge-warn">Đồng bộ chậm (&gt;24h)</span>';
       case 'SYNC_ERROR':
         return '<span class="r35-badge r35-badge-missing">✕ Lỗi đồng bộ</span>';
       case 'DISCONNECTED':
-        return '<span class="r35-badge">⚪ Đã ngắt kết nối Seller Center</span>';
+        return '<span class="r35-badge">Đã ngắt kết nối Seller Center</span>';
       default:
-        return '<span class="r35-badge">⚪ Chưa đăng nhập Seller Center</span>';
+        return '<span class="r35-badge">Chưa đăng nhập Seller Center</span>';
     }
   }
 
@@ -314,30 +314,30 @@
     switch (status) {
       case 'CONNECTED_VERIFIED':
         return hasSyncedOrders
-          ? `${PROVIDER_LABEL} [CONNECTED] · 🟢 Đã xác minh & có đơn`
-          : `${PROVIDER_LABEL} [VERIFIED] · 🟢 Phiên Seller Center đã xác minh`;
+          ? `${PROVIDER_LABEL} [CONNECTED] · Đã xác minh & có đơn`
+          : `${PROVIDER_LABEL} [VERIFIED] · Phiên Seller Center đã xác minh`;
       case 'MANUAL_LOGIN_REPORTED_UNVERIFIED':
-        return `${PROVIDER_LABEL} [${providerState}] · 🟡 Đang chờ xác minh phiên TikTok`;
+        return `${PROVIDER_LABEL} [${providerState}] · Đang chờ xác minh phiên TikTok`;
       case 'COLLECTOR_HEARTBEAT_ONLY':
-        return `${PROVIDER_LABEL} [${providerState}] · 🟡 PC có tín hiệu — chưa xác minh Seller Center`;
+        return `${PROVIDER_LABEL} [${providerState}] · PC có tín hiệu — chưa xác minh Seller Center`;
       case 'WAITING_USER_LOGIN':
-        return `${PROVIDER_LABEL} [${providerState}] · 🟡 Đã mở Seller Center`;
+        return `${PROVIDER_LABEL} [${providerState}] · Đã mở Seller Center`;
       case 'SYNCING_READ_ONLY':
-        return `${PROVIDER_LABEL} [SYNCING] · 🔄 Đang đọc dữ liệu chỉ đọc`;
+        return `${PROVIDER_LABEL} [SYNCING] · Đang đọc dữ liệu chỉ đọc`;
       case 'PAUSED_PC_OFFLINE':
-        return `${PROVIDER_LABEL} [BLOCKED] · ⏸️ Máy tính offline`;
+        return `${PROVIDER_LABEL} [BLOCKED] · Máy tính offline`;
       case 'REAUTH_REQUIRED':
-        return `${PROVIDER_LABEL} [BLOCKED] · ⚠️ Cần đăng nhập lại Seller Center`;
+        return `${PROVIDER_LABEL} [BLOCKED] · Cần đăng nhập lại Seller Center`;
       case 'SESSION_EXPIRED':
-        return `${PROVIDER_LABEL} [BLOCKED] · 🔴 Phiên Seller Center hết hạn`;
+        return `${PROVIDER_LABEL} [BLOCKED] · Phiên Seller Center hết hạn`;
       case 'SYNC_STALE':
-        return `${PROVIDER_LABEL} [${providerState}] · ⏳ Đồng bộ Seller Center chậm (>24h)`;
+        return `${PROVIDER_LABEL} [${providerState}] · Đồng bộ Seller Center chậm (>24h)`;
       case 'SYNC_ERROR':
         return `${PROVIDER_LABEL} [BLOCKED] · ✕ Lỗi đồng bộ Seller Center`;
       case 'DISCONNECTED':
-        return `${PROVIDER_LABEL} [BLOCKED] · ⚪ Đã ngắt kết nối Seller Center`;
+        return `${PROVIDER_LABEL} [BLOCKED] · Đã ngắt kết nối Seller Center`;
       default:
-        return `${PROVIDER_LABEL} [${providerState}] · ⚪ Chưa đăng nhập Seller Center`;
+        return `${PROVIDER_LABEL} [${providerState}] · Chưa đăng nhập Seller Center`;
     }
   }
 
@@ -364,7 +364,7 @@
       const badgeEl = tr.querySelector('.tt-row-bridge-status[data-tt-bridge-shop]');
       if (!badgeEl) return;
       if (!canonicalId) {
-        badgeEl.textContent = '⚠️ Thiếu Shop ID chuẩn';
+        badgeEl.textContent = 'Thiếu Shop ID chuẩn';
         return;
       }
       const data = Object.prototype.hasOwnProperty.call(state.statusesByShopId, canonicalId)
@@ -386,7 +386,7 @@
       1. Trình duyệt web & Cloudflare Worker <strong>không tự khởi chạy Chrome cá nhân</strong> và OmiHub <strong>không thu thập mật khẩu / cookie / OTP</strong>.<br/>
       2. Tự nhập tài khoản/mật khẩu + CAPTCHA/2FA trực tiếp trên <a href="${OFFICIAL_SELLER_CENTER_URL}" target="_blank" rel="noopener noreferrer"><strong>${OFFICIAL_SELLER_CENTER_URL}</strong></a> bằng profile Chrome cô lập${profileKeyText ? ` (<code>${profileKeyText}</code>)` : ''}:<br/>
       <pre style="background:#0f172a;color:#f8fafc;padding:8px;border-radius:4px;overflow-x:auto;margin:6px 0;">google-chrome / chrome.exe ${argsText}</pre>
-      3. Sau khi đăng nhập xong trên Chrome, xác minh phiên & đồng bộ đơn tự động qua <strong>${PROVIDER_LABEL}</strong> (OmiHub Core / D1):<br/>
+      3. Sau khi đăng nhập xong trên Chrome, xác minh phiên và đồng bộ đơn tự động qua <strong>${PROVIDER_LABEL}</strong>:<br/>
       <div style="margin:6px 0;padding:8px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:4px;color:#0f172a;">
         Shop ID đang kết nối: <code>${safeShopArg}</code> · Trạng thái mục tiêu: <code>VERIFIED</code> → <code>CONNECTED</code>.
       </div>
@@ -419,13 +419,13 @@
         <div class="r35-card" style="border-left:4px solid #64748b;">
           <div class="r35-header-bar">
             <div>
-              <h3 style="margin:0;font-size:16px;color:#0f172a;">🎵 ${PROVIDER_LABEL}</h3>
+              <h3 style="margin:0;font-size:16px;color:#0f172a;">${PROVIDER_LABEL}</h3>
               <div style="font-size:12.5px;color:#64748b;margin-top:4px;">
                 Vui lòng đăng nhập tài khoản nhân viên / Chủ sở hữu OmiHub để xem đúng Shop ID TikTok và thực hiện kết nối Seller Center chính thức.
               </div>
             </div>
             <button type="button" id="r35-btn-bridge-staff-login" class="r35-btn r35-btn-primary" onclick="window.openOmihubStaffLoginModal && window.openOmihubStaffLoginModal()">
-              🔑 Đăng nhập OmiHub để thao tác
+              Đăng nhập OmiHub để thao tác
             </button>
           </div>
         </div>
@@ -439,7 +439,7 @@
         <div class="r35-card" style="border-left:4px solid #0f172a;">
           <div class="r35-header-bar">
             <div>
-              <h3 style="margin:0;font-size:16px;color:#0f172a;">🎵 ${PROVIDER_LABEL}</h3>
+              <h3 style="margin:0;font-size:16px;color:#0f172a;">${PROVIDER_LABEL}</h3>
               <div style="font-size:12.5px;color:#64748b;margin-top:4px;">
                 Chưa có gian hàng TikTok Shop nào được phân quyền trong danh sách shop hiện tại.
               </div>
@@ -484,28 +484,28 @@
     const progressBannerHtml = getProgressBannerHtml(state.shopId);
 
     const sessionLaneBadgeHtml = sessionVerified
-      ? '<span id="r35-session-verified-badge" class="r35-badge r35-badge-verified" data-session-verified="true">🟢 Phiên đã xác minh</span>'
+      ? '<span id="r35-session-verified-badge" class="r35-badge r35-badge-verified" data-session-verified="true">Phiên đã xác minh</span>'
       : status === 'WAITING_USER_LOGIN' || status === 'MANUAL_LOGIN_REPORTED_UNVERIFIED' || status === 'COLLECTOR_HEARTBEAT_ONLY'
-        ? '<span id="r35-session-verified-badge" class="r35-badge r35-badge-warn" data-session-verified="false">🟡 Chưa xác minh phiên</span>'
+        ? '<span id="r35-session-verified-badge" class="r35-badge r35-badge-warn" data-session-verified="false">Chưa xác minh phiên</span>'
         : status === 'REAUTH_REQUIRED' || status === 'SESSION_EXPIRED' || status === 'SYNC_ERROR'
-          ? '<span id="r35-session-verified-badge" class="r35-badge r35-badge-missing" data-session-verified="false">🔴 Cần đăng nhập lại</span>'
-          : '<span id="r35-session-verified-badge" class="r35-badge" data-session-verified="false">⚪ Chưa đăng nhập</span>';
+          ? '<span id="r35-session-verified-badge" class="r35-badge r35-badge-missing" data-session-verified="false">Cần đăng nhập lại</span>'
+          : '<span id="r35-session-verified-badge" class="r35-badge" data-session-verified="false">Chưa đăng nhập</span>';
 
     const dataLaneBadgeHtml = dataSynced
-      ? `<span id="r35-data-synced-badge" class="r35-badge r35-badge-verified" data-data-synced="true">🟢 Đã đồng bộ (${syncedCount} đơn)</span>`
+      ? `<span id="r35-data-synced-badge" class="r35-badge r35-badge-verified" data-data-synced="true">Đã đồng bộ (${syncedCount} đơn)</span>`
       : sessionVerified
-        ? '<span id="r35-data-synced-badge" class="r35-badge r35-badge-warn" data-data-synced="false">🟡 Đã xác minh — chưa đồng bộ</span>'
+        ? '<span id="r35-data-synced-badge" class="r35-badge r35-badge-warn" data-data-synced="false">Đã xác minh — chưa đồng bộ</span>'
         : hasPriorSynced
-          ? `<span id="r35-data-synced-badge" class="r35-badge r35-badge-warn" data-data-synced="false" data-has-synced-data="true">⚠️ Giữ nguyên ${syncedCount} đơn gần nhất</span>`
-          : '<span id="r35-data-synced-badge" class="r35-badge" data-data-synced="false">⚪ Chưa đồng bộ</span>';
+          ? `<span id="r35-data-synced-badge" class="r35-badge r35-badge-warn" data-data-synced="false" data-has-synced-data="true">Giữ nguyên ${syncedCount} đơn gần nhất</span>`
+          : '<span id="r35-data-synced-badge" class="r35-badge" data-data-synced="false">Chưa đồng bộ</span>';
 
     const primaryBtnText = isBusy
-      ? '⏳ Đang mở Chrome & đồng bộ...'
+      ? 'Đang mở Chrome & đồng bộ...'
       : status === 'CONNECTED_VERIFIED'
-        ? '🔄 Mở lại Chrome & đồng bộ ngay'
+        ? 'Mở lại Chrome & đồng bộ ngay'
         : status === 'REAUTH_REQUIRED' || status === 'SESSION_EXPIRED' || status === 'SYNC_ERROR'
-          ? '🔑 Đăng nhập lại TikTok Shop'
-          : '🎵 Đăng nhập TikTok Shop';
+          ? 'Đăng nhập lại TikTok Shop'
+          : 'Đăng nhập TikTok Shop';
 
     const shopOptionsHtml = state.tiktokShops.length > 1
       ? `
@@ -537,7 +537,7 @@
         <div class="r35-header-bar">
           <div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <h3 style="margin:0;font-size:16px;color:#0f172a;">🎵 ${PROVIDER_LABEL}${activeShop ? ` — ${escapeHtml(activeShop.name)}` : ''}</h3>
+              <h3 style="margin:0;font-size:16px;color:#0f172a;">${PROVIDER_LABEL}${activeShop ? ` — ${escapeHtml(activeShop.name)}` : ''}</h3>
               ${getProviderStatePill(providerState)}
               ${getStatusBadge(status, data)}
             </div>
@@ -572,7 +572,7 @@
           </div>
           ${(data.lastError || state._lastErrorMessage) ? `
             <div style="grid-column:1/-1;color:#dc2626;font-size:12px;">
-              ⚠️ Lưu ý: ${escapeHtml(data.lastError || state._lastErrorMessage)}
+              Lưu ý: ${escapeHtml(data.lastError || state._lastErrorMessage)}
             </div>
           ` : ''}
         </div>
@@ -582,19 +582,19 @@
         <div class="r35-toolbar" style="margin-top:10px;">
           ${isIos ? `
             <div id="r35-mobile-collector-notice" style="flex:1 1 100%;font-size:12.5px;color:${offlineWarning ? '#92400e' : '#065f46'};background:${offlineWarning ? '#fffbeb' : '#ecfdf5'};border:1px solid ${offlineWarning ? '#fde68a' : '#a7f3d0'};padding:10px 12px;border-radius:6px;line-height:1.45;">
-              📱 <strong>Chế độ iPhone / Di động:</strong> ${offlineWarning
+              <strong>Chế độ iPhone / Di động:</strong> ${offlineWarning
                 ? 'Phiên trình duyệt trên điện thoại gửi lệnh qua Cloud Worker tới Chrome máy tính.'
                 : 'Máy tính đang trực tuyến — có thể <strong>Đồng bộ SP</strong> &amp; <strong>Đẩy tồn kho TikTok</strong> trực tiếp từ iPhone.'}
-              <br/>• Heartbeat máy tính gần nhất: <strong>${escapeHtml(heartbeatTimeText)}</strong>${offlineWarning ? ' · ⚠️ <strong>Cảnh báo máy tính đang offline hoặc cần xác minh phiên.</strong>' : ' · 🟢 <strong>Sẵn sàng nhận lệnh từ xa</strong>'}
+              <br/>• Heartbeat máy tính gần nhất: <strong>${escapeHtml(heartbeatTimeText)}</strong>${offlineWarning ? ' · <strong>Cảnh báo máy tính đang offline hoặc cần xác minh phiên.</strong>' : ' · <strong>Sẵn sàng nhận lệnh từ xa</strong>'}
             </div>
             <button type="button" id="r35-btn-bridge-sync-catalog-mobile" data-shop-id="${escapeHtml(state.shopId)}" class="r35-btn r35-btn-primary" onclick="window.OmiHubTikTokBridge.syncShopCatalog(this.getAttribute('data-shop-id'))">
-              📦 Đồng bộ SP TikTok
+              Đồng bộ SP TikTok
             </button>
             <button type="button" id="r35-btn-bridge-push-stock-mobile" data-shop-id="${escapeHtml(state.shopId)}" class="r35-btn r35-btn-primary" onclick="window.OmiHubTikTokBridge.pushStockRemote(this.getAttribute('data-shop-id'))">
-              🚀 Đẩy tồn kho TikTok
+              Đẩy tồn kho TikTok
             </button>
             <button type="button" id="r35-btn-bridge-verify-mobile" data-shop-id="${escapeHtml(state.shopId)}" class="r35-btn" onclick="window.OmiHubTikTokBridge.verifySessionRemote(this.getAttribute('data-shop-id'))">
-              🔍 Kiểm tra phiên PC
+              Kiểm tra phiên PC
             </button>
             <a href="${OFFICIAL_SELLER_CENTER_URL}" id="r35-link-official-seller-center-mobile" target="_blank" rel="noopener noreferrer" class="r35-btn" style="text-decoration:none;display:inline-flex;align-items:center;">
               Mở Seller Center chính thức ↗
@@ -610,10 +610,10 @@
               ${primaryBtnText}
             </button>
             <button type="button" id="r35-btn-bridge-sync-catalog" data-shop-id="${escapeHtml(state.shopId)}" class="r35-btn" onclick="(function(sid){ if(window.OmiHubShopCatalogSync&&window.OmiHubShopCatalogSync.syncShopCatalog){window.OmiHubShopCatalogSync.syncShopCatalog('tiktok',sid);}else if(window.OmiHubWarehouseInventory&&window.OmiHubWarehouseInventory.syncShopCatalog){window.OmiHubWarehouseInventory.syncShopCatalog('tiktok',sid);}else{window.OmiHubTikTokBridge.syncShopCatalog(sid);} })(this.getAttribute('data-shop-id'))">
-              📦 Đồng bộ sản phẩm
+              Đồng bộ sản phẩm
             </button>
             <button type="button" id="r35-btn-bridge-push-stock" data-shop-id="${escapeHtml(state.shopId)}" class="r35-btn" onclick="window.OmiHubTikTokBridge.pushStockRemote(this.getAttribute('data-shop-id'))">
-              🚀 Đẩy tồn kho TikTok
+              Đẩy tồn kho TikTok
             </button>
             <button type="button" id="r35-btn-bridge-reauth" class="r35-btn" onclick="window.OmiHubTikTokBridge.reauth()">
               Đăng nhập lại
@@ -626,10 +626,10 @@
 
         ${!isIos ? `
           <details id="r35-tiktok-diagnostics-details" style="margin-top:10px;padding:8px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;">
-            <summary style="cursor:pointer;font-weight:600;color:#475569;user-select:none;">🛠️ Chẩn đoán kỹ thuật &amp; thao tác thủ công (Tùy chọn)</summary>
+            <summary style="cursor:pointer;font-weight:600;color:#475569;user-select:none;">Chẩn đoán kỹ thuật &amp; thao tác thủ công (Tùy chọn)</summary>
             <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
               <div style="color:#64748b;">
-                Profile cô lập: <code>${escapeHtml(data.profileKey || 'Chưa khởi tạo')}</code> · Nguồn: <code id="r35-bridge-source-mode">${escapeHtml(data.sourceMode || 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT')}</code> · Local Launcher: <code>${escapeHtml(getLocalBridgeBase())}</code> (${state._localBridgeOnline === true ? '🟢 Online' : state._localBridgeOnline === false ? '⏸️ Offline' : 'Chưa kiểm tra'})
+                Profile cô lập: <code>${escapeHtml(data.profileKey || 'Chưa khởi tạo')}</code> · Nguồn: <code id="r35-bridge-source-mode">${escapeHtml(data.sourceMode || 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT')}</code> · Local Launcher: <code>${escapeHtml(getLocalBridgeBase())}</code> (${state._localBridgeOnline === true ? 'Online' : state._localBridgeOnline === false ? 'Offline' : 'Chưa kiểm tra'})
               </div>
               <div class="r35-toolbar">
                 <a href="${OFFICIAL_SELLER_CENTER_URL}" id="r35-link-official-seller-center" target="_blank" rel="noopener noreferrer" class="r35-btn" style="text-decoration:none;display:inline-flex;align-items:center;">
@@ -748,7 +748,7 @@
           ...(type === 'SYNC_CATALOG' && Number.isInteger(opts.maxPages) ? { maxPages: opts.maxPages } : {}),
         };
 
-    setProgressState(sid, 'info', 'REMOTE_QUEUED', '⏳ Đang gửi lệnh tới cầu nối máy tính qua Cloud Worker...');
+    setProgressState(sid, 'info', 'REMOTE_QUEUED', 'Đang gửi lệnh tới cầu nối máy tính qua Cloud Worker...');
     let enqRes;
     try {
       enqRes = await apiRequest('POST', enqueueUrl, { body });
@@ -761,7 +761,7 @@
       if (!enqRes || enqRes.status === 404 || enqRes.status === 0) {
         return { ok: false, enqueueFailed: true, state: 'DEGRADED', code: errCode, message: errMsg };
       }
-      setProgressState(sid, 'error', 'ERROR', `⚠️ ${errMsg}`);
+      setProgressState(sid, 'error', 'ERROR', `${errMsg}`);
       notifyToast(errMsg);
       return { ok: false, state: 'ERROR', code: errCode, message: errMsg };
     }
@@ -769,7 +769,7 @@
     const d = enqRes.json.data;
     if (isPush && (!d.command || d.targetCount === 0)) {
       const msg = d.message || 'Chưa có SKU TikTok nào được kích hoạt liên kết để đẩy tồn kho.';
-      setProgressState(sid, 'warn', 'NO_TARGETS', `⚠️ ${msg}`);
+      setProgressState(sid, 'warn', 'NO_TARGETS', `${msg}`);
       notifyToast(msg);
       return { ok: false, state: 'NO_TARGETS', code: 'NO_TARGETS', pushedCount: 0, skippedUnchangedCount: 0, failedCount: 0, message: msg };
     }
@@ -791,8 +791,8 @@
           'info',
           `REMOTE_${cmd.status}`,
           cmd.status === 'RUNNING'
-            ? `🔄 Máy tính đang thực hiện ${cmdLabel}...`
-            : `⏳ Đã xếp hàng lệnh ${cmdLabel} — đang chờ cầu nối máy tính nhận xử lý...`
+            ? `Máy tính đang thực hiện ${cmdLabel}...`
+            : `Đã xếp hàng lệnh ${cmdLabel} — đang chờ cầu nối máy tính nhận xử lý...`
         );
       }
       await delayMs(pollEveryMs);
@@ -807,7 +807,7 @@
 
     if (!cmd || cmd.status === 'QUEUED' || cmd.status === 'RUNNING') {
       const msg = 'Máy tính chưa phản hồi trong 90 giây. Hãy kiểm tra máy tính đang bật và cầu nối Chrome cục bộ (:19510) đang chạy.';
-      setProgressState(sid, 'warn', 'REMOTE_COMMAND_TIMEOUT', `⚠️ ${msg}`);
+      setProgressState(sid, 'warn', 'REMOTE_COMMAND_TIMEOUT', `${msg}`);
       notifyToast(msg);
       return {
         ok: false,
@@ -831,7 +831,7 @@
     const resObj = cmd.result || {};
     if (cmd.status === 'REAUTH_REQUIRED') {
       const msg = cmd.errorMessage || 'Phiên TikTok Seller Center trên máy tính cần đăng nhập lại hoặc xác minh CAPTCHA.';
-      setProgressState(sid, 'error', 'REAUTH_REQUIRED', `🔐 ${msg}`);
+      setProgressState(sid, 'error', 'REAUTH_REQUIRED', `${msg}`);
       notifyToast(msg);
       return {
         ok: false,
@@ -850,7 +850,7 @@
 
     if (cmd.status === 'FAILED') {
       const msg = cmd.errorMessage || resObj.message || `Không thể ${cmdLabel} lúc này.`;
-      setProgressState(sid, 'error', 'ERROR', `⚠️ ${msg}`);
+      setProgressState(sid, 'error', 'ERROR', `${msg}`);
       notifyToast(msg);
       return {
         ok: false,
@@ -875,10 +875,10 @@
     const okMsg =
       resObj.message ||
       (isPush
-        ? `🟢 Đã đẩy tồn TikTok xong (${Number(resObj.pushedCount || 0)} cập nhật, ${Number(resObj.skippedUnchangedCount || 0)} khớp sẵn).`
+        ? `Đã đẩy tồn TikTok xong (${Number(resObj.pushedCount || 0)} cập nhật, ${Number(resObj.skippedUnchangedCount || 0)} khớp sẵn).`
         : type === 'SYNC_CATALOG'
-          ? `🟢 Đồng bộ danh mục TikTok hoàn tất (${Number(resObj.variantsSynced || 0)} biến thể, cập nhật ${changedVal}, bỏ qua ${skippedVal}).`
-          : '🟢 Đã xác minh phiên TikTok Seller Center trên máy tính.');
+          ? `Đồng bộ danh mục TikTok hoàn tất (${Number(resObj.variantsSynced || 0)} biến thể, cập nhật ${changedVal}, bỏ qua ${skippedVal}).`
+          : 'Đã xác minh phiên TikTok Seller Center trên máy tính.');
     setProgressState(sid, 'ok', 'COMPLETED', okMsg);
     notifyToast(okMsg);
     return {
@@ -996,7 +996,7 @@
     },
 
     openShopCsv: async function () {
-      notifyToast('ℹ️ TikTok Shop dùng đồng bộ trực tiếp từ Seller Center (NO API) — đã ngừng nhập CSV thủ công.');
+      notifyToast('TikTok Shop dùng đồng bộ trực tiếp từ Seller Center (NO API) — đã ngừng nhập CSV thủ công.');
       return { ok: false, retired: true };
     },
 
@@ -1028,7 +1028,7 @@
       const options = opts || {};
       const isReauth = Boolean(options.isReauth);
       if (!sid) {
-        notifyToast('⚠️ Chưa chọn gian hàng TikTok Shop hợp lệ.');
+        notifyToast('Chưa chọn gian hàng TikTok Shop hợp lệ.');
         return { ok: false, status: 400, data: null, error: 'Chưa chọn gian hàng TikTok Shop hợp lệ.' };
       }
       state.shopId = sid;
@@ -1038,7 +1038,7 @@
           shopId: sid,
           action: isReauth ? 'reauth' : 'connect',
         }).catch(() => {});
-        notifyToast('ℹ️ Đang mở hoặc đồng bộ TikTok Shop — đang chuyển tới cửa sổ Chrome của shop.');
+        notifyToast('Đang mở hoặc đồng bộ TikTok Shop — đang chuyển tới cửa sổ Chrome của shop.');
         return state._inFlightByShopId[sid];
       }
 
@@ -1049,8 +1049,8 @@
             'info',
             'OPENING_PROFILE',
             isReauth
-              ? '⏳ Đang chuyển sang chế độ đăng nhập lại & mở hồ sơ Chrome riêng của shop...'
-              : '⏳ Đang khởi tạo & mở hồ sơ Chrome riêng cho TikTok Shop...'
+              ? 'Đang chuyển sang chế độ đăng nhập lại & mở hồ sơ Chrome riêng của shop...'
+              : 'Đang khởi tạo & mở hồ sơ Chrome riêng cho TikTok Shop...'
           );
 
           const endpoint = isReauth
@@ -1066,7 +1066,7 @@
               (serverRes.json && serverRes.json.error && serverRes.json.error.message) ||
               `Lỗi khởi tạo kết nối TikTok Shop (HTTP ${serverRes.status || 0})`;
             state._lastErrorMessage = errMsg;
-            setProgressState(sid, 'error', 'ERROR', `⚠️ ${errMsg}`);
+            setProgressState(sid, 'error', 'ERROR', `${errMsg}`);
             notifyToast(errMsg);
             return { ok: false, status: serverRes.status || 0, data: null, error: errMsg };
           }
@@ -1106,7 +1106,7 @@
               sid,
               'warn',
               'LOCAL_BRIDGE_OFFLINE',
-              '⏸️ Trình kết nối Chrome cục bộ chưa chạy (127.0.0.1:19510). Hãy chạy ops/dev/start-tiktok-local-bridge.ps1 để bật mở hồ sơ Chrome riêng một chạm.'
+              'Trình kết nối Chrome cục bộ chưa chạy (127.0.0.1:19510). Hãy chạy ops/dev/start-tiktok-local-bridge.ps1 để bật mở hồ sơ Chrome riêng một chạm.'
             );
             await loadStatus(sid);
             return {
@@ -1122,20 +1122,20 @@
           let job = localRes.json.data;
           let lastRenderedSig = '';
           const describePhase = (j) => {
-            if (!j) return '⏳ Đang xử lý...';
+            if (!j) return 'Đang xử lý...';
             switch (j.phase) {
               case 'OPENING_PROFILE':
-                return '🌐 Đang mở hồ sơ Chrome riêng của shop...';
+                return 'Đang mở hồ sơ Chrome riêng của shop...';
               case 'CHECKING_SESSION':
-                return '🔍 Đang kiểm tra phiên TikTok Seller Center...';
+                return 'Đang kiểm tra phiên TikTok Seller Center...';
               case 'WAITING_USER_LOGIN':
-                return '🟡 Đã mở Seller Center trên Chrome riêng — chờ chủ shop tự đăng nhập (hệ thống tự xác minh ngay sau khi xong)...';
+                return 'Đã mở Seller Center trên Chrome riêng — chờ chủ shop tự đăng nhập (hệ thống tự xác minh ngay sau khi xong)...';
               case 'VERIFYING_IDENTITY':
-                return '✅ Đã nhận diện phiên đăng nhập — đang xác minh đúng Shop ID...';
+                return 'Đã nhận diện phiên đăng nhập — đang xác minh đúng Shop ID...';
               case 'SYNCING_ORDERS':
-                return '🔄 Đã xác minh shop — đang đồng bộ đơn hàng chỉ đọc từ Seller Center...';
+                return 'Đã xác minh shop — đang đồng bộ đơn hàng chỉ đọc từ Seller Center...';
               default:
-                return `⏳ Trạng thái: ${j.phase || 'đang xử lý'}`;
+                return `Trạng thái: ${j.phase || 'đang xử lý'}`;
             }
           };
 
@@ -1191,7 +1191,7 @@
 
           if (job.phase === 'SYNC_READY' && job.commitPayload) {
             const cp = job.commitPayload;
-            setProgressState(sid, 'info', 'SYNCING_ORDERS', '🔄 Đang xác thực chứng thực & lưu đơn hàng vào OmiHub D1...');
+            setProgressState(sid, 'info', 'SYNCING_ORDERS', 'Đang xác thực chứng thực & lưu đơn hàng vào hệ thống...');
 
             const attestRes = await apiRequest('POST', '/api/v1/channels/tiktok/bridge/attest-seller-center', {
               body: {
@@ -1216,7 +1216,7 @@
                 body: { shopId: sid, errorCode: errCode, errorMessage: errMsg, hostLabel: cp.hostLabel },
               }).catch(() => {});
               await loadStatus(sid);
-              setProgressState(sid, 'error', 'ERROR', `⚠️ Xác minh shop thất bại: ${errMsg}`);
+              setProgressState(sid, 'error', 'ERROR', `Xác minh shop thất bại: ${errMsg}`);
               return { ok: false, status: attestRes.status || 400, data: state.statusesByShopId[sid], error: errMsg };
             }
 
@@ -1247,7 +1247,7 @@
                   body: { shopId: sid, errorCode: errCode, errorMessage: errMsg, hostLabel: cp.hostLabel },
                 }).catch(() => {});
                 await loadStatus(sid);
-                setProgressState(sid, 'error', 'ERROR', `⚠️ Lỗi đồng bộ đơn: ${errMsg}`);
+                setProgressState(sid, 'error', 'ERROR', `Lỗi đồng bộ đơn: ${errMsg}`);
                 return { ok: false, status: syncRes.status || 500, data: state.statusesByShopId[sid], error: errMsg };
               }
               const sd = (syncRes.json && syncRes.json.data) || {};
@@ -1267,8 +1267,8 @@
             }
             const readyData = state.statusesByShopId[sid] || null;
             const summaryMsg = totalIngested > 0 || totalDuplicate > 0
-              ? `🟢 Đã kết nối & đồng bộ xong (${totalIngested} đơn mới, ${totalDuplicate} đơn không đổi).`
-              : '🟢 Phiên Seller Center đã xác minh thành công (chưa có đơn mới trong kỳ đọc).';
+              ? `Đã kết nối & đồng bộ xong (${totalIngested} đơn mới, ${totalDuplicate} đơn không đổi).`
+              : 'Phiên Seller Center đã xác minh thành công (chưa có đơn mới trong kỳ đọc).';
             setProgressState(sid, 'ok', 'CONNECTED', summaryMsg);
             notifyToast(summaryMsg);
             return {
@@ -1293,7 +1293,7 @@
               },
             }).catch(() => {});
             await loadStatus(sid);
-            const msg = job.errorMessage || '⚠️ Phát hiện CAPTCHA/xác minh bảo mật trên Seller Center — vui lòng xử lý trực tiếp trên Chrome.';
+            const msg = job.errorMessage || 'Phát hiện CAPTCHA/xác minh bảo mật trên Seller Center — vui lòng xử lý trực tiếp trên Chrome.';
             setProgressState(sid, 'error', 'CAPTCHA_REQUIRED', msg);
             notifyToast(msg);
             return { ok: false, blocked: true, reason: 'CAPTCHA_REQUIRED', status: 200, data: state.statusesByShopId[sid], error: msg };
@@ -1309,7 +1309,7 @@
               },
             }).catch(() => {});
             await loadStatus(sid);
-            const msg = job.errorMessage || '⛔ Sai tài khoản TikTok Seller Center cho Shop ID này.';
+            const msg = job.errorMessage || 'Sai tài khoản TikTok Seller Center cho Shop ID này.';
             setProgressState(sid, 'error', 'WRONG_SHOP', msg);
             notifyToast(msg);
             return { ok: false, blocked: true, reason: 'SHOP_IDENTITY_MISMATCH', status: 200, data: state.statusesByShopId[sid], error: msg };
@@ -1326,13 +1326,13 @@
             },
           }).catch(() => {});
           await loadStatus(sid);
-          setProgressState(sid, 'error', 'ERROR', `⚠️ ${errMsg}`);
-          notifyToast(`⚠️ ${errMsg}`);
+          setProgressState(sid, 'error', 'ERROR', `${errMsg}`);
+          notifyToast(`${errMsg}`);
           return { ok: false, status: 500, data: state.statusesByShopId[sid], error: errMsg };
         } catch (err) {
           const errMsg = (err && err.message) || 'Không thể kết nối máy chủ OmiHub';
           state._lastErrorMessage = errMsg;
-          setProgressState(sid, 'error', 'ERROR', `⚠️ ${errMsg}`);
+          setProgressState(sid, 'error', 'ERROR', `${errMsg}`);
           notifyToast(errMsg);
           return { ok: false, status: 0, data: null, error: errMsg };
         } finally {
@@ -1353,7 +1353,7 @@
     verifySession: async function (explicitShopId) {
       const sid = String(explicitShopId || state.shopId || '').trim();
       if (!sid) {
-        notifyToast('⚠️ Chưa chọn gian hàng TikTok Shop hợp lệ.');
+        notifyToast('Chưa chọn gian hàng TikTok Shop hợp lệ.');
         return { ok: false, status: 400, data: null, error: 'Chưa chọn gian hàng TikTok Shop hợp lệ.' };
       }
       try {
@@ -1364,14 +1364,14 @@
           const d = res.json.data;
           await loadStatus(sid);
           const msg = d.verified
-            ? '🟢 Phiên Seller Center đã được xác minh hợp lệ qua chứng thực máy chủ.'
+            ? 'Phiên Seller Center đã được xác minh hợp lệ qua chứng thực máy chủ.'
             : d.status === 'MANUAL_LOGIN_REPORTED_UNVERIFIED'
-              ? '🟡 Đang chờ xác minh phiên TikTok — chưa có chứng thực máy chủ.'
+              ? 'Đang chờ xác minh phiên TikTok — chưa có chứng thực máy chủ.'
               : d.status === 'WAITING_USER_LOGIN'
-                ? '🟡 Đã mở Seller Center — chờ chủ shop tự đăng nhập trực tiếp.'
+                ? 'Đã mở Seller Center — chờ chủ shop tự đăng nhập trực tiếp.'
                 : d.status === 'COLLECTOR_HEARTBEAT_ONLY'
-                  ? '🟡 Máy tính có tín hiệu nhưng chưa xác minh đăng nhập Seller Center'
-                  : `🟡 Chưa xác minh được phiên Seller Center (${d.reason || d.status || 'chưa có tín hiệu'})`;
+                  ? 'Máy tính có tín hiệu nhưng chưa xác minh đăng nhập Seller Center'
+                  : `Chưa xác minh được phiên Seller Center (${d.reason || d.status || 'chưa có tín hiệu'})`;
           notifyToast(msg);
           return { ok: true, status: res.status, data: d, error: null, message: msg };
         }
@@ -1453,7 +1453,7 @@
               message: 'Không thể gửi lệnh đồng bộ qua Cloud Worker. Vui lòng thử lại.',
             };
             state._catalogSyncByShopId[sid] = enqErr;
-            setProgressState(sid, 'warn', 'DEGRADED', '⚠️ ' + enqErr.message);
+            setProgressState(sid, 'warn', 'DEGRADED', '' + enqErr.message);
             notifyToast(enqErr.message);
             return enqErr;
           }
@@ -1483,7 +1483,7 @@
               message: 'Trình kết nối Chrome cục bộ chưa hoạt động trên máy tính. Vui lòng khởi chạy công cụ kết nối cục bộ rồi thử lại.',
             };
             state._catalogSyncByShopId[sid] = out;
-            setProgressState(sid, 'warn', 'DEGRADED', '⚠️ ' + out.message);
+            setProgressState(sid, 'warn', 'DEGRADED', '' + out.message);
             return out;
           }
 
@@ -1522,7 +1522,7 @@
               message: 'Chưa cấu hình khóa đồng bộ danh mục trên trình kết nối cục bộ. Vui lòng cấu hình khóa đồng bộ trước khi chạy lại.',
             };
             state._catalogSyncByShopId[sid] = out;
-            setProgressState(sid, 'warn', 'CONFIG_REQUIRED', '⚠️ ' + out.message);
+            setProgressState(sid, 'warn', 'CONFIG_REQUIRED', '' + out.message);
             return out;
           }
 
@@ -1556,7 +1556,7 @@
               message: 'Phiên đăng nhập TikTok Seller Center đã hết hạn hoặc cần xác minh bảo mật. Vui lòng đăng nhập lại Seller Center trên Chrome rồi đồng bộ lại.',
             };
             state._catalogSyncByShopId[sid] = out;
-            setProgressState(sid, 'error', 'REAUTH_REQUIRED', '🔐 ' + out.message);
+            setProgressState(sid, 'error', 'REAUTH_REQUIRED', '' + out.message);
             return out;
           }
 
@@ -1582,7 +1582,7 @@
                 : 'Không thể đồng bộ danh mục sản phẩm TikTok Shop lúc này. Vui lòng kiểm tra kết nối Seller Center và thử lại.',
             };
             state._catalogSyncByShopId[sid] = out;
-            setProgressState(sid, 'error', out.state, '⚠️ ' + out.message);
+            setProgressState(sid, 'error', out.state, '' + out.message);
             return out;
           }
 
@@ -1610,7 +1610,7 @@
               : `Đã đồng bộ tạm ${pages} trang (${variants} biến thể, cập nhật ${changed}, bỏ qua ${skipped}) — bấm tiếp để đọc các trang còn lại.`,
           };
           state._catalogSyncByShopId[sid] = out;
-          setProgressState(sid, 'ok', out.state, '🟢 ' + out.message);
+          setProgressState(sid, 'ok', out.state, '' + out.message);
           return out;
         } catch (_) {
           const out = {
@@ -1627,7 +1627,7 @@
             message: 'Mất kết nối tới trình kết nối Chrome cục bộ khi đang đồng bộ danh mục TikTok Shop.',
           };
           state._catalogSyncByShopId[sid] = out;
-          setProgressState(sid, 'error', 'DEGRADED', '⚠️ ' + out.message);
+          setProgressState(sid, 'error', 'DEGRADED', '' + out.message);
           return out;
         } finally {
           delete state._catalogSyncInFlightByShopId[sid];
@@ -1675,7 +1675,7 @@
         state.statusesByShopId[sid] = res.json.data;
         state.bridgeData = res.json.data;
         await loadStatus(sid);
-        notifyToast('⚠️ Đã chuyển trạng thái sang CẦN ĐĂNG NHẬP LẠI Seller Center');
+        notifyToast('Đã chuyển trạng thái sang CẦN ĐĂNG NHẬP LẠI Seller Center');
       } else {
         notifyToast((res.json && res.json.error && res.json.error.message) || 'Không thể yêu cầu đăng nhập lại');
       }
@@ -1691,7 +1691,7 @@
         state.statusesByShopId[sid] = res.json.data;
         state.bridgeData = res.json.data;
         await loadStatus(sid);
-        notifyToast('📱 Đã gửi thông báo yêu cầu đăng nhập lại trên máy tính.');
+        notifyToast('Đã gửi thông báo yêu cầu đăng nhập lại trên máy tính.');
       } else {
         notifyToast((res.json && res.json.error && res.json.error.message) || 'Không thể gửi yêu cầu từ thiết bị di động');
       }
@@ -1700,12 +1700,15 @@
     disconnect: async function (explicitShopId) {
       const sid = String(explicitShopId || state.shopId || '').trim();
       if (!sid) return;
-      if (
-        typeof confirm === 'function' &&
-        !confirm('Bạn có chắc chắn muốn ngắt kết nối Seller Center Bridge? (Đơn hàng và tồn kho hiện tại sẽ không bị ảnh hưởng)')
-      ) {
+      const now = Date.now();
+      state._pendingDisconnect = state._pendingDisconnect || {};
+      const lastArm = Number(state._pendingDisconnect[sid] || 0);
+      if (!lastArm || now - lastArm > 5000) {
+        state._pendingDisconnect[sid] = now;
+        notifyToast('Nhấn Ngắt kết nối thêm lần nữa trong 5 giây để xác nhận.', 'warn');
         return;
       }
+      delete state._pendingDisconnect[sid];
       const res = await apiRequest('POST', '/api/v1/channels/tiktok/bridge/disconnect', {
         body: { shopId: sid, confirmed: true },
       });
@@ -1713,14 +1716,14 @@
         state.statusesByShopId[sid] = res.json.data;
         state.bridgeData = res.json.data;
         await loadStatus(sid);
-        notifyToast('⚪ Đã ngắt kết nối Seller Center Bridge an toàn.');
+        notifyToast('Đã ngắt kết nối Seller Center an toàn.');
       } else {
         notifyToast((res.json && res.json.error && res.json.error.message) || 'Lỗi ngắt kết nối');
       }
     },
 
     openCsvModal: function () {
-      notifyToast('ℹ️ TikTok Shop dùng đồng bộ trực tiếp từ Seller Center (NO API) — đã ngừng nhập CSV thủ công.');
+      notifyToast('TikTok Shop dùng đồng bộ trực tiếp từ Seller Center (NO API) — đã ngừng nhập CSV thủ công.');
       return { ok: false, retired: true };
     },
 
@@ -1768,7 +1771,7 @@
       const sid = String(explicitShopId || state.shopId || '').trim();
       const options = opts || {};
       if (!sid) {
-        notifyToast('⚠️ Chưa chọn gian hàng TikTok Shop hợp lệ.');
+        notifyToast('Chưa chọn gian hàng TikTok Shop hợp lệ.');
         return { ok: false, state: 'ERROR', code: 'INVALID_SHOP_ID', message: 'Chưa chọn gian hàng TikTok Shop hợp lệ.' };
       }
       if (state._remoteCmdInFlightByShopId[sid]) {
@@ -1786,7 +1789,7 @@
         const maxBatches = 20;
         for (let batchIdx = 1; batchIdx <= maxBatches; batchIdx++) {
           if (batchIdx > 1) {
-            setProgressState(sid, 'info', 'REMOTE_QUEUED', `🚀 Đang đẩy tồn kho TikTok đợt ${batchIdx}...`);
+            setProgressState(sid, 'info', 'REMOTE_QUEUED', `Đang đẩy tồn kho TikTok đợt ${batchIdx}...`);
           }
           const batchOpts = Object.assign({}, options, cursor ? { afterItemId: cursor.afterItemId, afterVariantId: cursor.afterVariantId } : {});
           lastRes = await executeRemoteCommandInternal(sid, 'PUSH_STOCK', batchOpts);
@@ -1812,7 +1815,7 @@
           }
           cursor = lastRes.nextCursor;
         }
-        const aggMsg = `🟢 Đã đẩy tồn TikTok xong (${totalPushed} cập nhật, ${totalUnchanged} đã khớp sẵn${totalFailed > 0 ? `, ${totalFailed} lỗi` : ''}).`;
+        const aggMsg = `Đã đẩy tồn TikTok xong (${totalPushed} cập nhật, ${totalUnchanged} đã khớp sẵn${totalFailed > 0 ? `, ${totalFailed} lỗi` : ''}).`;
         setProgressState(sid, 'ok', 'COMPLETED', aggMsg);
         notifyToast(aggMsg);
         return Object.assign({}, lastRes || {}, {

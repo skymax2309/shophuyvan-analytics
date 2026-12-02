@@ -2,7 +2,7 @@
  * ShopHuyVan — ShipXanh-Style Packing Video Station (genuine MediaRecorder + ZXing WASM Camera Scanner)
  *
  * Flow: bật camera -> đưa tem đơn vào khung (hoặc bắn súng USB) -> tự nhận diện Shop & Sàn & Đơn hàng
- * từ D1 -> tự động quay video có watermark thời gian thực -> quét đơn kế tiếp tự lưu đơn cũ và quay đơn mới
+ * từ hệ thống -> tự động quay video có watermark thời gian thực -> quét đơn kế tiếp tự lưu đơn cũ và quay đơn mới
  * -> upload nền lên R2 kèm xác nhận SHA-256 & byte length từ máy chủ trước khi báo thành công.
  */
 (function (global) {
@@ -505,14 +505,14 @@
 
     // ---------- Top Station Header ----------
     var chip = h('span', { class: 'shv-pr-chip', 'data-phase': 'idle', text: 'Chưa bật camera' })
-    var tabStation = h('button', { type: 'button', class: 'shv-pr-tab active', text: '🎥 Trạm quay' })
-    var tabLibrary = h('button', { type: 'button', class: 'shv-pr-tab', text: '📼 Thư viện video' })
-    var btnSound = h('button', { type: 'button', class: 'shv-pr-btn secondary', text: '🔊 Âm báo: Bật' })
-    var btnStopQr = h('button', { type: 'button', class: 'shv-pr-btn secondary', text: '🖨️ Mã dừng' })
+    var tabStation = h('button', { type: 'button', class: 'shv-pr-tab active', text: 'Trạm quay' })
+    var tabLibrary = h('button', { type: 'button', class: 'shv-pr-tab', text: 'Thư viện video' })
+    var btnSound = h('button', { type: 'button', class: 'shv-pr-btn secondary', text: 'Âm báo: Bật' })
+    var btnStopQr = h('button', { type: 'button', class: 'shv-pr-btn secondary', text: 'Mã dừng' })
 
     var modeButtons = {}
     Object.keys(VIDEO_TYPE_META).forEach(function (key) {
-      var icon = key === 'packing' ? '📦 ' : key === 'unboxing' ? '↩️ ' : '🎬 '
+      var icon = key === 'packing' ? '' : key === 'unboxing' ? '' : ''
       modeButtons[key] = h('button', {
         type: 'button',
         class: 'shv-pr-modepill' + (key === 'packing' ? ' active' : ''),
@@ -525,7 +525,7 @@
     var headerCard = h('section', { class: 'shv-pr-card' }, [
       h('div', { class: 'shv-pr-topbar' }, [
         h('div', { class: 'shv-pr-title-group' }, [
-          h('h2', { text: '🎥 Trạm Quay Đóng Gói' }),
+          h('h2', { text: 'Trạm Quay Đóng Gói' }),
           h('div', { class: 'shv-pr-tabs', role: 'tablist' }, [tabStation, tabLibrary])
         ]),
         h('div', { class: 'shv-pr-top-actions' }, [btnSound, btnStopQr, chip])
@@ -534,7 +534,7 @@
     ])
 
     // ---------- Stop Barcode Card (toggleable) ----------
-    var btnPrintStop = h('button', { type: 'button', class: 'shv-pr-btn primary-blue', text: '🖨️ In tem dừng' })
+    var btnPrintStop = h('button', { type: 'button', class: 'shv-pr-btn primary-blue', text: 'In tem dừng' })
     var btnCloseStop = h('button', { type: 'button', class: 'shv-pr-btn secondary', text: 'Đóng' })
     var stopCard = h('div', { class: 'shv-pr-stop-card' }, [
       h('strong', { text: 'Mã vạch kết thúc quay đơn hiện tại (dán cố định tại bàn đóng gói)' }),
@@ -551,13 +551,13 @@
     video.style.display = 'none'
     var canvas = h('canvas', { 'aria-label': 'Hình ảnh camera kèm watermark' })
     var emptyMsg = h('div', { class: 'shv-pr-empty' }, [
-      h('div', { style: 'font-size:32px;', text: '📷' }),
+      h('div', { style: 'font-size:32px;', text: '' }),
       h('strong', { text: 'Bấm "Bật Camera" rồi đưa tem vận đơn vào khung hình' }),
       h('div', { style: 'font-size:12.5px;color:#94a3b8;', text: 'Hệ thống tự đọc QR/Barcode, tự nhận Shop & Sàn và tự động quay.' })
     ])
     var reticle = h('div', { class: 'shv-pr-reticle' })
     var badgeEngine = h('span', { class: 'shv-pr-stage-pill', text: 'Camera tắt' })
-    var badgeAutoHint = h('span', { class: 'shv-pr-stage-pill', text: presetShopId ? 'Khoá shop: ' + presetShopId : '✨ Tự nhận Shop' })
+    var badgeAutoHint = h('span', { class: 'shv-pr-stage-pill', text: presetShopId ? 'Khoá shop: ' + presetShopId : 'Tự nhận Shop' })
     var stage = h('div', { class: 'shv-pr-stage' }, [
       canvas,
       reticle,
@@ -566,22 +566,22 @@
     ])
 
     var cameraSelect = h('select', { 'aria-label': 'Chọn camera' }, [
-      h('option', { value: '', text: '📷 Camera mặc định (Sau)' })
+      h('option', { value: '', text: 'Camera mặc định (Sau)' })
     ])
     var btnCamera = h('button', { type: 'button', class: 'shv-pr-btn', text: '▶️ Bật camera' })
-    var btnFlipCam = h('button', { type: 'button', class: 'shv-pr-btn secondary', text: '🔄 Đổi camera' })
-    var btnTorch = h('button', { type: 'button', class: 'shv-pr-btn secondary', text: '💡 Flash' })
+    var btnFlipCam = h('button', { type: 'button', class: 'shv-pr-btn secondary', text: 'Đổi camera' })
+    var btnTorch = h('button', { type: 'button', class: 'shv-pr-btn secondary', text: 'Flash' })
     btnTorch.disabled = true
 
     var autoScanBox = h('input', { type: 'checkbox', id: 'shv-pr-autoscan' })
     autoScanBox.checked = true
-    var autoScanLabel = h('label', { class: 'inline', for: 'shv-pr-autoscan' }, [autoScanBox, h('span', { text: '🔍 Tự quét QR / Mã vạch trên camera' })])
+    var autoScanLabel = h('label', { class: 'inline', for: 'shv-pr-autoscan' }, [autoScanBox, h('span', { text: 'Tự quét QR / Mã vạch trên camera' })])
     var replaceBox = h('input', { type: 'checkbox', id: 'shv-pr-replace' })
     var replaceLabel = h('label', { class: 'inline', for: 'shv-pr-replace' }, [replaceBox, h('span', { text: 'Quay đè đơn đã có video (Admin/Trưởng kho)' })])
 
     var manualInput = h('input', { type: 'text', placeholder: 'Quét hoặc nhập mã vận đơn / mã đơn', autocomplete: 'off', 'aria-label': 'Mã vận đơn hoặc mã đơn' })
     var btnStart = h('button', { type: 'button', class: 'shv-pr-btn primary-blue', text: '▶ Quay' })
-    var btnStop = h('button', { type: 'button', class: 'shv-pr-btn danger', text: '⏹ Kết thúc & Lưu' })
+    var btnStop = h('button', { type: 'button', class: 'shv-pr-btn danger', text: 'Kết thúc & Lưu' })
 
     var camPanel = h('section', { class: 'shv-pr-card' }, [
       stage,
@@ -618,10 +618,10 @@
 
     // ---------- Video Library Tab ----------
     var libraryShopSelect = h('select', { 'aria-label': 'Lọc theo gian hàng', class: 'shv-pr-shop-select' }, [
-      h('option', { value: '', text: '🏪 Tất cả gian hàng' })
+      h('option', { value: '', text: 'Tất cả gian hàng' })
     ])
     var searchInput = h('input', { type: 'text', placeholder: 'Tìm theo mã đơn / mã vận đơn', 'aria-label': 'Tìm video đóng gói' })
-    var btnSearch = h('button', { type: 'button', class: 'shv-pr-btn primary-blue', text: '🔍 Tìm video' })
+    var btnSearch = h('button', { type: 'button', class: 'shv-pr-btn primary-blue', text: 'Tìm video' })
     var btnMore = h('button', { type: 'button', class: 'shv-pr-btn secondary', text: 'Xem thêm' })
     btnMore.style.display = 'none'
     var libraryList = h('ul', { class: 'shv-pr-list' })
@@ -748,7 +748,7 @@
         return true
       })
       if (!presetShopId) {
-        libraryShopSelect.appendChild(h('option', { value: '', text: '🏪 Tất cả gian hàng (' + unique.length + ')' }))
+        libraryShopSelect.appendChild(h('option', { value: '', text: 'Tất cả gian hàng (' + unique.length + ')' }))
       }
       var seenIds = {}
       unique.forEach(function (s) {
@@ -805,18 +805,18 @@
       orderDetails.appendChild(h('div', { class: 'sub', text: meta }))
 
       var flags = []
-      if (order.status === 'CANCELLED') flags.push(h('span', { class: 'shv-pr-flag danger', text: '❌ ĐƠN ĐÃ HUỶ' }))
-      if (order.hasVideo) flags.push(h('span', { class: 'shv-pr-flag warn', text: '⚠️ ĐÃ CÓ VIDEO' }))
-      if (order.hasCombo) flags.push(h('span', { class: 'shv-pr-flag warn', text: '🧩 CÓ COMBO' }))
-      else if (order.isMultiItem) flags.push(h('span', { class: 'shv-pr-flag', text: '📦 NHIỀU MÓN (' + (order.totalQuantity || '') + ')' }))
-      if (order.warehouseStatus === 'DA_GIAO_HANG') flags.push(h('span', { class: 'shv-pr-flag warn', text: '🚚 ĐÃ GIAO HÀNG' }))
+      if (order.status === 'CANCELLED') flags.push(h('span', { class: 'shv-pr-flag danger', text: 'ĐƠN ĐÃ HUỶ' }))
+      if (order.hasVideo) flags.push(h('span', { class: 'shv-pr-flag warn', text: 'ĐÃ CÓ VIDEO' }))
+      if (order.hasCombo) flags.push(h('span', { class: 'shv-pr-flag warn', text: 'CÓ COMBO' }))
+      else if (order.isMultiItem) flags.push(h('span', { class: 'shv-pr-flag', text: 'NHIỀU MÓN (' + (order.totalQuantity || '') + ')' }))
+      if (order.warehouseStatus === 'DA_GIAO_HANG') flags.push(h('span', { class: 'shv-pr-flag warn', text: 'ĐÃ GIAO HÀNG' }))
       if (flags.length) orderDetails.appendChild(h('div', { class: 'shv-pr-order-flags' }, flags))
 
       if (optionsBanner) orderDetails.appendChild(optionsBanner)
 
       var items = order.items || []
       if (!items.length) {
-        orderDetails.appendChild(h('div', { class: 'sub', style: 'margin-top:8px;', text: 'Chưa có danh sách sản phẩm trong D1. Đối chiếu trực tiếp theo tem đơn.' }))
+        orderDetails.appendChild(h('div', { class: 'sub', style: 'margin-top:8px;', text: 'Chưa có danh sách sản phẩm trong hệ thống. Đối chiếu trực tiếp theo tem đơn.' }))
       } else {
         var ul = h('ul', { class: 'shv-pr-items' })
         items.forEach(function (it) {
@@ -1027,7 +1027,7 @@
         var current = cameraSelect.value
         cameraSelect.textContent = ''
         if (!cams.length) {
-          cameraSelect.appendChild(h('option', { value: '', text: '📷 Camera mặc định' }))
+          cameraSelect.appendChild(h('option', { value: '', text: 'Camera mặc định' }))
           return
         }
         cams.forEach(function (d, i) {
@@ -1117,11 +1117,11 @@
         state.detector = det.detector
         state.decoderEngine = det.engine
 
-        btnCamera.textContent = '⏸️ Tắt camera'
+        btnCamera.textContent = 'Tắt camera'
         btnCamera.classList.add('danger')
         setPhase('idle-ready', 'Sẵn sàng quét mã')
         if (det.detector) {
-          badgeEngine.textContent = det.engine === 'zxing-wasm' ? '🔍 ZXing WASM' : '🔍 Tự quét mã'
+          badgeEngine.textContent = det.engine === 'zxing-wasm' ? 'ZXing WASM' : 'Tự quét mã'
           setStatus('Camera đã bật — Đưa tem vận đơn vào khung để tự nhận Shop & tự động quay.', 'success')
           startCameraScanLoop()
         } else {
@@ -1238,7 +1238,7 @@
         state.lastRejectedAt = Date.now()
         beep('error')
         speakVi('Cảnh báo, đơn này đã huỷ')
-        var switchBtn = h('button', { type: 'button', class: 'shv-pr-btn danger', style: 'margin-top:8px;', text: '↩️ Chuyển sang Khui hoàn & quay đơn này' })
+        var switchBtn = h('button', { type: 'button', class: 'shv-pr-btn danger', style: 'margin-top:8px;', text: 'Chuyển sang Khui hoàn & quay đơn này' })
         switchBtn.addEventListener('click', function () {
           setVideoType('unboxing')
           handleScan(code, { source: 'manual', shopOverride: order.shopId })
@@ -1635,7 +1635,7 @@
     })
     btnSound.addEventListener('click', function () {
       state.soundEnabled = !state.soundEnabled
-      btnSound.textContent = state.soundEnabled ? '🔊 Âm báo: Bật' : '🔇 Âm báo: Tắt'
+      btnSound.textContent = state.soundEnabled ? 'Âm báo: Bật' : 'Âm báo: Tắt'
     })
     btnStopQr.addEventListener('click', function () {
       stopCard.style.display = stopCard.style.display === 'none' ? '' : 'none'

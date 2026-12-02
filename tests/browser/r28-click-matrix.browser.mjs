@@ -106,7 +106,7 @@ const ORDER_CONTROLS = [
   { id: 'O16', name: 'Toolbar: Xem hàng', find: btnText('#order-subtab-dynamic-buttons', /Xem hàng/), effect: anyOverlay },
   { id: 'O17', name: 'Toolbar: Nhặt hàng', find: btnText('#order-subtab-dynamic-buttons', /Nhặt hàng/), effect: anyOverlay },
   { id: 'O18', name: 'Toolbar: Cài đặt (thermal)', find: btnText('#order-subtab-dynamic-buttons', /Cài đặt/), effect: anyOverlay },
-  { id: 'O19', name: 'Toolbar: Lọc', find: btnText(OV, /Lọc/), effect: modalOpen('modal-order-advanced-filter') },
+  { id: 'O19', name: 'Toolbar: Bộ lọc', find: btnText(OV, /Bộ lọc/i), effect: modalOpen('modal-order-advanced-filter') },
   { id: 'O20', name: 'Checkbox Hỏa tốc', find: (p) => p.locator('#cb-filter-instant'), action: 'check', effect: async (p) => p.locator('#cb-filter-instant').isChecked() },
   {
     id: 'O21',
