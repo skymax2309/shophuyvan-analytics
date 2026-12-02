@@ -2001,6 +2001,13 @@
       notifyOrdersMobile('auth');
       return;
     }
+    const loadErrRow = document.getElementById('orders-load-error-row');
+    if (loadErrRow) {
+      if (emptyRow) emptyRow.style.display = 'none';
+      if (filterEmptyRow) filterEmptyRow.style.display = 'none';
+      notifyOrdersMobile('sync');
+      return;
+    }
 
     const hasOrders = (window.__OMIHUB_LIVE_STATE__?.orders || []).length > 0;
     if (!hasOrders) {
@@ -2610,10 +2617,21 @@
     }
 
     if (validOrders.length === 0) {
+      const loadErr = window.__OMIHUB_LIVE_STATE__ && window.__OMIHUB_LIVE_STATE__.ordersLoadError;
+      if (loadErr) {
+        renderOrdersLoadError(loadErr);
+        return;
+      }
+      document.getElementById('orders-load-error-row')?.remove();
+      clearOrdersLoadErrorBanner();
       if (emptyRow) emptyRow.style.display = 'table-row';
       if (filterEmptyRow) filterEmptyRow.style.display = 'none';
       notifyOrdersMobile('sync');
       return;
+    }
+    document.getElementById('orders-load-error-row')?.remove();
+    if (!(window.__OMIHUB_LIVE_STATE__ && window.__OMIHUB_LIVE_STATE__.ordersLoadError)) {
+      clearOrdersLoadErrorBanner();
     }
     if (emptyRow) emptyRow.style.display = 'none';
 
@@ -2711,6 +2729,12 @@
         ? `${createdDateObj.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' })} - ${createdDateObj.toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`
         : 'Chờ xác minh ngày nguồn';
       const relAge = isValidCreatedDate ? formatRelativeOrderAge(createdMs) : '';
+      const rawVariant = firstItem ? String(firstItem.variant_name || firstItem.model_name || firstItem.variation_name || '').trim() : '';
+      const variantName = rawVariant && rawVariant.toLowerCase() !== String(itemName || '').trim().toLowerCase() ? rawVariant : '';
+      const qtyHtml = Number(itemQty) > 1
+        ? `<span class="shv-ord-qty-hot">× ${escapeHtml(itemQty)}</span>`
+        : `× ${escapeHtml(itemQty)}`;
+      const hasLabelPdf = Boolean(order.label_r2_key && String(order.label_r2_key).trim()) || String(order.warehouse_status || '').toUpperCase() === 'DA_IN_DON';
 
       const actionButtonsHtml = `
         <div style="display:flex; gap:4px; justify-content:flex-end; align-items:center; flex-wrap:wrap;">
@@ -2737,8 +2761,9 @@
               ${renderSafeOrderThumbHtml(firstItem && firstItem.image_url, 18)}
             </div>
             <div>
+              ${variantName ? `<div class="shv-ord-variant-pill">${escapeHtml(variantName)}</div>` : ''}
               <div style="font-weight:600; font-size:12.5px; color:#0f172a; line-height:1.3;">${escapeHtml(itemName)}${extraItemsCount}</div>
-              <div style="font-size:11px; color:#64748b; margin-top:2px;">SKU: <span style="font-family:monospace; color:#334155;">${escapeHtml(itemSku)}</span>${itemPrice > 0 ? ` · ${itemPrice.toLocaleString('vi-VN')} đ` : ''} × ${itemQty}</div>
+              <div style="font-size:11px; color:#64748b; margin-top:2px;">SKU: <span style="font-family:monospace; color:#334155;">${escapeHtml(itemSku)}</span>${itemPrice > 0 ? ` · ${itemPrice.toLocaleString('vi-VN')} đ` : ''} ${qtyHtml}</div>
             </div>
           </div>
         </td>
@@ -2747,6 +2772,7 @@
           <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap; margin-top:4px;">
             ${expressBadge}
             <span style="font-size:10.5px; color:#475569; background:#f1f5f9; padding:1px 6px; border-radius:4px;">${escapeHtml(cls.warehouseLabel)}</span>
+            ${hasLabelPdf ? '<span class="shv-ord-label-badge">🖨️ Có phiếu</span>' : ''}
             ${hasPackVideo ? '<span style="font-size:10.5px; color:#047857; background:#ecfdf5; padding:1px 6px; border-radius:4px;">🎥 Video</span>' : ''}
           </div>
         </td>
@@ -2761,8 +2787,8 @@
           ${renderOrderTimelinePreviewCell(order)}
         </td>
         <td>
-          <div style="font-size:11.5px; font-weight:600; color:#334155;">${createdDisplay}</div>
-          <div style="font-size:11px; color:#94a3b8; margin-top:2px;">${relAge}</div>
+          <div style="font-size:12px; font-weight:700; color:#0f172a;">${escapeHtml(relAge || createdDisplay)}</div>
+          ${relAge ? `<div style="font-size:11px; color:#64748b; margin-top:2px;">${createdDisplay}</div>` : ''}
         </td>
         <td>
           <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
@@ -2884,6 +2910,92 @@
     `;
     }
     notifyOrdersMobile('auth');
+  }
+
+  function clearOrdersLoadErrorBanner() {
+    document.getElementById('orders-quota-alert-banner')?.remove();
+    document.getElementById('orders-load-error-row')?.remove();
+  }
+
+  function describeOrdersLoadError(errInfo) {
+    const status = Number(errInfo && errInfo.status ? errInfo.status : 0);
+    const code = String((errInfo && errInfo.code) || '');
+    const retryAfterSec = Number(errInfo && errInfo.retryAfterSec ? errInfo.retryAfterSec : 0);
+    const isQuota = status === 429 || status === 507 || /D1_QUOTA/i.test(code);
+    const title = isQuota
+      ? `Tạm giới hạn tải đơn hàng để bảo vệ hạn mức D1 (HTTP ${status || 429})`
+      : `Không tải được danh sách đơn hàng${status ? ` (HTTP ${status})` : ''}`;
+    const rawDetail = String((errInfo && errInfo.message) || '').trim();
+    const retryText = retryAfterSec > 0
+      ? `Thử lại sau khoảng ${retryAfterSec} giây.`
+      : (isQuota ? 'Hệ thống đang giảm tải đọc D1. Bấm Thử tải lại sau ít phút hoặc khi qua chu kỳ reset UTC+0.' : 'Kiểm tra kết nối máy chủ OmiHub rồi bấm Thử tải lại.');
+    return { isQuota, icon: isQuota ? '⏳' : '⚠️', title, detail: rawDetail, retryText };
+  }
+
+  function renderOrdersLoadError(errInfo) {
+    const desc = describeOrdersLoadError(errInfo || {});
+    const existingOrders = Array.isArray(window.__OMIHUB_LIVE_STATE__?.orders) ? window.__OMIHUB_LIVE_STATE__.orders : [];
+    const tbody = document.getElementById('orders-table-tbody');
+    const emptyRow = document.getElementById('empty-orders-row');
+    const filterEmptyRow = document.getElementById('filter-empty-orders-row');
+
+    if (existingOrders.length > 0) {
+      document.getElementById('orders-load-error-row')?.remove();
+      const view = document.getElementById('view-order-list');
+      const dataCard = view && typeof view.querySelector === 'function' ? view.querySelector('.data-card') : null;
+      let banner = document.getElementById('orders-quota-alert-banner');
+      if (!banner && view && typeof document.createElement === 'function') {
+        banner = document.createElement('div');
+        banner.id = 'orders-quota-alert-banner';
+        if (dataCard && dataCard.parentNode === view) view.insertBefore(banner, dataCard);
+        else view.appendChild(banner);
+      }
+      if (banner) {
+        banner.className = `shv-ord-alert-banner${desc.isQuota ? ' is-quota' : ''}`;
+        banner.innerHTML = `
+          <div>
+            <strong>${desc.icon} ${escapeHtml(desc.title)}</strong>
+            <div class="shv-ord-err-detail">${escapeHtml(desc.retryText)}${desc.detail ? ` (${escapeHtml(desc.detail)})` : ''}</div>
+          </div>
+          <button type="button" class="btn btn-primary" style="font-size:12px; padding:6px 12px;" onclick="retryLoadOrdersFromError()">🔄 Thử tải lại</button>
+        `;
+      }
+    } else if (tbody) {
+      ensureOrdersTimelineColumnHeader(tbody);
+      document.getElementById('orders-quota-alert-banner')?.remove();
+      if (emptyRow) emptyRow.style.display = 'none';
+      if (filterEmptyRow) filterEmptyRow.style.display = 'none';
+      Array.from(tbody.querySelectorAll('tr')).forEach((r) => {
+        if (r.id !== 'empty-orders-row' && r.id !== 'filter-empty-orders-row') r.remove();
+      });
+      const row = document.createElement('tr');
+      row.id = 'orders-load-error-row';
+      row.innerHTML = `
+        <td colspan="9" style="text-align:center; padding:34px 20px; background:${desc.isQuota ? '#fffbeb' : '#fff7ed'}; border:1px dashed ${desc.isQuota ? '#f59e0b' : '#fb923c'}; border-radius:8px;">
+          <div style="font-size:30px; margin-bottom:8px;">${desc.icon}</div>
+          <div style="font-weight:700; font-size:14.5px; color:#92400e; margin-bottom:6px;">${escapeHtml(desc.title)}</div>
+          <div style="font-size:12.5px; color:#64748b; max-width:580px; margin:0 auto 14px; line-height:1.5;">
+            ${escapeHtml(desc.retryText)}${desc.detail ? `<div class="shv-ord-err-detail">${escapeHtml(desc.detail)}</div>` : ''}
+          </div>
+          <button type="button" class="btn btn-primary" onclick="retryLoadOrdersFromError()" style="font-weight:700; padding:7px 18px;">🔄 Thử tải lại</button>
+        </td>
+      `;
+      tbody.appendChild(row);
+    }
+    notifyOrdersMobile('sync');
+  }
+
+  async function retryLoadOrdersFromError() {
+    if (window.OmiHubOrderPeriodHistory && typeof window.OmiHubOrderPeriodHistory.selectPeriod === 'function') {
+      const pState = typeof window.OmiHubOrderPeriodHistory.getPaginationState === 'function'
+        ? window.OmiHubOrderPeriodHistory.getPaginationState()
+        : { scope: 'current_month', month: '' };
+      return window.OmiHubOrderPeriodHistory.selectPeriod(pState.scope || 'current_month', pState.month || '', { force: true });
+    }
+    if (typeof window.hydrateFromLiveApi === 'function') {
+      return window.hydrateFromLiveApi({ includeOrders: true });
+    }
+    return null;
   }
 
   // 14. DYNAMIC MODAL MOUNTER (EXTRACTS 7 MODALS OUT OF DASHBOARD.HTML)
@@ -3397,6 +3509,9 @@
   window.renderOrdersTable = renderOrdersTable;
   window.updateOrderTabCounters = updateOrderTabCounters;
   window.renderOrdersAuthNotice = renderOrdersAuthNotice;
+  window.renderOrdersLoadError = renderOrdersLoadError;
+  window.clearOrdersLoadErrorBanner = clearOrdersLoadErrorBanner;
+  window.retryLoadOrdersFromError = retryLoadOrdersFromError;
   window.mountOrderFulfillmentModals = mountOrderFulfillmentModals;
   window.openModalPrepareOrders = openModalPrepareOrders;
   window.openSingleOrderPrint = openSingleOrderPrint;

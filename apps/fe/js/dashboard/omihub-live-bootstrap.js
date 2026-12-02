@@ -804,14 +804,30 @@
         ? window.OmiHubOrderPeriodHistory.getActiveQuery()
         : { scope: 'current_month', page: 1, limit: 100 };
 
+      var safeReq = function (promise) {
+        return Promise.resolve(promise).catch(function (err) {
+          return {
+            ok: false,
+            status: 0,
+            rejected: true,
+            json: {
+              error: {
+                code: 'NETWORK_ERROR',
+                message: (err && err.message) ? String(err.message) : 'Lỗi kết nối mạng',
+              },
+            },
+          };
+        });
+      };
+
       var reqPromises = [
-        apiRequest('GET', '/health'),
-        isViewAllowed('view-sales-statistics') ? apiRequest('GET', '/api/v1/dashboard/stats') : Promise.resolve({ ok: false, skipped: true }),
+        safeReq(apiRequest('GET', '/health')),
+        isViewAllowed('view-sales-statistics') ? safeReq(apiRequest('GET', '/api/v1/dashboard/stats')) : Promise.resolve({ ok: false, skipped: true }),
         (isViewAllowed('view-shop-list') || isViewAllowed('view-order-list') || isViewAllowed('view-sales-statistics'))
-          ? apiRequest('GET', '/api/v1/shops')
+          ? safeReq(apiRequest('GET', '/api/v1/shops'))
           : Promise.resolve({ ok: false, skipped: true }),
-        shouldFetchOrders ? apiRequest('GET', '/api/v1/orders', { query: periodQuery }) : Promise.resolve({ ok: false, skipped: true }),
-        isViewAllowed('view-auto-bot') ? apiRequest('GET', '/api/v1/ai/bots') : Promise.resolve({ ok: false, skipped: true }),
+        shouldFetchOrders ? safeReq(apiRequest('GET', '/api/v1/orders', { query: periodQuery })) : Promise.resolve({ ok: false, skipped: true }),
+        isViewAllowed('view-auto-bot') ? safeReq(apiRequest('GET', '/api/v1/ai/bots')) : Promise.resolve({ ok: false, skipped: true }),
       ];
 
       var results = await Promise.all(reqPromises);
@@ -956,10 +972,30 @@
       if (ordersRes.ok && Array.isArray(ordersRes.json && ordersRes.json.data)) {
         window.__OMIHUB_LIVE_STATE__.orders = ordersRes.json.data;
         window.__OMIHUB_LIVE_STATE__.ordersLoadedOnce = true;
+        window.__OMIHUB_LIVE_STATE__.ordersLoadError = null;
         if (typeof window.renderOrdersTable === 'function') window.renderOrdersTable(ordersRes.json.data);
         if (typeof window.updateOrderTabCounters === 'function') window.updateOrderTabCounters(ordersRes.json.data);
         if (window.OmiHubOrderPeriodHistory && window.OmiHubOrderPeriodHistory.refreshSummary) {
           window.OmiHubOrderPeriodHistory.refreshSummary(ordersRes.json.meta);
+        }
+      } else if (ordersRes && !ordersRes.skipped && ordersRes.status !== 401) {
+        var oJson = ordersRes.json || {};
+        var oErrObj = oJson.error && typeof oJson.error === 'object' ? oJson.error : null;
+        var retryHeader = ordersRes.headers && typeof ordersRes.headers.get === 'function' ? ordersRes.headers.get('Retry-After') : '';
+        var retrySec = Number((oErrObj && oErrObj.retryAfterSeconds) || oJson.retryAfterSeconds || retryHeader || 0) || 0;
+        var loadErrInfo = {
+          status: Number(ordersRes.status || 0),
+          code: String((oErrObj && oErrObj.code) || oJson.code || (ordersRes.status === 429 ? 'D1_QUOTA_SHED' : ordersRes.status === 507 ? 'D1_QUOTA_EXCEEDED' : Number(ordersRes.status || 0) === 0 ? 'NETWORK_ERROR' : 'ORDERS_LOAD_FAILED')),
+          message: String((oErrObj && oErrObj.message) || oJson.message || (typeof oJson.error === 'string' ? oJson.error : '') || ('HTTP ' + (ordersRes.status || 'ERROR'))),
+          retryAfterSec: retrySec > 0 ? Math.ceil(retrySec) : 0,
+          at: Date.now(),
+        };
+        window.__OMIHUB_LIVE_STATE__.ordersLoadError = loadErrInfo;
+        if (typeof window.renderOrdersLoadError === 'function') {
+          window.renderOrdersLoadError(loadErrInfo);
+        }
+        if (window.OmiHubOrdersMobile && typeof window.OmiHubOrdersMobile.sync === 'function') {
+          window.OmiHubOrdersMobile.sync();
         }
       }
 

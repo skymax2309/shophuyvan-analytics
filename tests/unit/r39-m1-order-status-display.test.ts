@@ -2090,3 +2090,652 @@ describe('Slice 2 — OmiHub Core Native Order & Status Notification Feed', () =
     }
   });
 });
+
+// --- R39 Orders UX, D1 Quota Guard & Packer Scannability (appended in owned test suite) ---
+function createInteractiveOrdersDomHarness() {
+  const elements = new Map<string, any>();
+
+  const makeEl = (tag: string, id = '') => {
+    const classes = new Set<string>();
+    const attrs: Record<string, string> = {};
+    const listeners = new Map<string, Function[]>();
+    const children: any[] = [];
+    let html = '';
+
+    const el: any = {
+      tagName: tag.toUpperCase(),
+      id,
+      style: {} as Record<string, string>,
+      value: '',
+      checked: false,
+      disabled: false,
+      parentNode: null as any,
+      parentElement: null as any,
+      children,
+      firstChild: null as any,
+      nextSibling: null as any,
+      get innerHTML() {
+        return html;
+      },
+      set innerHTML(val: string) {
+        html = String(val || '');
+      },
+      get innerText() {
+        return html;
+      },
+      set innerText(val: string) {
+        html = String(val || '');
+      },
+      get textContent() {
+        return html;
+      },
+      set textContent(val: string) {
+        html = String(val || '');
+      },
+      get className() {
+        return Array.from(classes).join(' ');
+      },
+      set className(val: string) {
+        classes.clear();
+        String(val || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c));
+      },
+      classList: {
+        add: (...c: string[]) => c.forEach((k) => classes.add(k)),
+        remove: (...c: string[]) => c.forEach((k) => classes.delete(k)),
+        toggle: (c: string, force?: boolean) => {
+          if (force === true) classes.add(c);
+          else if (force === false) classes.delete(c);
+          else if (classes.has(c)) classes.delete(c);
+          else classes.add(c);
+        },
+        contains: (c: string) => classes.has(c),
+      },
+      setAttribute: (k: string, v: string) => {
+        attrs[k] = String(v);
+        if (k === 'id') {
+          el.id = String(v);
+          elements.set(el.id, el);
+        }
+      },
+      getAttribute: (k: string) => (attrs[k] !== undefined ? attrs[k] : null),
+      addEventListener: (ev: string, fn: Function) => {
+        const list = listeners.get(ev) || [];
+        list.push(fn);
+        listeners.set(ev, list);
+      },
+      dispatchEvent: (evObj: any) => {
+        const list = listeners.get(evObj?.type) || [];
+        for (const fn of list) fn(evObj);
+      },
+      appendChild: (child: any) => {
+        child.parentNode = el;
+        child.parentElement = el;
+        children.push(child);
+        el.firstChild = children[0] || null;
+        if (child.id) elements.set(child.id, child);
+        return child;
+      },
+      insertBefore: (newNode: any, refNode: any) => {
+        newNode.parentNode = el;
+        newNode.parentElement = el;
+        const idx = refNode ? children.indexOf(refNode) : -1;
+        if (idx >= 0) children.splice(idx, 0, newNode);
+        else children.push(newNode);
+        el.firstChild = children[0] || null;
+        if (newNode.id) elements.set(newNode.id, newNode);
+        return newNode;
+      },
+      remove: () => {
+        if (el.id && elements.get(el.id) === el) elements.delete(el.id);
+        if (el.parentNode && Array.isArray(el.parentNode.children)) {
+          const i = el.parentNode.children.indexOf(el);
+          if (i >= 0) el.parentNode.children.splice(i, 1);
+          el.parentNode.firstChild = el.parentNode.children[0] || null;
+        }
+      },
+      querySelectorAll: (sel: string) => {
+        if (sel === '#orders-table-tbody tr') {
+          return tbody.children.slice();
+        }
+        return children.filter((c) => {
+          if (sel === 'tr') return c.tagName === 'TR';
+          return false;
+        });
+      },
+      querySelector: (sel: string) => {
+        if (sel === '.data-card') return dataCard;
+        if (sel === '.feature-tabs-bar') return featureTabsBar;
+        if (sel === 'thead tr') return theadRow;
+        return null;
+      },
+      closest: () => null,
+    };
+    if (id) elements.set(id, el);
+    return el;
+  };
+
+  const viewOrderList = makeEl('div', 'view-order-list');
+  const featureTabsBar = makeEl('div');
+  featureTabsBar.className = 'feature-tabs-bar';
+  const dataCard = makeEl('div');
+  dataCard.className = 'data-card';
+  const theadRow = makeEl('tr');
+  theadRow.appendChild(makeEl('th'));
+  const tbody = makeEl('tbody', 'orders-table-tbody');
+  const emptyRow = makeEl('tr', 'empty-orders-row');
+  emptyRow.style.display = 'table-row';
+  const filterEmptyRow = makeEl('tr', 'filter-empty-orders-row');
+  filterEmptyRow.style.display = 'none';
+  tbody.appendChild(emptyRow);
+  tbody.appendChild(filterEmptyRow);
+
+  viewOrderList.appendChild(featureTabsBar);
+  viewOrderList.appendChild(dataCard);
+
+  [
+    'order-tab-cnt-all',
+    'order-tab-cnt-ready',
+    'order-tab-cnt-shipping',
+    'order-tab-cnt-delivered',
+    'order-tab-cnt-completed',
+    'order-tab-cnt-cancelled',
+    'order-tab-cnt-return',
+    'sub-cnt-unpaid',
+    'sub-cnt-pending',
+    'sub-cnt-processed',
+    'sub-cnt-packed',
+    'btn-sub-unpaid',
+    'order-search-input',
+    'shv-orders-mobile-root',
+    'shv-ord-mob-top',
+    'shv-ord-mob-period-btn',
+    'shv-ord-mob-filter-btn',
+    'shv-ord-mob-instant-btn',
+    'shv-ord-mob-actions-btn',
+    'shv-ord-mob-search-input',
+    'shv-ord-mob-search-clear',
+    'shv-ord-mob-channel-pills',
+    'shv-ord-mob-main-tabs',
+    'shv-ord-mob-sub-tabs',
+    'shv-ord-mob-selection-bar',
+    'shv-ord-mob-kpi-bar',
+    'shv-ord-mob-list',
+    'shv-ord-mob-load-more',
+    'shv-ord-mob-sheets',
+  ].forEach((id) => makeEl('div', id));
+
+  const selCount = makeEl('strong', 'selected-orders-count');
+  selCount.parentElement = makeEl('span');
+
+  const docObj: any = {
+    readyState: 'complete',
+    visibilityState: 'visible',
+    activeElement: null,
+    body: {
+      getAttribute: () => 'view-order-list',
+      appendChild: () => {},
+    },
+    head: { appendChild: () => {} },
+    addEventListener: () => {},
+    getElementById: (id: string) => elements.get(id) || null,
+    querySelector: (sel: string) => {
+      if (sel === '#orders-table-tbody tr') return tbody.children[0] || null;
+      if (sel === '#orders-table-tbody thead tr') return theadRow;
+      return null;
+    },
+    querySelectorAll: (sel: string) => {
+      if (sel === '#orders-table-tbody tr') return tbody.children.slice();
+      return [];
+    },
+    createElement: (tag: string) => makeEl(tag),
+  };
+
+  return { docObj, elements, viewOrderList, tbody, emptyRow, filterEmptyRow };
+}
+
+describe('R39 Orders UX, D1 Quota Guard & Packer Scannability', () => {
+  const fulfillmentJs = fs.readFileSync(
+    path.resolve(process.cwd(), 'apps/fe/js/orders/order-fulfillment.js'),
+    'utf8'
+  );
+  const periodJs = fs.readFileSync(
+    path.resolve(process.cwd(), 'apps/fe/js/orders/order-period-history.js'),
+    'utf8'
+  );
+  const bootstrapJs = fs.readFileSync(
+    path.resolve(process.cwd(), 'apps/fe/js/dashboard/omihub-live-bootstrap.js'),
+    'utf8'
+  );
+  const desktopCss = fs.readFileSync(
+    path.resolve(process.cwd(), 'apps/fe/css/orders/order-fulfillment.css'),
+    'utf8'
+  );
+  const mobileCss = fs.readFileSync(
+    path.resolve(process.cwd(), 'apps/fe/css/r35-erp-mobile.css'),
+    'utf8'
+  );
+
+  it('TC-ORD-UX-01: 429 D1_QUOTA_SHED sets explicit error state on Desktop & Mobile instead of fake empty state, and clears cleanly on retry success', async () => {
+    const dom = createInteractiveOrdersDomHarness();
+    const toasts: string[] = [];
+    let attempt = 0;
+
+    const win: any = {
+      innerWidth: 390,
+      __OMIHUB_LIVE_STATE__: { orders: [], shops: [{ shop_id: 'sp_1', shop_name: 'Shop Huy Vân', channel: 'shopee' }] },
+      localStorage: { getItem: () => 'staff-token' },
+      showToast: (msg: string) => toasts.push(String(msg)),
+      apiRequest: async (_method: string, url: string) => {
+        if (url === '/api/v1/orders') {
+          attempt += 1;
+          if (attempt === 1) {
+            return {
+              ok: false,
+              status: 429,
+              headers: { get: (k: string) => (k === 'Retry-After' ? '120' : null) },
+              json: {
+                success: false,
+                error: { code: 'D1_QUOTA_SHED', message: 'D1 read quota at 97.33%', retryAfterSeconds: 120 },
+              },
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: {
+              success: true,
+              data: [
+                {
+                  id: 'ord_retry_1',
+                  order_sn: '261202RETRY01',
+                  channel: 'shopee',
+                  shop_id: 'sp_1',
+                  status: 'READY_TO_SHIP',
+                  warehouse_status: 'CHO_IN_DON',
+                  total_amount: 145000,
+                  payment_method: 'COD',
+                  tracking_number: 'SPXVN888999',
+                  shipping_carrier: 'SPX Express',
+                  label_r2_key: 'labels/sp_1/261202RETRY01.pdf',
+                  created_at: Date.now() - 15 * 60 * 1000,
+                  items: [{ item_name: 'Bộ 4 bánh xe dán', variant_name: 'Loại dày 4 cái - Trắng', sku: 'BX-4C-T', quantity: 2, price: 72500 }],
+                },
+              ],
+              meta: { pagination: { page: 1, limit: 200, total: 1, hasNext: false }, period: { scope: 'current_month', month: '2026-12', currentMonth: '2026-12', timezone: 'Asia/Ho_Chi_Minh' } },
+            },
+          };
+        }
+        return { ok: true, status: 200, json: { success: true, data: { currentMonth: '2026-12', currentMonthOrders: 1 } } };
+      },
+    };
+    win.window = win;
+
+    vm.runInNewContext(fulfillmentJs, {
+      window: win,
+      document: dom.docObj,
+      setTimeout,
+      clearTimeout,
+      Set,
+      Map,
+      Array,
+      Promise,
+      Number,
+      String,
+      Boolean,
+      Object,
+      Date,
+      Error,
+      encodeURIComponent,
+    });
+    vm.runInNewContext(periodJs, {
+      window: win,
+      document: dom.docObj,
+      setTimeout,
+      clearTimeout,
+      Set,
+      Map,
+      Array,
+      Promise,
+      Number,
+      String,
+      Boolean,
+      Object,
+      Date,
+      Error,
+      encodeURIComponent,
+    });
+
+    await win.OmiHubOrderPeriodHistory.selectPeriod('current_month', '');
+
+    assert.equal(win.__OMIHUB_LIVE_STATE__.ordersLoadError.status, 429);
+    assert.equal(win.__OMIHUB_LIVE_STATE__.ordersLoadError.code, 'D1_QUOTA_SHED');
+    assert.equal(win.__OMIHUB_LIVE_STATE__.ordersLoadError.retryAfterSec, 120);
+
+    // Desktop must show #orders-load-error-row and hide #empty-orders-row
+    const errRow = dom.elements.get('orders-load-error-row');
+    assert.ok(errRow, 'Desktop #orders-load-error-row must be rendered on 429');
+    assert.ok(errRow.innerHTML.includes('HTTP 429'));
+    assert.ok(errRow.innerHTML.includes('retryLoadOrdersFromError()'));
+    assert.equal(dom.emptyRow.style.display, 'none');
+
+    // applyOrderFilters must NOT wipe #orders-load-error-row back to #empty-orders-row
+    win.applyOrderFilters();
+    assert.equal(dom.emptyRow.style.display, 'none');
+
+    // Mobile must show .shv-ord-state-card.is-error instead of fake empty message
+    const mobListHtml = String(dom.elements.get('shv-ord-mob-list').innerHTML || '');
+    assert.ok(mobListHtml.includes('shv-ord-state-card is-error'));
+    assert.ok(mobListHtml.includes('HTTP 429'));
+    assert.ok(mobListHtml.includes('data-mob-action="retry-load-orders"'));
+    assert.ok(!mobListHtml.includes('Chưa có đơn hàng nào phát sinh'));
+    assert.ok(!/<table\b/i.test(mobListHtml));
+
+    // Retry via window.retryLoadOrdersFromError() clears error and renders populated rows
+    await win.retryLoadOrdersFromError();
+    assert.equal(win.__OMIHUB_LIVE_STATE__.ordersLoadError, null);
+    assert.equal(dom.elements.get('orders-load-error-row'), undefined);
+    const mobAfterRetry = String(dom.elements.get('shv-ord-mob-list').innerHTML || '');
+    assert.ok(mobAfterRetry.includes('#261202RETRY01'));
+    assert.ok(mobAfterRetry.includes('Loại dày 4 cái - Trắng'));
+    assert.ok(mobAfterRetry.includes('shv-ord-qty-hot'));
+    assert.ok(mobAfterRetry.includes('shv-ord-label-badge'));
+    assert.ok(!mobAfterRetry.includes('shv-ord-state-card is-error'));
+  });
+
+  it('TC-ORD-UX-02: omihub-live-bootstrap hydrateFromLiveApi handles network rejection, 507 D1_QUOTA_EXCEEDED, and clears cleanly on 200 OK', async () => {
+    const dom = createInteractiveOrdersDomHarness();
+    let mode: 'reject' | '507' | 'ok' = 'reject';
+    const win: any = {
+      innerWidth: 390,
+      location: { search: '', hash: '#order-list' },
+      localStorage: { getItem: () => 'staff-tok', setItem: () => {}, removeItem: () => {} },
+      __OMIHUB_AUTH_SHELL__: {
+        navigation: { allowedViews: ['view-order-list', 'view-shop-list'], defaultView: 'view-order-list' },
+        user: { role: 'ADMIN', email: 'owner@test.local' },
+      },
+      __OMIHUB_LIVE_STATE__: { orders: [], shops: [] },
+      OmiHubAdminGate: {
+        getStaffToken: () => 'staff-tok',
+        resolveApiBaseUrl: () => 'https://api.test.local',
+        clearStaffSession: () => {},
+        apiFetch: async (_base: string, _method: string, url: string) => {
+          if (url.includes('/api/v1/orders')) {
+            if (mode === 'reject') {
+              throw new Error('Failed to fetch orders');
+            }
+            if (mode === '507') {
+              return {
+                ok: false,
+                status: 507,
+                headers: new Map(),
+                json: { success: false, error: { message: 'D1 read cap exceeded' } },
+              };
+            }
+            return {
+              ok: true,
+              status: 200,
+              json: {
+                success: true,
+                data: [
+                  {
+                    id: 'ord_boot_1',
+                    order_sn: '261202BOOT01',
+                    channel: 'shopee',
+                    shop_id: 'sp_1',
+                    status: 'READY_TO_SHIP',
+                    warehouse_status: 'CHO_XAC_NHAN',
+                    total_amount: 99000,
+                    created_at: Date.now() - 60000,
+                    items: [{ item_name: 'Kệ bếp mini', sku: 'KBM-1', quantity: 1, price: 99000 }],
+                  },
+                ],
+                meta: { pagination: { page: 1, limit: 200, total: 1, hasNext: false } },
+              },
+            };
+          }
+          if (url.includes('/api/v1/shops')) {
+            return { ok: true, status: 200, json: { success: true, data: [{ shop_id: 'sp_1', shop_name: 'Shop 1', channel: 'shopee' }] } };
+          }
+          if (url.includes('/health')) {
+            return { ok: true, status: 200, json: { success: true, data: { region: 'APAC' } } };
+          }
+          return { ok: true, status: 200, json: { success: true, data: {} } };
+        },
+      },
+      addEventListener: () => {},
+      matchMedia: () => ({ matches: false }),
+      requestAnimationFrame: (cb: Function) => cb(),
+      showToast: () => {},
+    };
+    win.window = win;
+
+    const ctx = {
+      window: win,
+      document: dom.docObj,
+      location: win.location,
+      localStorage: win.localStorage,
+      URLSearchParams,
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      Set,
+      Map,
+      Array,
+      Promise,
+      Number,
+      String,
+      Boolean,
+      Object,
+      Date,
+      Error,
+      encodeURIComponent,
+      console,
+    };
+
+    vm.runInNewContext(fulfillmentJs, ctx);
+    vm.runInNewContext(periodJs, ctx);
+    vm.runInNewContext(bootstrapJs, ctx);
+
+    await win.hydrateFromLiveApi({ includeOrders: true });
+    assert.equal(win.__OMIHUB_LIVE_STATE__.ordersLoadError.code, 'NETWORK_ERROR');
+    assert.ok(dom.elements.get('orders-load-error-row'), 'Desktop must render error row on network rejection');
+    const mobRejectHtml = String(dom.elements.get('shv-ord-mob-list').innerHTML || '');
+    assert.ok(mobRejectHtml.includes('shv-ord-state-card is-error'));
+    assert.ok(!mobRejectHtml.includes('Chưa có đơn hàng nào phát sinh'));
+
+    mode = '507';
+    await win.hydrateFromLiveApi({ includeOrders: true });
+    assert.equal(win.__OMIHUB_LIVE_STATE__.ordersLoadError.status, 507);
+    assert.equal(win.__OMIHUB_LIVE_STATE__.ordersLoadError.code, 'D1_QUOTA_EXCEEDED');
+
+    mode = 'ok';
+    await win.hydrateFromLiveApi({ includeOrders: true });
+    assert.equal(win.__OMIHUB_LIVE_STATE__.ordersLoadError, null);
+    assert.equal(dom.elements.get('orders-load-error-row'), undefined);
+    assert.ok(String(dom.elements.get('shv-ord-mob-list').innerHTML || '').includes('#261202BOOT01'));
+  });
+
+  it('TC-ORD-UX-03: real selectPeriod failure after loaded orders preserves rows + shows top alert banner + mobile retry fallback avoids ReferenceError', async () => {
+    const dom = createInteractiveOrdersDomHarness();
+    const existingOrder = {
+      id: 'ord_keep_1',
+      order_sn: '261202KEEP01',
+      channel: 'tiktok',
+      shop_id: 'tt_1',
+      status: 'AWAITING_SHIPMENT',
+      warehouse_status: 'CHO_DONG_GOI',
+      total_amount: 210000,
+      tracking_number: 'JNT888111',
+      shipping_carrier: 'J&T Express',
+      created_at: Date.now() - 2 * 3600 * 1000,
+      items: [{ item_name: 'Thanh treo tường inox', variant_name: '40cm - Đen', sku: 'TTT-40-D', quantity: 3, price: 70000 }],
+    };
+    const requestedScopes: string[] = [];
+    const win: any = {
+      innerWidth: 1366,
+      __OMIHUB_LIVE_STATE__: { orders: [], shops: [{ shop_id: 'tt_1', shop_name: 'Huy Vân TikTok', channel: 'tiktok' }] },
+      localStorage: { getItem: () => 'staff-token' },
+      showToast: () => {},
+      apiRequest: async (_m: string, url: string, opts: any) => {
+        if (url === '/api/v1/orders') {
+          const sc = opts?.query?.scope || 'current_month';
+          requestedScopes.push(sc);
+          if (sc === 'history') {
+            throw new Error('Offline during history switch <img src=x onerror=alert(1)>');
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: {
+              success: true,
+              data: [existingOrder],
+              meta: { pagination: { page: 1, limit: 200, total: 1, hasNext: false }, period: { scope: sc, month: '2026-12', currentMonth: '2026-12', timezone: 'Asia/Ho_Chi_Minh' } },
+            },
+          };
+        }
+        return { ok: true, status: 200, json: { success: true, data: {} } };
+      },
+    };
+    win.window = win;
+
+    const ctx = {
+      window: win,
+      document: dom.docObj,
+      setTimeout,
+      clearTimeout,
+      Set,
+      Map,
+      Array,
+      Promise,
+      Number,
+      String,
+      Boolean,
+      Object,
+      Date,
+      Error,
+      encodeURIComponent,
+    };
+    vm.runInNewContext(fulfillmentJs, ctx);
+    vm.runInNewContext(periodJs, ctx);
+
+    await win.OmiHubOrderPeriodHistory.selectPeriod('current_month', '');
+    assert.equal(win.__OMIHUB_LIVE_STATE__.orders.length, 1);
+
+    await win.OmiHubOrderPeriodHistory.selectPeriod('history', '');
+    assert.equal(win.__OMIHUB_LIVE_STATE__.orders.length, 1, 'Existing loaded orders must stay intact');
+
+    const banner = dom.elements.get('orders-quota-alert-banner');
+    assert.ok(banner, 'Desktop banner must appear above data-card when loaded orders already exist');
+    assert.ok(!banner.innerHTML.includes('<img src=x'), 'Error message must be HTML-escaped in banner');
+    assert.equal(dom.elements.get('orders-load-error-row'), undefined, 'Must not replace existing order rows');
+
+    const mobHtml = String(dom.elements.get('shv-ord-mob-list').innerHTML || '');
+    assert.ok(mobHtml.includes('shv-ord-mob-err-banner'));
+    assert.ok(!mobHtml.includes('<img src=x'));
+    assert.ok(mobHtml.includes('#261202KEEP01'));
+
+    // Test mobile fallback handler with window.retryLoadOrdersFromError explicitly removed
+    win.retryLoadOrdersFromError = undefined;
+    const mobRoot = dom.elements.get('shv-orders-mobile-root');
+    const actionTarget: any = {
+      classList: { contains: () => false },
+      getAttribute: (k: string) => (k === 'data-mob-action' ? 'retry-load-orders' : null),
+      closest: (sel: string) => (sel === '[data-mob-action]' ? actionTarget : null),
+    };
+    await mobRoot.dispatchEvent({ type: 'click', target: actionTarget, stopPropagation: () => {} });
+    assert.equal(requestedScopes.at(-1), 'history');
+  });
+
+  it('TC-ORD-UX-04: Desktop row renders packer-focused variant pill, hot quantity (>1), label badge, relative SLA lead, and escapes malicious payloads', () => {
+    const dom = createInteractiveOrdersDomHarness();
+    const win: any = {
+      innerWidth: 1366,
+      __OMIHUB_LIVE_STATE__: { orders: [], shops: [{ shop_id: 'sp_1', shop_name: 'Huy Vân Shop', channel: 'shopee' }] },
+      showToast: () => {},
+    };
+    win.window = win;
+
+    vm.runInNewContext(fulfillmentJs, {
+      window: win,
+      document: dom.docObj,
+      setTimeout,
+      clearTimeout,
+      Set,
+      Map,
+      Array,
+      Promise,
+      Number,
+      String,
+      Boolean,
+      Object,
+      Date,
+      Error,
+      encodeURIComponent,
+    });
+
+    const order = {
+      id: 'ord_pack_1',
+      order_sn: '261202PACK01',
+      channel: 'shopee',
+      shop_id: 'sp_1',
+      status: 'READY_TO_SHIP',
+      warehouse_status: 'CHO_DONG_GOI',
+      total_amount: 198000,
+      payment_method: 'SPAY',
+      tracking_number: 'SPXVN555666',
+      shipping_carrier: 'SPX Express',
+      label_r2_key: 'labels/sp_1/261202PACK01.pdf',
+      created_at: Date.now() - 45 * 60 * 1000,
+      items: [
+        {
+          item_name: 'Móc dán tường chịu lực',
+          variant_name: 'Combo 10 cái <b>trong suốt</b>',
+          sku: 'MDT-10-TS',
+          quantity: '<script>xss</script>' as any,
+          price: 49500,
+        },
+        {
+          item_name: 'Sản phẩm phụ',
+          variant_name: 'Phân loại 2',
+          sku: 'SP-2',
+          quantity: 4,
+          price: 1000,
+        },
+      ],
+    };
+
+    win.renderOrdersTable([order]);
+    const tr = dom.tbody.children.find((r: any) => r.getAttribute && r.getAttribute('data-ordersn') === '261202PACK01');
+    assert.ok(tr, 'Desktop order row must be mounted');
+    assert.ok(tr.innerHTML.includes('shv-ord-variant-pill'));
+    assert.ok(!tr.innerHTML.includes('<script>xss</script>'), 'Malicious quantity must be escaped');
+    assert.ok(tr.innerHTML.includes('&lt;script&gt;xss&lt;/script&gt;'));
+    assert.ok(!tr.innerHTML.includes('<b>trong suốt</b>'), 'Variant name must be escaped');
+    assert.ok(tr.innerHTML.includes('shv-ord-label-badge'));
+    assert.ok(tr.innerHTML.includes('trước'));
+
+    // Also verify numeric quantity > 1 renders .shv-ord-qty-hot
+    const numericOrder = {
+      ...order,
+      id: 'ord_pack_2',
+      order_sn: '261202PACK02',
+      items: [{ item_name: 'Kẹp dây', variant_name: 'Đen', sku: 'KD-D', quantity: 4, price: 10000 }],
+    };
+    win.renderOrdersTable([numericOrder]);
+    const tr2 = dom.tbody.children.find((r: any) => r.getAttribute && r.getAttribute('data-ordersn') === '261202PACK02');
+    assert.ok(tr2.innerHTML.includes('shv-ord-qty-hot'));
+    assert.ok(tr2.innerHTML.includes('× 4'));
+  });
+
+  it('TC-ORD-UX-05: Compact desktop toolbar and mobile error/packer CSS rules exist cleanly', () => {
+    assert.match(desktopCss, /#view-order-list #order-period-toolbar/);
+    assert.match(desktopCss, /\.shv-ord-alert-banner/);
+    assert.match(desktopCss, /\.shv-ord-variant-pill/);
+    assert.match(desktopCss, /\.shv-ord-qty-hot/);
+    assert.match(desktopCss, /\.shv-ord-label-badge/);
+
+    assert.match(mobileCss, /\.shv-ord-state-card\.is-error/);
+    assert.match(mobileCss, /\.shv-ord-mob-err-banner/);
+    assert.match(mobileCss, /\.shv-ord-variant-pill/);
+  });
+});

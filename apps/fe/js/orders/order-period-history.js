@@ -60,6 +60,52 @@
     return (json && json.message) || fallback;
   }
 
+  function normalizeOrdersLoadError(resOrErr) {
+    if (!resOrErr) {
+      return { status: 0, code: 'ORDERS_LOAD_FAILED', message: 'Không rõ lỗi tải đơn hàng', retryAfterSec: 0, at: Date.now() };
+    }
+    if (resOrErr instanceof Error || (typeof resOrErr.message === 'string' && resOrErr.status === undefined && !resOrErr.json)) {
+      return {
+        status: 0,
+        code: 'NETWORK_ERROR',
+        message: String(resOrErr.message || 'Lỗi kết nối mạng'),
+        retryAfterSec: 0,
+        at: Date.now(),
+      };
+    }
+    var status = Number(resOrErr.status || 0);
+    var json = resOrErr.json || {};
+    var errObj = json.error && typeof json.error === 'object' ? json.error : null;
+    var retryHeader = resOrErr.headers && typeof resOrErr.headers.get === 'function' ? resOrErr.headers.get('Retry-After') : '';
+    var retrySec = Number((errObj && errObj.retryAfterSeconds) || json.retryAfterSeconds || retryHeader || resOrErr.retryAfterSec || 0) || 0;
+    return {
+      status: status,
+      code: String((errObj && errObj.code) || json.code || resOrErr.code || (status === 429 ? 'D1_QUOTA_SHED' : status === 507 ? 'D1_QUOTA_EXCEEDED' : 'ORDERS_LOAD_FAILED')),
+      message: String(extractErr(resOrErr, status ? ('HTTP ' + status) : 'Không tải được dữ liệu')),
+      retryAfterSec: retrySec > 0 ? Math.ceil(retrySec) : 0,
+      at: Date.now(),
+    };
+  }
+
+  function setOrdersLoadError(resOrErr) {
+    var errInfo = normalizeOrdersLoadError(resOrErr);
+    if (!window.__OMIHUB_LIVE_STATE__) window.__OMIHUB_LIVE_STATE__ = {};
+    window.__OMIHUB_LIVE_STATE__.ordersLoadError = errInfo;
+    if (typeof window.renderOrdersLoadError === 'function') {
+      window.renderOrdersLoadError(errInfo);
+    }
+    return errInfo;
+  }
+
+  function clearOrdersLoadError() {
+    if (window.__OMIHUB_LIVE_STATE__) {
+      window.__OMIHUB_LIVE_STATE__.ordersLoadError = null;
+    }
+    if (typeof window.clearOrdersLoadErrorBanner === 'function') {
+      window.clearOrdersLoadErrorBanner();
+    }
+  }
+
   function getLoadedOrders() {
     return window.__OMIHUB_LIVE_STATE__ && Array.isArray(window.__OMIHUB_LIVE_STATE__.orders)
       ? window.__OMIHUB_LIVE_STATE__.orders
@@ -455,18 +501,21 @@
       var res = await reqFn('GET', '/api/v1/orders', { query: baseQuery });
       if (activeState.requestSeq !== reqSeq) return;
       if (res.status === 401) {
+        clearOrdersLoadError();
         if (typeof window.renderOrdersAuthNotice === 'function') {
           window.renderOrdersAuthNotice();
         }
         return;
       }
       if (!res.ok || !res.json || !Array.isArray(res.json.data)) {
+        var errInfo = setOrdersLoadError(res);
         if (typeof window.showToast === 'function') {
-          window.showToast('❌ Không tải được danh sách đơn: ' + extractErr(res, 'HTTP ' + res.status));
+          window.showToast('❌ Không tải được danh sách đơn: ' + errInfo.message);
         }
         return;
       }
 
+      clearOrdersLoadError();
       var orders = mergeOrdersByKey([], [res.json.data]);
       if (!window.__OMIHUB_LIVE_STATE__) window.__OMIHUB_LIVE_STATE__ = {};
       window.__OMIHUB_LIVE_STATE__.orders = orders;
@@ -486,6 +535,13 @@
       updateActivePeriodLabel(meta.period || activeState.lastPeriodMeta, orders.length, activeState.totalServer);
       renderLoadMoreBar();
       await refreshSummary();
+    } catch (err) {
+      if (activeState.requestSeq === reqSeq) {
+        var netErr = setOrdersLoadError(err);
+        if (typeof window.showToast === 'function') {
+          window.showToast('❌ Lỗi kết nối tải đơn hàng: ' + netErr.message);
+        }
+      }
     } finally {
       if (activeState.requestSeq === reqSeq) {
         activeState.loading = false;
@@ -590,16 +646,23 @@
       if (res && (res.status === 429 || res.status === 401 || res.status === 507)) {
         activeState.lastSilentRefreshAt = failedAt;
         silentRefreshBackoffUntil = failedAt + 300000;
+        if (res.status !== 401 && getLoadedOrders().length === 0) {
+          setOrdersLoadError(res);
+        }
         return { ok: false, skipped: 'HTTP_' + res.status };
       }
       if (!res || !res.ok || !res.json || !Array.isArray(res.json.data)) {
         activeState.lastSilentRefreshAt = failedAt;
         silentRefreshBackoffUntil = failedAt + 120000;
+        if (getLoadedOrders().length === 0) {
+          setOrdersLoadError(res || { status: 0, message: 'HTTP_ERROR' });
+        }
         return { ok: false, skipped: res && res.status ? ('HTTP_' + res.status) : 'HTTP_ERROR' };
       }
       if (activeState.scope !== startScope || activeState.loading) {
         return { ok: false, skipped: 'SCOPE_CHANGED' };
       }
+      clearOrdersLoadError();
       var orders = mergeOrdersByKey([], [res.json.data]);
       if (!window.__OMIHUB_LIVE_STATE__) window.__OMIHUB_LIVE_STATE__ = {};
       window.__OMIHUB_LIVE_STATE__.orders = orders;
@@ -620,10 +683,13 @@
       renderLoadMoreBar();
       didUpdate = true;
       return { ok: true, count: orders.length, updatedAt: activeState.lastSilentRefreshAt };
-    } catch (_) {
+    } catch (err) {
       var errAt = Date.now();
       activeState.lastSilentRefreshAt = errAt;
       silentRefreshBackoffUntil = errAt + 120000;
+      if (getLoadedOrders().length === 0) {
+        setOrdersLoadError(err);
+      }
       return { ok: false, skipped: 'EXCEPTION' };
     } finally {
       silentRefreshInFlight = false;
@@ -1483,6 +1549,12 @@
     var itemQty = firstItem ? (firstItem.quantity || 1) : 1;
     var itemPrice = firstItem ? Number(firstItem.price != null ? firstItem.price : (firstItem.item_price || 0)) : 0;
     var extraItemsCount = pres.itemsArray.length > 1 ? (' (+' + (pres.itemsArray.length - 1) + ' món)') : '';
+    var rawVariant = firstItem ? String(firstItem.variant_name || firstItem.model_name || firstItem.variation_name || '').trim() : '';
+    var variantName = rawVariant && rawVariant.toLowerCase() !== String(itemName || '').trim().toLowerCase() ? rawVariant : '';
+    var qtyHtml = Number(itemQty) > 1
+      ? ('<span class="shv-ord-qty-hot">× ' + esc(itemQty) + '</span>')
+      : ('× ' + esc(itemQty));
+    var hasLabelPdf = Boolean(order.label_r2_key && String(order.label_r2_key).trim()) || String(order.warehouse_status || '').toUpperCase() === 'DA_IN_DON';
     var thumbHtml = typeof window.renderSafeOrderThumbHtml === 'function'
       ? window.renderSafeOrderThumbHtml(firstItem && firstItem.image_url, 18)
       : '<span style="font-size:18px;">📦</span>';
@@ -1531,6 +1603,7 @@
           '<div class="shv-ord-badges">' +
             cls.statusBadge +
             '<span class="shv-ord-wh-badge">' + esc(whBadgeText) + '</span>' +
+            (hasLabelPdf ? '<span class="shv-ord-label-badge">🖨️ Đã có phiếu</span>' : '') +
           '</div>' +
           '<div class="shv-ord-logistics-line">' +
             trackingText + pkgHtml +
@@ -1543,10 +1616,11 @@
         '<div class="shv-ord-item-row">' +
           '<div class="shv-ord-item-thumb">' + thumbHtml + '</div>' +
           '<div class="shv-ord-item-info">' +
+            (variantName ? ('<div class="shv-ord-variant-pill">' + esc(variantName) + '</div>') : '') +
             '<div class="shv-ord-item-name">' + esc(itemName) + esc(extraItemsCount) + '</div>' +
             '<div class="shv-ord-item-meta">SKU: <span>' + esc(itemSku) + '</span>' +
               (itemPrice > 0 ? (' · ' + itemPrice.toLocaleString('vi-VN') + ' đ') : '') +
-              ' × ' + esc(itemQty) +
+              ' ' + qtyHtml +
             '</div>' +
           '</div>' +
         '</div>' +
@@ -1922,6 +1996,36 @@
       return;
     }
 
+    var loadErr = window.__OMIHUB_LIVE_STATE__ && window.__OMIHUB_LIVE_STATE__.ordersLoadError;
+    var errStatus = loadErr ? Number(loadErr.status || 0) : 0;
+    var errCode = loadErr ? String(loadErr.code || '') : '';
+    var isQuotaErr = Boolean(loadErr && (errStatus === 429 || errStatus === 507 || /D1_QUOTA/i.test(errCode)));
+    var errIcon = isQuotaErr ? '⏳' : '⚠️';
+    var errTitle = isQuotaErr
+      ? ('Tạm giới hạn tải dữ liệu D1 (HTTP ' + (errStatus || 429) + ')')
+      : ('Không tải được đơn hàng' + (errStatus ? (' (HTTP ' + errStatus + ')') : ''));
+    var errRetry = loadErr && Number(loadErr.retryAfterSec || 0) > 0
+      ? ('Thử lại sau ~' + Number(loadErr.retryAfterSec) + ' giây. ')
+      : '';
+    var errSub = loadErr
+      ? (errRetry + String(loadErr.message || (isQuotaErr ? 'Hệ thống bảo vệ hạn mức đọc D1.' : 'Vui lòng thử lại.')))
+      : '';
+
+    if (loadErr && totalValidOrders === 0) {
+      listEl.innerHTML =
+        '<div class="shv-ord-state-card is-error">' +
+          '<div class="shv-ord-state-icon">' + errIcon + '</div>' +
+          '<div class="shv-ord-state-title">' + esc(errTitle) + '</div>' +
+          '<div class="shv-ord-state-sub">' + esc(errSub) + '</div>' +
+          '<button type="button" class="r35-btn r35-btn-primary" data-mob-action="retry-load-orders">🔄 Thử tải lại</button>' +
+        '</div>';
+      return;
+    }
+
+    var errBannerHtml = loadErr
+      ? '<div class="shv-ord-mob-err-banner"><div><strong>' + errIcon + ' ' + esc(errTitle) + '</strong><div>' + esc(errSub) + '</div></div><button type="button" class="r35-btn" data-mob-action="retry-load-orders">🔄 Thử lại</button></div>'
+      : '';
+
     if (totalValidOrders === 0) {
       listEl.innerHTML =
         '<div class="shv-ord-state-card">' +
@@ -1941,6 +2045,7 @@
           '</button>'
         : '';
       listEl.innerHTML =
+        errBannerHtml +
         '<div class="shv-ord-state-card">' +
           '<div class="shv-ord-state-icon">🔍</div>' +
           '<div class="shv-ord-state-title">Không có đơn hàng nào phù hợp bộ lọc</div>' +
@@ -1954,7 +2059,7 @@
       return;
     }
 
-    listEl.innerHTML = filteredOrders.map(function (o) {
+    listEl.innerHTML = errBannerHtml + filteredOrders.map(function (o) {
       return renderOrderCard(o, shopMap, checkedSet);
     }).join('');
   }
@@ -2626,6 +2731,16 @@
             closeActionsSheet();
             if (typeof window.hydrateFromLiveApi === 'function') {
               window.hydrateFromLiveApi();
+            }
+            return;
+          case 'retry-load-orders':
+            if (typeof window.retryLoadOrdersFromError === 'function') {
+              window.retryLoadOrdersFromError();
+            } else if (pApi && typeof pApi.selectPeriod === 'function') {
+              var retryPState = typeof pApi.getPaginationState === 'function' ? pApi.getPaginationState() : null;
+              pApi.selectPeriod((retryPState && retryPState.scope) || 'current_month', (retryPState && retryPState.month) || '');
+            } else if (typeof window.hydrateFromLiveApi === 'function') {
+              window.hydrateFromLiveApi({ includeOrders: true });
             }
             return;
           case 'open-login':

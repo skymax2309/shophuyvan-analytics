@@ -3518,4 +3518,70 @@ body[data-active-view="view-order-list"] .canvas-stage.mobile-frame-active .cont
   white-space: nowrap;
 }
 
+/* R39 Orders Mobile Error State & Packer Scannability */
+.shv-ord-state-card.is-error {
+  background: #fffbeb;
+  border-color: #f59e0b;
+  border-style: solid;
+}
+
+.shv-ord-state-card.is-error .shv-ord-state-title {
+  color: #92400e;
+}
+
+.shv-ord-mob-err-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.shv-ord-mob-err-banner .r35-btn {
+  flex-shrink: 0;
+  min-height: 32px !important;
+  font-size: 11.5px !important;
+}
+
+.shv-ord-variant-pill {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  color: #1e293b;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  padding: 1px 6px;
+  margin-bottom: 3px;
+  overflow-wrap: anywhere;
+}
+
+.shv-ord-qty-hot {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 800;
+  color: #b45309;
+  background: #fef3c7;
+  border: 1px solid #fde68a;
+  border-radius: 4px;
+  padding: 0 5px;
+}
+
+.shv-ord-label-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
 
