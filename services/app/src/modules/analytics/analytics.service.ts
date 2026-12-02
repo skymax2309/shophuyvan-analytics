@@ -939,9 +939,9 @@ function resolveOrderItemRecipeComponents(
 export class AnalyticsService {
   private readonly defaultCacheTtlSeconds: number;
   private readonly memoryCache = new Map<string, MemoryCacheEntry>();
-  private readonly inFlight = new Map<string, Promise<DashboardStatsSnapshot>>();
+  private readonly inFlight = new Map<string, { readonly promise: Promise<DashboardStatsSnapshot>; readonly createdAt: number }>();
   private readonly reportCache = new Map<string, ReportCacheEntry>();
-  private readonly reportInFlight = new Map<string, Promise<unknown>>();
+  private readonly reportInFlight = new Map<string, { readonly promise: Promise<unknown>; readonly createdAt: number }>();
 
   constructor(cacheTtlSeconds = 120) {
     this.defaultCacheTtlSeconds = cacheTtlSeconds;
@@ -1002,14 +1002,22 @@ export class AnalyticsService {
       };
     }
 
-    // 1C. Single-Flight Stampede Protection: coalesce concurrent cold requests for the same shop key
+    // 1C. Single-Flight Stampede Protection with Cloudflare cross-request promise self-healing
     const existingFlight = this.inFlight.get(cacheKey);
-    if (existingFlight) {
-      const flightSnap = await existingFlight;
-      return {
-        ...flightSnap,
-        isEdgeCached: true,
-      };
+    if (existingFlight && now - existingFlight.createdAt < 15_000) {
+      try {
+        const flightSnap = await existingFlight.promise;
+        return {
+          ...flightSnap,
+          isEdgeCached: true,
+        };
+      } catch {
+        if (this.inFlight.get(cacheKey) === existingFlight) {
+          this.inFlight.delete(cacheKey);
+        }
+      }
+    } else if (existingFlight) {
+      this.inFlight.delete(cacheKey);
     }
 
     const computePromise = (async (): Promise<DashboardStatsSnapshot> => {
@@ -1073,11 +1081,15 @@ export class AnalyticsService {
       return snapshot;
     })();
 
-    this.inFlight.set(cacheKey, computePromise);
+    const entry = { promise: computePromise, createdAt: Date.now() };
+    computePromise.catch(() => {});
+    this.inFlight.set(cacheKey, entry);
     try {
       return await computePromise;
     } finally {
-      this.inFlight.delete(cacheKey);
+      if (this.inFlight.get(cacheKey) === entry) {
+        this.inFlight.delete(cacheKey);
+      }
     }
   }
 
@@ -1095,21 +1107,37 @@ export class AnalyticsService {
    * Cached execution helper with 45s TTL and single-flight deduplication.
    */
   private async cachedReport<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const now = Date.now();
     const cached = this.reportCache.get(key);
-    if (cached && cached.expiresAt > Date.now()) {
+    if (cached && cached.expiresAt > now) {
       return cached.value as T;
     }
-    const inFlight = this.reportInFlight.get(key);
-    if (inFlight) {
-      return inFlight as Promise<T>;
-    }
-    const promise = fn().then((val) => {
-      this.reportCache.set(key, { value: val, expiresAt: Date.now() + REPORT_CACHE_TTL_MS });
-      return val;
-    }).finally(() => {
+    const existing = this.reportInFlight.get(key);
+    if (existing && now - existing.createdAt < 15_000) {
+      try {
+        return (await existing.promise) as T;
+      } catch {
+        if (this.reportInFlight.get(key) === existing) {
+          this.reportInFlight.delete(key);
+        }
+      }
+    } else if (existing) {
       this.reportInFlight.delete(key);
-    });
-    this.reportInFlight.set(key, promise);
+    }
+    let entry: { readonly promise: Promise<unknown>; readonly createdAt: number };
+    const promise = fn()
+      .then((val) => {
+        this.reportCache.set(key, { value: val, expiresAt: Date.now() + REPORT_CACHE_TTL_MS });
+        return val;
+      })
+      .finally(() => {
+        if (this.reportInFlight.get(key) === entry) {
+          this.reportInFlight.delete(key);
+        }
+      });
+    promise.catch(() => {});
+    entry = { promise, createdAt: Date.now() };
+    this.reportInFlight.set(key, entry);
     return promise;
   }
 

@@ -2940,5 +2940,57 @@ describe('R39 Finance Authority & Channel Sync Integration Suite', () => {
         rawDb.close();
       }
     });
+
+    it('Self-heals reportInFlight & inFlight when an earlier request promise ends or rejects with Cloudflare cross-request resolution error', async () => {
+      const rawDb = buildTestDb();
+      try {
+        const d1Compat = createD1(rawDb);
+        const svc = new AnalyticsService(0);
+        const now = Date.now();
+        const ovKey = (svc as any).buildReportCacheKey('sales_overview', { preset: 'today', from: '2026-12-02', to: '2026-12-02' }, { scopeShopIds: null }, 'ALL');
+        const cfKey = (svc as any).buildReportCacheKey('cashflow_breakdown', { preset: 'today', from: '2026-12-02', to: '2026-12-02' }, { scopeShopIds: null }, 'ALL');
+        const deadPromise = Promise.reject(new Error('This promise was created by a request that has since ended, so it can never settle.'));
+        deadPromise.catch(() => {});
+        // Inject dead promise matching exact cache key built internally via deterministic now
+        const fixedNow = now;
+        const origKey = (svc as any).buildReportCacheKey('sales_overview', {
+          preset: 'today',
+          from: new Date(fixedNow + 7 * 3600_000).toISOString().slice(0, 10),
+          to: new Date(fixedNow + 7 * 3600_000).toISOString().slice(0, 10),
+        }, { scopeShopIds: null }, 'ALL');
+        const origCfKey = (svc as any).buildReportCacheKey('cashflow_breakdown', {
+          preset: 'today',
+          from: new Date(fixedNow + 7 * 3600_000).toISOString().slice(0, 10),
+          to: new Date(fixedNow + 7 * 3600_000).toISOString().slice(0, 10),
+        }, { scopeShopIds: null }, 'ALL');
+        void ovKey; void cfKey;
+        (svc as any).reportInFlight.set(origKey, { promise: deadPromise, createdAt: fixedNow });
+        (svc as any).reportInFlight.set(origCfKey, { promise: deadPromise, createdAt: fixedNow });
+
+        const ov = await svc.getSalesOverview(d1Compat, { preset: 'today', tab: 'ALL', scopeShopIds: null, now: fixedNow });
+        assert.equal(ov.totalOrders, 0);
+        assert.equal((svc as any).reportInFlight.has(origKey), false);
+
+        const cf = await svc.getCashflowBreakdown(d1Compat, { preset: 'today', tab: 'ALL', scopeShopIds: null, now: fixedNow });
+        assert.equal(cf.totalOrders, 0);
+        assert.equal((svc as any).reportInFlight.has(origCfKey), false);
+
+        // Also verify stale > 15s entry in reportInFlight is evicted without awaiting
+        const neverSettles = new Promise(() => {});
+        (svc as any).reportInFlight.set(origKey, { promise: neverSettles, createdAt: fixedNow - 20_000 });
+        (svc as any).reportCache.clear();
+        const ov2 = await svc.getSalesOverview(d1Compat, { preset: 'today', tab: 'ALL', scopeShopIds: null, now: fixedNow });
+        assert.equal(ov2.totalOrders, 0);
+
+        // Also verify getDashboardStats recovers from poisoned inFlight promise
+        const statsKey = svc.buildCacheKey('all');
+        (svc as any).inFlight.set(statsKey, { promise: deadPromise, createdAt: Date.now() });
+        const stats = await svc.getDashboardStats(d1Compat);
+        assert.equal(stats.todayOrders, 0);
+        assert.equal((svc as any).inFlight.has(statsKey), false);
+      } finally {
+        rawDb.close();
+      }
+    });
   });
 });
