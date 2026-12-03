@@ -65,8 +65,9 @@ export interface CronReconciliationReport {
 const DEFAULT_CATCHUP_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours rolling catch-up
 const MAX_CRON_ORDER_PAGES_PER_PASS = 6;
 const DEFAULT_TIMELINE_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
-const DEFAULT_TIMELINE_LIMIT_PER_SHOP = 4;
-const DEFAULT_MAX_TIMELINES_PER_CYCLE = 12;
+const DEFAULT_TIMELINE_LIMIT_PER_SHOP = 3;
+const DEFAULT_MAX_TIMELINES_PER_CYCLE = 8;
+const MAX_CRON_ESTIMATED_SUBREQUESTS = 36;
 
 export class CronReconcilerService {
   private readonly webhookService: WebhookIngestionService;
@@ -180,6 +181,8 @@ export class CronReconcilerService {
     let totalFinanceEstimates = 0;
     let totalTimelinesRefreshed = 0;
     let totalTimelinesUpdated = 0;
+    let estimatedSubrequests = 0;
+    let subrequestBudgetExhausted = false;
     let errorCount = 0;
     const timelineLimitPerShop = Math.min(
       25,
@@ -221,6 +224,9 @@ export class CronReconcilerService {
         const tokenRefreshed =
           Boolean(authCtx.tokens?.expireAtEpochMs) &&
           authCtx.tokens!.expireAtEpochMs !== previousExpireAt;
+        if (tokenRefreshed) {
+          estimatedSubrequests += 1;
+        }
 
         // 2. Catch up missed orders if sync_orders is enabled for this shop
         let syncedForShop = 0;
@@ -274,6 +280,7 @@ export class CronReconcilerService {
             let cursor: string | undefined;
             const seenCursors = new Set<string>();
             for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+              estimatedSubrequests += 1;
               const page = await connector.fetchOrders(authCtx, {
                 ...baseFilter,
                 pageSize: 50,
@@ -426,52 +433,25 @@ export class CronReconcilerService {
           errorCount++;
         }
 
-        let financeSyncedForShop = 0;
-        let financeEstimatesForShop = 0;
-        const financeChannel = (shop.channel || '').toLowerCase();
-        if (
-          params.financeSyncService &&
-          (financeChannel === 'shopee' || financeChannel === 'lazada') &&
-          (shop.environment || 'live').toLowerCase() !== 'test'
-        ) {
-          try {
-            const finCreds = params.credentialsService ?? new ShopCredentialsService(params.masterEncryptionKey);
-            const finRes = await params.financeSyncService.syncShopFinance(params.db, {
-              shopId: shop.shop_id,
-              channel: financeChannel,
-              preset: '7d',
-              limit: financeChannel === 'lazada' ? 20 : 15,
-              skipExistingSettled: true,
-              skipPermissionProbe: true,
-              includePendingEstimates: true,
-              scopeShopIds: [shop.shop_id],
-              credentialsService: finCreds,
-            });
-            financeSyncedForShop = Number(finRes.syncedCount || 0);
-            financeEstimatesForShop = Number(finRes.estimatedSyncedCount || 0);
-            totalFinanceSynced += financeSyncedForShop;
-            totalFinanceEstimates += financeEstimatesForShop;
-          } catch {
-            // Non-fatal: order cron reconciliation remains resilient if Shopee finance sync transiently fails
-          }
-        }
-
         let timelinesRefreshedForShop = 0;
         let timelinesUpdatedForShop = 0;
         const lowerChannel = String(shop.channel || '').toLowerCase();
         const remainingTimelineBudget = maxTimelinesPerCycle - totalTimelinesRefreshed;
         if (
+          !subrequestBudgetExhausted &&
           !cronDeferral.skipAll &&
           cronDeferral.deferred.length === 0 &&
           params.orderLogisticsTimelineService &&
           remainingTimelineBudget > 0 &&
+          estimatedSubrequests < MAX_CRON_ESTIMATED_SUBREQUESTS - 2 &&
           shop.sync_orders === 1 &&
           (lowerChannel === 'shopee' || lowerChannel === 'lazada') &&
           (shop.environment || 'live').toLowerCase() !== 'test'
         ) {
           try {
             const tlConnector = params.registry.resolve(shop.channel);
-            const shopTimelineLimit = Math.min(timelineLimitPerShop, remainingTimelineBudget);
+            const budgetSafeCap = Math.max(1, MAX_CRON_ESTIMATED_SUBREQUESTS - estimatedSubrequests);
+            const shopTimelineLimit = Math.min(timelineLimitPerShop, remainingTimelineBudget, budgetSafeCap);
             const tlRes = await params.orderLogisticsTimelineService.reconcileTimelines(params.db, {
               shopId: shop.shop_id,
               channel: lowerChannel,
@@ -487,8 +467,46 @@ export class CronReconcilerService {
             timelinesUpdatedForShop = Number(tlRes.updatedCount || 0);
             totalTimelinesRefreshed += timelinesRefreshedForShop;
             totalTimelinesUpdated += timelinesUpdatedForShop;
+            estimatedSubrequests += timelinesRefreshedForShop;
+            if (tlRes.subrequestBudgetExhausted === true) {
+              subrequestBudgetExhausted = true;
+            }
           } catch {
             // Non-fatal: cron order reconciliation stays resilient if logistics timeline lookup transiently fails or 0012 is pending
+          }
+        }
+
+        let financeSyncedForShop = 0;
+        let financeEstimatesForShop = 0;
+        const financeChannel = (shop.channel || '').toLowerCase();
+        if (
+          !subrequestBudgetExhausted &&
+          estimatedSubrequests < MAX_CRON_ESTIMATED_SUBREQUESTS - 6 &&
+          params.financeSyncService &&
+          (financeChannel === 'shopee' || financeChannel === 'lazada') &&
+          (shop.environment || 'live').toLowerCase() !== 'test'
+        ) {
+          try {
+            const finLimit = financeChannel === 'lazada' ? 8 : 6;
+            const finCreds = params.credentialsService ?? new ShopCredentialsService(params.masterEncryptionKey);
+            const finRes = await params.financeSyncService.syncShopFinance(params.db, {
+              shopId: shop.shop_id,
+              channel: financeChannel,
+              preset: '7d',
+              limit: finLimit,
+              skipExistingSettled: true,
+              skipPermissionProbe: true,
+              includePendingEstimates: true,
+              scopeShopIds: [shop.shop_id],
+              credentialsService: finCreds,
+            });
+            financeSyncedForShop = Number(finRes.syncedCount || 0);
+            financeEstimatesForShop = Number(finRes.estimatedSyncedCount || 0);
+            totalFinanceSynced += financeSyncedForShop;
+            totalFinanceEstimates += financeEstimatesForShop;
+            estimatedSubrequests += Math.min(finLimit, Math.max(1, financeSyncedForShop + financeEstimatesForShop + 1));
+          } catch {
+            // Non-fatal: order cron reconciliation remains resilient if Shopee finance sync transiently fails
           }
         }
 

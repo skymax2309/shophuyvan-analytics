@@ -1654,9 +1654,13 @@
     initialized: false,
     panelOpen: false,
     loading: false,
+    activeCategory: 'important',
+    requestSeq: 0,
     items: [],
     seenIds: new Set(),
     latestCursorMs: 0,
+    latestCursorEventId: null,
+    hasCompletedInitialFetch: false,
     lastReadMs: 0,
     soundEnabled: true,
     pollTimer: null,
@@ -1799,11 +1803,31 @@
     var browserPerm = hasBrowserApi ? String(window.Notification.permission || 'default') : 'unsupported';
     var browserLabel = browserPerm === 'granted' ? 'Thông báo trình duyệt: Bật' : (browserPerm === 'denied' ? 'Thông báo trình duyệt: Chặn' : 'Bật thông báo trình duyệt');
 
+    var activeCat = notifState.activeCategory || 'important';
+    var catTabs = [
+      ['important', 'Quan trọng'],
+      ['new', 'Đơn mới'],
+      ['cancel_return', 'Huỷ & Hoàn'],
+      ['all', 'Tất cả'],
+    ];
+    var tabsHtml = '<div class="shv-notif-tabs" role="tablist" aria-label="Phân loại thông báo">' +
+      catTabs.map(function (t) {
+        return '<button type="button" role="tab" aria-selected="' + (activeCat === t[0] ? 'true' : 'false') + '" data-notif-cat="' + t[0] + '" class="shv-notif-tab-btn ' + (activeCat === t[0] ? 'active' : '') + '" onclick="window.OmiHubOrderNotifications.setCategory(\'' + t[0] + '\')">' + t[1] + '</button>';
+      }).join('') + '</div>';
+
+    var emptyText = activeCat === 'cancel_return'
+      ? 'Chưa có đơn huỷ hoặc hoàn trả nào.'
+      : (activeCat === 'new'
+        ? 'Chưa có đơn hàng mới nào.'
+        : (activeCat === 'important'
+          ? 'Chưa có đơn mới, đơn huỷ hoặc hoàn trả nào.'
+          : 'Chưa có cập nhật đơn hàng mới.'));
+
     var itemsHtml = '';
     if (notifState.loading && notifState.items.length === 0) {
       itemsHtml = '<div class="shv-notif-empty">Đang tải thông báo đơn hàng...</div>';
     } else if (notifState.items.length === 0) {
-      itemsHtml = '<div class="shv-notif-empty">Chưa có cập nhật đơn hàng mới.</div>';
+      itemsHtml = '<div class="shv-notif-empty">' + emptyText + '</div>';
     } else {
       itemsHtml = notifState.items.map(function (it) {
         var isUnread = (it.createdAt || 0) > notifState.lastReadMs;
@@ -1826,6 +1850,7 @@
           '<button type="button" class="shv-notif-ctrl-btn" onclick="window.OmiHubOrderNotifications.closePanel()" aria-label="Đóng thông báo">✕</button>' +
         '</div>' +
       '</div>' +
+      tabsHtml +
       '<div class="shv-notif-panel-controls">' +
         '<button type="button" id="btn-notif-mark-read" class="shv-notif-ctrl-btn" onclick="window.OmiHubOrderNotifications.markAllRead()">Đã đọc hết</button>' +
         '<button type="button" id="btn-notif-sound-toggle" class="shv-notif-ctrl-btn ' + (notifState.soundEnabled ? 'active' : '') + '" onclick="window.OmiHubOrderNotifications.toggleSound()">' + (notifState.soundEnabled ? 'Chuông: Bật' : 'Tắt tiếng') + '</button>' +
@@ -1862,12 +1887,14 @@
     }
   }
 
-  async function fetchOrderNotifications(isIncremental) {
+  async function fetchOrderNotifications(isIncremental, forceFetch) {
     if (!isViewAllowed('view-order-list') || redirectingOn401) return;
-    if (notifState.loading) return;
+    if (notifState.loading && !forceFetch) return;
+    var reqSeq = ++notifState.requestSeq;
+    var reqCat = notifState.activeCategory || 'important';
     notifState.loading = true;
     try {
-      var query = { limit: 25 };
+      var query = { limit: 30, category: reqCat };
       if (isIncremental && notifState.latestCursorMs > 0) {
         query.since = notifState.latestCursorMs;
         if (notifState.latestCursorEventId) {
@@ -1875,6 +1902,7 @@
         }
       }
       var res = await apiRequest('GET', '/api/v1/notifications/orders', { query: query });
+      if (reqSeq !== notifState.requestSeq) return;
       if (!res || res.status === 401) {
         if (res && res.status === 401) handleUnauthorizedSession();
         return;
@@ -1919,10 +1947,12 @@
     } catch (_) {
       // Non-blocking background feed: never break main view
     } finally {
-      notifState.loading = false;
-      notifState.lastFetchAtMs = Date.now();
-      renderNotifBadges();
-      if (notifState.panelOpen) renderNotifPanel();
+      if (reqSeq === notifState.requestSeq) {
+        notifState.loading = false;
+        notifState.lastFetchAtMs = Date.now();
+        renderNotifBadges();
+        if (notifState.panelOpen) renderNotifPanel();
+      }
     }
   }
 
@@ -1974,6 +2004,23 @@
     },
     refresh: function (manual) {
       return fetchOrderNotifications(!manual && Boolean(notifState.hasCompletedInitialFetch));
+    },
+    setCategory: function (cat) {
+      var clean = String(cat || 'important').trim().toLowerCase();
+      var next = (clean === 'new' || clean === 'cancel_return' || clean === 'all') ? clean : 'important';
+      if (notifState.activeCategory === next && notifState.hasCompletedInitialFetch) {
+        if (notifState.panelOpen) renderNotifPanel();
+        return Promise.resolve();
+      }
+      notifState.activeCategory = next;
+      notifState.items = [];
+      notifState.seenIds = new Set();
+      notifState.latestCursorMs = 0;
+      notifState.latestCursorEventId = null;
+      notifState.hasCompletedInitialFetch = false;
+      notifState.loading = true;
+      if (notifState.panelOpen) renderNotifPanel();
+      return fetchOrderNotifications(false, true);
     },
     togglePanel: function () {
       ensureNotifPanel();
@@ -2047,6 +2094,7 @@
       return {
         initialized: notifState.initialized,
         panelOpen: notifState.panelOpen,
+        activeCategory: notifState.activeCategory,
         items: notifState.items.slice(),
         unreadCount: computeUnreadCount(),
         latestCursorMs: notifState.latestCursorMs,

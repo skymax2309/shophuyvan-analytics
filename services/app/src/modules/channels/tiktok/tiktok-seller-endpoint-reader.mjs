@@ -595,7 +595,7 @@ export async function readLogisticDetailsViaAuthorizedSession(request,{
   orderIds,
   shopIdHint=null,
   maxOrders=10,
-  delayMs=700,
+  delayMs=1100,
   sleepFn=pause,
 }={}){
   if(typeof request!=='function')throw Error('LOGISTIC_DETAIL_OPTIONS_INVALID');
@@ -637,8 +637,13 @@ export async function readLogisticDetailsViaAuthorizedSession(request,{
       params.set('oec_seller_id',vnIdentity.sellerId);
       params.set('seller_id',vnIdentity.sellerId);
     }
-    const rawJson=await readJson(TIKTOK_SELLER_LOGISTIC_DETAIL+'?'+params.toString(),'GET');
-    const parsed=parseSellerCenterLogisticDetailResponse(rawJson,orderId);
+    let rawJson=await readJson(TIKTOK_SELLER_LOGISTIC_DETAIL+'?'+params.toString(),'GET');
+    let parsed=parseSellerCenterLogisticDetailResponse(rawJson,orderId);
+    if(parsed.ok===false&&/TIKTOK_SELLER_CODE_10000/i.test(String(parsed.error||''))){
+      await sleepFn(Math.max(delayMs*2,2200));
+      rawJson=await readJson(TIKTOK_SELLER_LOGISTIC_DETAIL+'?'+params.toString(),'GET');
+      parsed=parseSellerCenterLogisticDetailResponse(rawJson,orderId);
+    }
     details.push({
       mainOrderId:orderId,
       observed:Boolean(rawJson),
@@ -1242,7 +1247,7 @@ export async function readSellerCenterLogisticDetailsBounded({
   orderIds,
   shopIdHint=null,
   maxOrders=10,
-  delayMs=700,
+  delayMs=1100,
   timeoutMs=30000,
   tabId,
 }={}){

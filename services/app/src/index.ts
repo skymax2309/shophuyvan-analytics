@@ -2136,6 +2136,11 @@ app.get('/api/v1/notifications/orders', async (c) => {
     const sinceEventId = c.req.query('since_event_id') || c.req.query('sinceEventId');
     const rawLimit = c.req.query('limit');
     const limit = rawLimit !== undefined && rawLimit.trim() !== '' ? Number(rawLimit) : 25;
+    const rawCategory = (c.req.query('category') || '').trim().toLowerCase();
+    if (rawCategory && rawCategory !== 'all' && rawCategory !== 'important' && rawCategory !== 'new' && rawCategory !== 'cancel_return') {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'INVALID_NOTIFICATION_CATEGORY'), 400);
+    }
+    const category = (rawCategory || 'all') as 'all' | 'important' | 'new' | 'cancel_return';
 
     const result = await orderService.listOrderNotifications(validatedEnv.DB, {
       shopId,
@@ -2143,6 +2148,7 @@ app.get('/api/v1/notifications/orders', async (c) => {
       sinceMs,
       sinceEventId,
       limit,
+      category,
     });
 
     return c.json(createSuccessResponse(result));

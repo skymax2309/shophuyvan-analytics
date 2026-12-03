@@ -1327,6 +1327,17 @@ export class OrderService {
     const where: string[] = ["e.outcome IN ('APPLY_NEW', 'APPLY_UPDATE')"];
     const binds: Array<string | number> = [];
 
+    const category = opts?.category ?? 'all';
+    const cancelReturnSqlList = "('CANCELLED','CANCELED','IN_CANCEL','UNPAID_CANCELLED','CANCEL_REQUESTED','BUYER_CANCEL','TO_RETURN','RETURNED','RETURN_REQUESTED','REFUNDED','DELIVERY_FAILED','FAILED_DELIVERY','REVERSE_ORDER','REVERSE_REQUEST','REVERSE_APPROVED')";
+    const upperStatusExpr = "UPPER(COALESCE(e.status, o.status, ''))";
+    if (category === 'important') {
+      where.push(`(e.outcome = 'APPLY_NEW' OR ${upperStatusExpr} IN ${cancelReturnSqlList})`);
+    } else if (category === 'new') {
+      where.push(`(e.outcome = 'APPLY_NEW' AND ${upperStatusExpr} NOT IN ${cancelReturnSqlList})`);
+    } else if (category === 'cancel_return') {
+      where.push(`${upperStatusExpr} IN ${cancelReturnSqlList}`);
+    }
+
     const isIncremental = sinceMs > 0;
     if (isIncremental) {
       if (sinceEventId) {
@@ -1472,12 +1483,15 @@ export interface OrderNotificationItem {
   readonly createdAt: number;
 }
 
+export type OrderNotificationCategory = 'all' | 'important' | 'new' | 'cancel_return';
+
 export interface ListOrderNotificationsOptions {
   readonly shopId?: string;
   readonly allowedShopIds?: ReadonlyArray<string>;
   readonly sinceMs?: number;
   readonly sinceEventId?: string;
   readonly limit?: number;
+  readonly category?: OrderNotificationCategory;
 }
 
 export interface ListOrderNotificationsResult {
@@ -1493,6 +1507,28 @@ const CHANNEL_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   tiktok: 'TikTok',
   lazada: 'Lazada',
   pos: 'POS',
+};
+
+const RETURN_NOTIFICATION_LABELS: Readonly<Record<string, string>> = {
+  TO_RETURN: 'Đang hoàn trả',
+  RETURNED: 'Đã hoàn trả',
+  RETURN_REQUESTED: 'Yêu cầu trả hàng / hoàn tiền',
+  REFUNDED: 'Đã hoàn tiền',
+  DELIVERY_FAILED: 'Giao hàng thất bại',
+  FAILED_DELIVERY: 'Giao hàng thất bại',
+  REVERSE_ORDER: 'Đơn hoàn trả',
+  REVERSE_REQUEST: 'Yêu cầu hoàn trả',
+  REVERSE_APPROVED: 'Đã duyệt hoàn trả',
+};
+
+const READY_NOTIFICATION_LABELS: Readonly<Record<string, string>> = {
+  READY_TO_SHIP: 'Chờ lấy hàng',
+  READY_TO_SHIP_PENDING: 'Chờ xác nhận chuẩn bị',
+  PROCESSED: 'Đã chuẩn bị hàng',
+  AWAITING_SHIPMENT: 'Chờ giao vận chuyển',
+  AWAITING_COLLECTION: 'Chờ ĐVVC lấy hàng',
+  PENDING: 'Đang chờ xử lý',
+  PACKED: 'Đã đóng gói',
 };
 
 function classifyOrderNotification(
@@ -1512,7 +1548,14 @@ function classifyOrderNotification(
     ? ` • ${[shippingCarrier, trackingNumber].filter(Boolean).join(' ')}`
     : '';
 
-  if (norm === 'CANCELLED' || norm === 'CANCELED' || norm === 'IN_CANCEL' || norm === 'UNPAID_CANCELLED') {
+  if (
+    norm === 'CANCELLED' ||
+    norm === 'CANCELED' ||
+    norm === 'IN_CANCEL' ||
+    norm === 'UNPAID_CANCELLED' ||
+    norm === 'CANCEL_REQUESTED' ||
+    norm === 'BUYER_CANCEL'
+  ) {
     return {
       kind: 'CANCELLED',
       badge: 'Đã huỷ',
@@ -1520,12 +1563,12 @@ function classifyOrderNotification(
       message: `${chLabel} (${shopName})${amountText}${carrierText}`,
     };
   }
-  if (norm === 'TO_RETURN' || norm === 'RETURNED' || norm === 'RETURN_REQUESTED' || norm === 'REFUNDED' || norm === 'DELIVERY_FAILED') {
+  if (norm in RETURN_NOTIFICATION_LABELS) {
     return {
       kind: 'RETURN_REFUND',
       badge: 'Hoàn / Trả hàng',
       title: `Hoàn / Trả hàng #${orderSn}`,
-      message: `${chLabel} (${shopName}) • ${norm}${amountText}`,
+      message: `${chLabel} (${shopName}) • ${RETURN_NOTIFICATION_LABELS[norm]}${amountText}`,
     };
   }
   if (outcome === 'APPLY_NEW') {
@@ -1560,18 +1603,18 @@ function classifyOrderNotification(
       message: `${chLabel} (${shopName})${carrierText}${amountText}`,
     };
   }
-  if (norm === 'READY_TO_SHIP' || norm === 'PROCESSED' || norm === 'AWAITING_SHIPMENT' || norm === 'AWAITING_COLLECTION' || norm === 'PENDING' || norm === 'PACKED') {
+  if (norm in READY_NOTIFICATION_LABELS) {
     return {
       kind: 'READY_TO_SHIP',
       badge: 'Chuẩn bị hàng',
       title: `Cập nhật chuẩn bị #${orderSn}`,
-      message: `${chLabel} (${shopName}) • ${norm}${carrierText}`,
+      message: `${chLabel} (${shopName}) • ${READY_NOTIFICATION_LABELS[norm]}${carrierText}`,
     };
   }
   return {
     kind: 'STATUS_UPDATE',
-    badge: norm || 'Cập nhật',
-    title: `Trạng thái ${norm || 'mới'} #${orderSn}`,
+    badge: 'Cập nhật đơn',
+    title: `Cập nhật đơn #${orderSn}`,
     message: `${chLabel} (${shopName})${amountText}${carrierText}`,
   };
 }

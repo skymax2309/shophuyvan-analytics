@@ -115,7 +115,18 @@ export interface ReconcileOrderTimelineResult {
   readonly preservedPriorCount: number;
   readonly schemaMigrationPending: boolean;
   readonly invariantCheckPassed: boolean;
+  readonly subrequestBudgetExhausted?: boolean;
   readonly items: ReadonlyArray<ReconcileOrderTimelineItemResult>;
+}
+
+function isWorkerSubrequestLimitError(message: unknown): boolean {
+  return /too many subrequests/i.test(String(message ?? ''));
+}
+
+function isShopeeTransientAllocatingError(errorCode: unknown, errorMessage: unknown): boolean {
+  const code = String(errorCode ?? '');
+  const msg = String(errorMessage ?? '');
+  return /being allocated/i.test(msg) || (/error_param/i.test(code) && /allocat/i.test(msg));
 }
 
 function emptyMissingSummary(): OrderLogisticsTimelineSummary {
@@ -498,8 +509,12 @@ export class OrderLogisticsTimelineService {
              WHERE o.shop_id = ? AND o.created_at >= ? AND (+o.channel) = ?
                AND SUBSTR(o.order_sn, 1, 4) NOT IN ('SHP_', 'LZD_')
                AND UPPER(o.status) NOT IN ('COMPLETED', 'DELIVERED', 'CANCELLED', 'CANCELED', 'RETURNED', 'REFUNDED')
-               AND (olt.id IS NULL OR (olt.is_terminal = 0 AND olt.next_retry_after <= ?))
-             ORDER BY COALESCE(olt.next_retry_after, 0) ASC, o.created_at DESC
+               AND (olt.id IS NULL OR (olt.is_terminal = 0 AND (olt.next_retry_after <= ? OR olt.last_error LIKE '%Too many subrequests%' OR olt.last_error LIKE '%being allocated%')))
+             ORDER BY CASE
+               WHEN olt.id IS NULL THEN 0
+               WHEN olt.last_error LIKE '%Too many subrequests%' OR olt.last_error LIKE '%being allocated%' THEN 1
+               ELSE COALESCE(olt.next_retry_after, 0)
+             END ASC, o.created_at DESC
              LIMIT ?`;
       const qRes = await db
         .prepare(dueSql)
@@ -545,6 +560,7 @@ export class OrderLogisticsTimelineService {
     let skippedBackoffCount = 0;
     let errorCount = 0;
     let preservedPriorCount = 0;
+    let subrequestBudgetExhausted = false;
 
     for (const order of targetOrders) {
       const orderSn = String(order.order_sn);
@@ -589,8 +605,16 @@ export class OrderLogisticsTimelineService {
         }
       }
 
+      const existingSelfHealBypass = Boolean(
+        existing &&
+          !isTerminal &&
+          (isWorkerSubrequestLimitError(existing.last_error) ||
+            isShopeeTransientAllocatingError(undefined, existing.last_error))
+      );
+
       if (
         !forceRefresh &&
+        !existingSelfHealBypass &&
         existing &&
         Number(existing.next_retry_after ?? 0) > nowMs
       ) {
@@ -639,11 +663,17 @@ export class OrderLogisticsTimelineService {
               cleanPkg ?? undefined
             );
             if (!infoRes.ok) {
-              fetchOk = false;
-              fetchErr = cleanTimelineText(
-                `${infoRes.errorCode || 'SHOPEE_ERROR'}: ${infoRes.errorMessage || 'Tracking info lookup failed'}`,
-                220
-              );
+              if (isShopeeTransientAllocatingError(infoRes.errorCode, infoRes.errorMessage)) {
+                fetchOk = true;
+                fetchErr = undefined;
+                fetchedEvents = [];
+              } else {
+                fetchOk = false;
+                fetchErr = cleanTimelineText(
+                  `${infoRes.errorCode || 'SHOPEE_ERROR'}: ${infoRes.errorMessage || 'Tracking info lookup failed'}`,
+                  220
+                );
+              }
             } else {
               fetchedEvents = normalizeShopeeTrackingInfoEvents({
                 orderSn,
@@ -662,7 +692,11 @@ export class OrderLogisticsTimelineService {
         sourceEndpoint = '/logistic/order/trace';
         try {
           const lazadaConnector = input.connector as LazadaOmsConnector;
-          const traceRes = await lazadaConnector.fetchOrderTraceWithStatus(input.authContext!, orderSn);
+          const traceRes = await lazadaConnector.fetchOrderTraceWithStatus(
+            input.authContext!,
+            orderSn,
+            cleanPkg ? [cleanPkg] : undefined
+          );
           if (traceRes.fetchStatus === 'ERROR') {
             fetchOk = false;
             fetchErr = cleanTimelineText(traceRes.error || 'LAZADA_TRACE_ERROR', 220);
@@ -713,6 +747,23 @@ export class OrderLogisticsTimelineService {
           if (normalizedTt.packageNumber) resolvedPkg = normalizedTt.packageNumber;
           if (normalizedTt.shippingCarrier && !cleanCarrier) cleanCarrier = normalizedTt.shippingCarrier;
         }
+      }
+
+      if (!fetchOk && isWorkerSubrequestLimitError(fetchErr)) {
+        subrequestBudgetExhausted = true;
+        if (existing && (existingParsed?.eventsCount ?? 0) > 0) preservedPriorCount++;
+        items.push({
+          orderSn,
+          syncStatus: existingParsed?.syncStatus ?? 'MISSING',
+          eventsCount: existingParsed?.eventsCount ?? 0,
+          fetchedEventsCount: 0,
+          preservedPriorEvents: (existingParsed?.eventsCount ?? 0) > 0,
+          skippedReason: 'SUBREQUEST_BUDGET_EXHAUSTED',
+          latestEventTimeMs: existingParsed?.events[0]?.timestampMs ?? null,
+          latestEventTitle: existingParsed?.events[0]?.title ?? null,
+          nextRetryAfter: existingParsed?.nextRetryAfter ?? null,
+        });
+        break;
       }
 
       refreshedCount++;
@@ -871,6 +922,7 @@ export class OrderLogisticsTimelineService {
       preservedPriorCount,
       schemaMigrationPending: !schema.hasTable,
       invariantCheckPassed,
+      ...(subrequestBudgetExhausted ? { subrequestBudgetExhausted: true } : {}),
       items,
     };
   }
