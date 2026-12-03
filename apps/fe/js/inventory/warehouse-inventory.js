@@ -416,7 +416,28 @@ ${renderSkuCaseWarnBadge(p.sku, collisionMap)}
     return { state, renderView, loadData, fetchStockAlertsPage, apiRequest, extractErrorInfo, sanitizeOperatorText, msgBox };
   }
 
-  function getDeleteBannersHtml() {
+  function isStockWarningRouteActive() {
+    if (typeof document !== 'undefined') {
+      if (document.body && typeof document.body.getAttribute === 'function') {
+        const av = String(document.body.getAttribute('data-active-view') || '').trim();
+        if (av) return av === 'view-stock-warning';
+      }
+      if (typeof document.getElementById === 'function') {
+        const swView = document.getElementById('view-stock-warning');
+        if (swView && swView.style && swView.style.display === 'block') return true;
+      }
+    }
+    if (typeof window !== 'undefined' && window.location && window.location.hash) {
+      const h = String(window.location.hash || '').trim().toLowerCase();
+      if (h === '#stock-warning' || h === '#view-stock-warning') return true;
+    }
+    return false;
+  }
+
+  function getDeleteBannersHtml(surface) {
+    const swActive = isStockWarningRouteActive();
+    if (surface === 'stock-warning' && !swActive) return '';
+    if (surface === 'products' && swActive) return '';
     const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
     return m && typeof m.getDeleteBannersHtml === 'function' ? m.getDeleteBannersHtml(delCtx()) : '';
   }
@@ -455,7 +476,7 @@ ${renderSkuCaseWarnBadge(p.sku, collisionMap)}
 ${viewToggleHtml}
 </div>
 ${state.stocktakeMsg ? msgBox('r35-stocktake-csv-msg', state.stocktakeMsg.cls, state.stocktakeMsg.icon, state.stocktakeMsg.text) : ''}
-${renderInlineAlertEditor()}${renderInlineImageEditor()}${selBarHtml}${getDeleteBannersHtml()}
+${renderInlineAlertEditor()}${renderInlineImageEditor()}${selBarHtml}${getDeleteBannersHtml('products')}
 ${listHtml}
 ${renderPagination()}</div>`;
   }
@@ -605,7 +626,7 @@ ${msgBox('r35-pool-transfer-error', 'r35-msg-err', '', xfer.error)}${msgBox('r35
 ${msgBox('r35-alerts-error', 'r35-banner-err', '', al.error)}
 ${msgBox('r35-alerts-op-error', 'r35-banner-err', '', al.opError)}
 ${msgBox('r35-alerts-notice', 'r35-banner-ok', '', al.notice)}
-${getDeleteBannersHtml()}
+${getDeleteBannersHtml('products')}
 ${alertsContentHtml}
 <div class="r35-flex-between r35-sub" style="margin-top:12px;"><div>Đã quét: <strong id="r35-alerts-scanned-count">${formatNum(al.scanned)}</strong> SKU · Đang hiển thị <strong>${formatNum(al.items.length)}</strong> cảnh báo</div><div>${al.nextCursor ? `<button type="button" id="r35-btn-alerts-more" class="r35-btn r35-btn-sm r35-btn-primary" ${al.loading ? 'disabled' : ''} onclick="OmiHubInventory.loadMoreStockAlerts()">${al.loading ? 'Đang tải...' : 'Tải thêm trang tiếp theo →'}</button>` : '<span class="r35-muted">Đã quét hết danh sách SKU.</span>'}</div></div>
 </div>`;
@@ -681,7 +702,7 @@ ${catalogModalHtml}
     const collisionMap = buildSkuCaseCollisionMap((state.products || []).concat(al.items || []));
     const subtabsMob = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
     if (subtabsMob && typeof subtabsMob.renderStockWarningPage === 'function') {
-      swRoot.innerHTML = subtabsMob.renderStockWarningPage(al, collisionMap, isMob, getDeleteBannersHtml());
+      swRoot.innerHTML = subtabsMob.renderStockWarningPage(al, collisionMap, isMob, getDeleteBannersHtml('stock-warning'));
     }
   }
 
@@ -863,10 +884,14 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       }
     },
     ensureLoaded: function () {
+      state.deleteConfirm = null;
+      state.bulkDeleteConfirm = null;
+      state.deleteMsg = null;
       if (!state._loaded && !state.loading) {
         state._loaded = true;
         return loadData();
       }
+      renderView();
     },
     setViewMode: function (mode) {
       state.viewMode = mode === 'table' ? 'table' : 'grid';
@@ -882,6 +907,8 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       const normalized = ws === 'recipes' ? 'catalog' : ws;
       const allowed = ['products', 'catalog', 'pools', 'ledger', 'alerts'];
       state.workspace = allowed.includes(normalized) ? normalized : 'products';
+      state.deleteConfirm = null;
+      state.bulkDeleteConfirm = null;
       if (state.workspace === 'pools') {
         state.advancedOpen = true;
       }
@@ -1636,8 +1663,11 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       return fetchStockAlertsPage(null);
     },
     ensureStockWarningLoaded: function () {
+      state.deleteConfirm = null;
+      state.bulkDeleteConfirm = null;
+      state.deleteMsg = null;
       ensureModals();
-      renderStockWarningView();
+      renderView();
       if (!state.alerts.loaded && !state.alerts.loading) {
         return fetchStockAlertsPage(null);
       }
