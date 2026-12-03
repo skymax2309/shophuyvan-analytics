@@ -29,11 +29,35 @@
     ['RETURN_RESTOCK', 'Hoàn hàng nhập lại'],
   ];
 
+  var MOVEMENT_TYPE_LABELS = {
+    IMPORT_RECEIPT: 'Nhập hàng PO',
+    MANUAL_EDIT: 'Điều chỉnh tay',
+    MANUAL_ADJUST: 'Điều chỉnh tay',
+    BULK_ADJUST: 'Sửa hàng loạt',
+    BULK_ROLLBACK: 'Hoàn tác hàng loạt',
+    RESERVE: 'Giữ hàng đơn',
+    ORDER_RESERVE: 'Giữ hàng đơn',
+    FULFILL_DEDUCT: 'Xuất kho đóng hàng',
+    ORDER_DEDUCT: 'Xuất kho đóng hàng',
+    CANCEL_RELEASE: 'Hủy giữ hàng',
+    ORDER_RELEASE: 'Hủy giữ hàng',
+    RETURN_RESTOCK: 'Hoàn hàng nhập lại',
+    ORDER_RETURN: 'Hoàn hàng nhập lại',
+    POS_DEDUCT: 'Bán tại quầy',
+    POOL_TRANSFER: 'Chuyển kho',
+    INITIAL_SYNC: 'Đồng bộ ban đầu',
+  };
+
+  function formatMovementTypeLabel(raw) {
+    var code = String(raw || '').trim().toUpperCase();
+    return MOVEMENT_TYPE_LABELS[code] || String(raw || 'Khác');
+  }
+
   var BOUNDARY_LABELS = {
-    NO_MOVEMENTS: 'NO_MOVEMENTS — Không ghi nhận biến động nào trong kỳ',
-    RECORDED_CHAIN_CONSISTENT: 'RECORDED_CHAIN_CONSISTENT — Chuỗi bản ghi quan sát liên tục (không chứng nhận tồn đầu/cuối kỳ)',
-    LEDGER_GAP: 'LEDGER_GAP — Phát hiện gián đoạn chuỗi bản ghi trong kỳ',
-    AMBIGUOUS_EVENT_ORDER: 'AMBIGUOUS_EVENT_ORDER — Có bản ghi trùng mốc thời gian nên không khẳng định thứ tự',
+    NO_MOVEMENTS: 'Không ghi nhận biến động nào trong kỳ',
+    RECORDED_CHAIN_CONSISTENT: 'Chuỗi bản ghi liên tục (chưa chốt tồn đầu/cuối kỳ)',
+    LEDGER_GAP: 'Phát hiện gián đoạn chuỗi bản ghi trong kỳ',
+    AMBIGUOUS_EVENT_ORDER: 'Có bản ghi trùng mốc thời gian nên chưa xác định thứ tự',
   };
 
   var EXTRA_ERROR_MESSAGES = {
@@ -974,13 +998,12 @@
       var html = '';
       var meta = lg.meta;
       if (meta && (meta.ledgerScope || meta.balanceScope)) {
-        var lScope = escapeHtml(meta.ledgerScope || 'UNKNOWN');
-        var bScope = meta.balanceScope ? escapeHtml(meta.balanceScope) : '';
-        var desc = meta.ledgerScope === 'SHOP_SCOPED' ? 'Theo gian hàng được cấp quyền (SHOP_SCOPED)' : 'Toàn hệ thống (GLOBAL)';
+        var isScoped = meta.ledgerScope === 'SHOP_SCOPED';
+        var desc = isScoped ? 'Theo gian hàng được cấp quyền' : 'Toàn hệ thống';
         var balNote = meta.balanceScope === 'REDACTED'
-          ? ' · Số dư sau biến động (physical_after / reserved_after) được ẩn theo quyền (' + bScope + ').'
-          : (bScope ? ' · Số dư: ' + bScope : '');
-        html += '<div id="r35-ledger-scope-banner" class="r35-banner r35-banner-info">Phạm vi nhật ký: <strong>' + lScope + '</strong> — ' + desc + balNote + '</div>';
+          ? ' · Số dư sau biến động được ẩn theo quyền truy cập.'
+          : '';
+        html += '<div id="r35-ledger-scope-banner" class="r35-banner r35-banner-info">Phạm vi nhật ký: <strong>' + desc + '</strong>' + balNote + '</div>';
       }
       if (meta && meta.ledgerPage && meta.ledgerPage.limitReached === true) {
         html += '<div id="r35-ledger-limit-reached-banner" class="r35-banner r35-banner-warn">Đã chạm giới hạn phân trang tối đa (offset + limit &gt; 10.000). Vui lòng thu hẹp bộ lọc để xem thêm.</div>';
@@ -1056,16 +1079,16 @@
             var physAfterE = escapeHtml(formatLedgerAfterBalance(r.physical_after !== undefined ? r.physical_after : r.physicalAfter, bScope));
             var resAfterE = escapeHtml(formatLedgerAfterBalance(r.reserved_after !== undefined ? r.reserved_after : r.reservedAfter, bScope));
             var poolB = '<span class="r35-badge ' + (pid ? 'r35-badge-draft' : 'r35-badge-neutral') + '">' + escapeHtml(getPoolDisplayName(pid)) + '</span>';
-            var typeB = '<span class="r35-badge r35-badge-pending">' + escapeHtml(r.movement_type || r.movementType || '') + '</span>';
+            var typeB = '<span class="r35-badge r35-badge-pending">' + escapeHtml(formatMovementTypeLabel(r.movement_type || r.movementType)) + '</span>';
             var skuE = escapeHtml(r.sku || '');
             var timeE = escapeHtml(formatDateTimeVn(r.created_at !== undefined ? r.created_at : r.createdAt));
             var noteE = escapeHtml(formatLedgerNote(r, bScope));
 
             if (mob) {
               return '<div class="r35-card r35-ledger-mcard" style="padding:10px;margin-bottom:8px">' +
-                '<div style="display:flex;justify-content:space-between;gap:8px"><code>' + skuE + '</code><b style="color:' + pCol + '">VL ' + escapeHtml(pTxt) + '</b></div>' +
+                '<div style="display:flex;justify-content:space-between;gap:8px"><code>' + skuE + '</code><b style="color:' + pCol + '">Tồn ' + escapeHtml(pTxt) + '</b></div>' +
                 '<div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0">' + poolB + typeB + '<span class="r35-num" style="font-size:12px;color:' + rCol + '">Giữ ' + escapeHtml(rTxt) + '</span></div>' +
-                '<div class="r35-sub" style="font-size:12px;margin-bottom:4px">Tồn VL sau: <strong>' + physAfterE + '</strong> · Giữ sau: <strong>' + resAfterE + '</strong></div>' +
+                '<div class="r35-sub" style="font-size:12px;margin-bottom:4px">Tồn sau cùng: <strong>' + physAfterE + '</strong> · Đang giữ sau: <strong>' + resAfterE + '</strong></div>' +
                 '<div class="r35-muted" style="font-size:12px">' + timeE + ' · ' + noteE + '</div></div>';
             }
             return '<tr><td class="r35-muted" style="white-space:nowrap">' + timeE + '</td><td><code>' + skuE + '</code></td><td>' + poolB + '</td><td>' + typeB + '</td>' +
@@ -1099,47 +1122,47 @@
         '<button type="button" id="r35-btn-ledger-load" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.loadLedger()">Tải nhật ký</button>' + rBtn + '</div>' +
         errBox + staleBox + banners +
         '<div class="r35-scroll-x" style="margin-top:12px"><table class="r35-table" id="r35-ledger-table"><thead><tr>' +
-        '<th>Thời gian</th><th>SKU</th><th>Kho</th><th>Loại biến động</th><th class="r35-tc">Δ Vật lý</th><th class="r35-tc">Tồn VL sau</th><th class="r35-tc">Δ Giữ đơn</th><th class="r35-tc">Giữ đơn sau</th><th>Ghi chú</th>' +
+        '<th>Thời gian</th><th>SKU</th><th>Kho</th><th>Loại biến động</th><th class="r35-tc">Thay đổi tồn</th><th class="r35-tc">Tồn sau cùng</th><th class="r35-tc">Thay đổi giữ</th><th class="r35-tc">Đang giữ sau</th><th>Ghi chú</th>' +
         '</tr></thead><tbody>' + listHtml + '</tbody></table></div>' + pager;
     }
 
     function renderPeriodResult(pr, mob) {
       var d = pr.data;
       if (!d) {
-        var idleMsg = pr.loading ? 'Đang tổng hợp biến động quan sát trong kỳ...'
+        var idleMsg = pr.loading ? 'Đang tổng hợp biến động trong kỳ...'
           : pr.error ? 'Không hiển thị số liệu tổng hợp vì yêu cầu chưa thành công hoặc chưa hợp lệ.'
-          : 'Nhập chính xác 1 mã SKU và (tùy chọn) khoảng ngày Từ ngày → Đến trước ngày (toExclusive, tối đa 31 ngày, để trống cả 2 để xem tháng hiện tại giờ VN).';
+          : 'Nhập chính xác 1 mã SKU và chọn khoảng ngày muốn xem (tối đa 31 ngày, bỏ trống cả 2 để xem tháng hiện tại).';
         return mob
           ? '<div id="r35-period-mobile-cards"><div id="r35-period-empty-state" class="r35-card" style="padding:18px;text-align:center">' + idleMsg + '</div></div>'
           : '<div id="r35-period-empty-state" class="r35-card" style="padding:20px;margin-top:12px;text-align:center">' + idleMsg + '</div>';
       }
 
       var p = d.period;
-      var windowText = escapeHtml(p.from) + ' → ' + escapeHtml(p.toExclusive) + ' (' + escapeHtml(p.timeZone || 'Asia/Ho_Chi_Minh') + ')';
+      var windowText = escapeHtml(p.from) + ' → ' + escapeHtml(p.toExclusive) + ' (Giờ VN UTC+7)';
       var honestyBanner = '<div id="r35-period-honesty-banner" class="r35-banner r35-banner-info">' +
-        '<strong>Chỉ thống kê biến động quan sát (OBSERVED_MOVEMENTS_ONLY · coverageVerified: ' + escapeHtml(String(d.coverageVerified)) + ')</strong> — ' +
-        'Không chứng nhận tồn đầu/cuối kỳ toàn kho; số dư chưa xác nhận hiển thị <code>Chưa xác nhận (null)</code>.</div>';
+        '<strong>Chỉ tổng hợp các biến động ghi nhận trong kỳ</strong> — ' +
+        'Không tự suy diễn tồn đầu/cuối kỳ toàn kho; số dư chưa có số liệu hiển thị <code>Chưa xác nhận</code>.</div>';
 
       var b = d.observedBoundary;
       var bDetail = b.state === 'RECORDED_CHAIN_CONSISTENT'
-        ? ' · Trước bản ghi đầu (VL/Giữ): <strong>' + escapeHtml(formatNullableBalance(b.beforeFirstPhysical)) + ' / ' + escapeHtml(formatNullableBalance(b.beforeFirstReserved)) + '</strong>' +
-          ' · Sau bản ghi cuối (VL/Giữ): <strong>' + escapeHtml(formatNullableBalance(b.afterLastPhysical)) + ' / ' + escapeHtml(formatNullableBalance(b.afterLastReserved)) + '</strong>'
+        ? ' · Trước bản ghi đầu (Tồn/Giữ): <strong>' + escapeHtml(formatNullableBalance(b.beforeFirstPhysical)) + ' / ' + escapeHtml(formatNullableBalance(b.beforeFirstReserved)) + '</strong>' +
+          ' · Sau bản ghi cuối (Tồn/Giữ): <strong>' + escapeHtml(formatNullableBalance(b.afterLastPhysical)) + ' / ' + escapeHtml(formatNullableBalance(b.afterLastReserved)) + '</strong>'
         : (b.state === 'LEDGER_GAP' ? ' · Số điểm gián đoạn: <strong>' + escapeHtml(formatNum(b.discontinuities || 0)) + '</strong>' : '');
       var boundaryBanner = '<div id="r35-period-boundary-banner" class="r35-banner ' + (b.state === 'RECORDED_CHAIN_CONSISTENT' || b.state === 'NO_MOVEMENTS' ? 'r35-banner-ok' : 'r35-banner-warn') + '">' +
-        'Trạng thái chuỗi biên (observedBoundary): <strong>' + escapeHtml(BOUNDARY_LABELS[b.state] || b.state) + '</strong>' + bDetail + '</div>';
+        'Trạng thái chuỗi bản ghi: <strong>' + escapeHtml(BOUNDARY_LABELS[b.state] || b.state) + '</strong>' + bDetail + '</div>';
 
       var balances = [
-        ['Tồn vật lý đầu kỳ (openingPhysical)', formatNullableBalance(d.openingPhysical)],
-        ['Tồn vật lý cuối kỳ (closingPhysical)', formatNullableBalance(d.closingPhysical)],
-        ['Giữ đơn đầu kỳ (openingReserved)', formatNullableBalance(d.openingReserved)],
-        ['Giữ đơn cuối kỳ (closingReserved)', formatNullableBalance(d.closingReserved)],
-        ['Khả dụng cuối kỳ (closingAvailable)', formatNullableBalance(d.closingAvailable)],
+        ['Tồn vật lý đầu kỳ', formatNullableBalance(d.openingPhysical)],
+        ['Tồn vật lý cuối kỳ', formatNullableBalance(d.closingPhysical)],
+        ['Đang giữ đầu kỳ', formatNullableBalance(d.openingReserved)],
+        ['Đang giữ cuối kỳ', formatNullableBalance(d.closingReserved)],
+        ['Khả dụng cuối kỳ', formatNullableBalance(d.closingAvailable)],
       ];
 
       if (mob) {
         var metaCard = '<div class="r35-card" style="padding:12px;margin-bottom:8px">' +
-          '<div style="display:flex;justify-content:space-between;gap:8px"><code>' + escapeHtml(d.sku) + '</code><span><strong>' + escapeHtml(formatNum(d.ledgerRows)) + '</strong> dòng sổ cái</span></div>' +
-          '<div class="r35-sub" style="margin-top:6px">Kỳ (toExclusive): <strong>' + windowText + '</strong></div></div>';
+          '<div style="display:flex;justify-content:space-between;gap:8px"><code>' + escapeHtml(d.sku) + '</code><span><strong>' + escapeHtml(formatNum(d.ledgerRows)) + '</strong> dòng lịch sử</span></div>' +
+          '<div class="r35-sub" style="margin-top:6px">Kỳ thống kê: <strong>' + windowText + '</strong></div></div>';
         var renderCardList = function (title, rows) {
           return '<div class="r35-card" style="padding:12px;margin-bottom:8px"><div style="font-weight:700;margin-bottom:6px">' + title + '</div>' +
             rows.map(function (r) {
@@ -1147,12 +1170,12 @@
             }).join('') + '</div>';
         };
         var tRows = PERIOD_TOTAL_FIELDS.map(function (f) { return [f[1], formatNum(d.totals[f[0]])]; });
-        return honestyBanner + boundaryBanner + '<div id="r35-period-mobile-cards">' + metaCard + renderCardList('Tổng hợp biến động quan sát (9 chỉ tiêu)', tRows) + renderCardList('Số dư đầu/cuối kỳ (không chứng nhận)', balances) + '</div>';
+        return honestyBanner + boundaryBanner + '<div id="r35-period-mobile-cards">' + metaCard + renderCardList('Tổng hợp biến động (9 chỉ tiêu)', tRows) + renderCardList('Số dư đầu/cuối kỳ (nếu có)', balances) + '</div>';
       }
 
       var summaryHdr = '<div class="r35-card" style="padding:10px 12px;margin-top:8px;margin-bottom:8px;display:flex;flex-wrap:wrap;gap:14px;align-items:center">' +
-        '<div>SKU: <code>' + escapeHtml(d.sku) + '</code></div><div>Kỳ (toExclusive): <strong>' + windowText + '</strong></div>' +
-        '<div>Số dòng sổ cái: <strong>' + escapeHtml(formatNum(d.ledgerRows)) + '</strong></div><div>Phạm vi: <strong>' + escapeHtml(d.scope || 'GLOBAL_SKU') + '</strong></div></div>';
+        '<div>SKU: <code>' + escapeHtml(d.sku) + '</code></div><div>Kỳ thống kê: <strong>' + windowText + '</strong></div>' +
+        '<div>Số dòng lịch sử: <strong>' + escapeHtml(formatNum(d.ledgerRows)) + '</strong></div><div>Phạm vi: <strong>Toàn hệ thống</strong></div></div>';
       var tableRows = PERIOD_TOTAL_FIELDS.map(function (f) {
         return '<tr><td>' + escapeHtml(f[1]) + '</td><td class="r35-tr r35-num"><strong>' + escapeHtml(formatNum(d.totals[f[0]])) + '</strong></td></tr>';
       }).join('') + balances.map(function (row) {

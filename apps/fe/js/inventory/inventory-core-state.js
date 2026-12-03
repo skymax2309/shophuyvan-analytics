@@ -203,21 +203,21 @@
     const kind = rawStr || objKind;
 
     if (kind === 'OWNER_OVERRIDE' || kind === 'OWNER' || kind === 'OWNER_IMAGE' || (obj && obj.priority === 1)) {
-      return { tier: 1, label: '1. Ảnh Chủ shop', badgeClass: 'r35-badge-verified' };
+      return { tier: 1, label: 'Ảnh tự tải lên', badgeClass: 'r35-badge-verified' };
     }
     if (ownerImageUrl && (!imageUrl || ownerImageUrl === imageUrl) && !kind) {
-      return { tier: 1, label: '1. Ảnh Chủ shop', badgeClass: 'r35-badge-verified' };
+      return { tier: 1, label: 'Ảnh tự tải lên', badgeClass: 'r35-badge-verified' };
     }
     if (kind === 'CATALOG_ITEM' || kind === 'ITEM_IMAGE' || (obj && obj.priority === 3)) {
       const ch = obj && obj.channel ? ` (${String(obj.channel).toUpperCase()})` : '';
-      return { tier: 3, label: `3. Ảnh sản phẩm sàn${ch}`, badgeClass: 'r35-badge-pending' };
+      return { tier: 3, label: `Ảnh từ sàn${ch}`, badgeClass: 'r35-badge-pending' };
     }
     if (kind === 'CATALOG_VARIANT' || kind === 'VARIANT_IMAGE' || (obj && (obj.variantId || obj.priority === 2))) {
       const ch = obj && obj.channel ? ` (${String(obj.channel).toUpperCase()})` : '';
-      return { tier: 2, label: `2. Ảnh biến thể sàn${ch}`, badgeClass: 'r35-badge-draft' };
+      return { tier: 2, label: `Ảnh từ sàn${ch}`, badgeClass: 'r35-badge-draft' };
     }
     if (kind === 'ORDER_ITEM' || kind === 'VERIFIED_ORDER_ITEM' || (obj && obj.priority === 4)) {
-      return { tier: 4, label: '4. Ảnh đơn hàng xác minh', badgeClass: 'r35-badge-neutral' };
+      return { tier: 4, label: 'Ảnh từ đơn hàng', badgeClass: 'r35-badge-neutral' };
     }
     if (imageUrl) {
       return { tier: 2, label: 'Ảnh danh mục', badgeClass: 'r35-badge-neutral' };
@@ -282,7 +282,7 @@
   function renderSkuCaseWarnBadge(sku, collisionMap) {
     const others = collisionMap && sku ? collisionMap[String(sku).trim()] : null;
     if (!others || !others.length) return '';
-    return `<span class="r35-badge r35-badge-reconcile" title="SKU khác HOA/thường: ${escapeHtml(others.join(', '))}">Trùng HOA/thường — kiểm nhãn, không gộp</span>`;
+    return `<span class="r35-badge r35-badge-reconcile" title="SKU khác chữ hoa/thường: ${escapeHtml(others.join(', '))}">Trùng mã khác chữ hoa/thường</span>`;
   }
 
   function escapeCsvCell(val) {
@@ -306,7 +306,7 @@
     const lines = [STOCKTAKE_CSV_HEADERS.map(escapeCsvCell).join(',')];
     for (const p of list) {
       const others = collisionMap[p.sku];
-      const warn = others && others.length ? `Trùng HOA/thường — kiểm nhãn, không gộp (${others.join(', ')})` : '';
+      const warn = others && others.length ? `Trùng mã khác chữ hoa/thường (${others.join(', ')})` : '';
       lines.push([
         p.sku, p.productName, p.shelfLocation || 'A-01',
         p.stockQuantity, p.reservedQuantity, p.availableStock, warn,

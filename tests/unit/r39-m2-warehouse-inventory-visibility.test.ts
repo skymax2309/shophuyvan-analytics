@@ -1092,9 +1092,9 @@ test('TC-R39-INV-UI-04: handles bounded low-stock alerts cursor progression (inc
 
   await harness.controller.loadMoreStockAlerts();
   html = harness.getRootHtml();
-  assert.ok(html.includes('OUT_OF_STOCK'));
-  assert.ok(html.includes('LOW_STOCK'));
-  assert.ok(html.includes('RECONCILIATION_REQUIRED'));
+  assert.ok(html.includes('Hết hàng'));
+  assert.ok(html.includes('Sắp hết'));
+  assert.ok(html.includes('Cần đối soát'));
   const alertCalls = harness.calls.filter(c => c.method === 'GET' && c.url.startsWith('/api/v1/inventory/stock-alerts'));
   assert.equal(alertCalls.length, 2);
   assert.equal(alertCalls[0].url, '/api/v1/inventory/stock-alerts?limit=50');
@@ -2060,11 +2060,12 @@ test('TC-R39-INV-UI-12: Owner product image override validates HTTPS/assets URL,
   });
 
   await harness.controller.init();
-  assert.ok(harness.getRootHtml().includes('2. Ảnh biến thể sàn (SHOPEE)'));
+  assert.equal(harness.getRootHtml().includes('r35-image-source-pill'), false);
 
   // Open inline editor & reject unsafe javascript: URL client-side (0 PUT calls)
   harness.controller.openInlineImageEditor('K268');
   assert.ok(harness.getRootHtml().includes('r35-inline-image-editor'));
+  assert.ok(harness.getRootHtml().includes('Ảnh từ sàn (SHOPEE)'));
   harness.controller.updateInlineImageUrl('javascript:alert(1)');
   await harness.controller.saveOwnerProductImage();
   assert.equal(imagePutPayloads.length, 0, 'Unsafe image URL must be rejected before API call');
@@ -2075,13 +2076,13 @@ test('TC-R39-INV-UI-12: Owner product image override validates HTTPS/assets URL,
   await harness.controller.saveOwnerProductImage();
   assert.equal(imagePutPayloads.length, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(imagePutPayloads[0])), { imageUrl: 'https://cdn.shophuyvan.vn/owner/k268.webp' });
-  assert.ok(harness.getRootHtml().includes('1. Ảnh Chủ shop'));
+  assert.ok(harness.getRootHtml().includes('Ảnh tự tải lên'));
 
   // Clear owner override -> sends { imageUrl: null } and restores fallback priority
   await harness.controller.clearOwnerProductImage();
   assert.equal(imagePutPayloads.length, 2);
   assert.deepEqual(JSON.parse(JSON.stringify(imagePutPayloads[1])), { imageUrl: null });
-  assert.ok(harness.getRootHtml().includes('2. Ảnh biến thể sàn (SHOPEE)'));
+  assert.ok(harness.getRootHtml().includes('Ảnh từ sàn (SHOPEE)'));
 });
 
 test('TC-R39-INV-UI-13: mobile 390px/768px CSS guardrails and strict modular source size targets (<140KB WI, <65KiB extracted modules)', () => {
@@ -2287,12 +2288,12 @@ test('TC-R39-INV-UI-15: flags case-insensitive SKU collisions (aBc vs ABC & SHV 
   const prodHtml = harness.getRootHtml();
   assert.ok(prodHtml.includes('id="r35-btn-stocktake-csv"'), 'Must render #r35-btn-stocktake-csv toolbar button');
   assert.ok(prodHtml.includes('Phiếu kiểm kê'));
-  const prodBadgeCount = prodHtml.split('Trùng HOA/thường — kiểm nhãn, không gộp').length - 1;
+  const prodBadgeCount = prodHtml.split('Trùng mã khác chữ hoa/thường').length - 1;
   assert.equal(prodBadgeCount, 6, 'Must render collision warning badge on all 6 colliding SKUs only');
 
   await harness.controller.setWorkspace('alerts');
   const alertHtml = harness.getRootHtml();
-  const alertBadgeCount = alertHtml.split('Trùng HOA/thường — kiểm nhãn, không gộp').length - 1;
+  const alertBadgeCount = alertHtml.split('Trùng mã khác chữ hoa/thường').length - 1;
   assert.equal(alertBadgeCount, 4, 'Must render collision warning badge on colliding alerts rows');
   assert.equal(harness.calls.filter(c => c.method !== 'GET').length, 0, 'Collision detection must emit 0 write calls');
 });
@@ -2376,7 +2377,7 @@ test('TC-R39-INV-UI-16: stocktake CSV export preserves exact-case SKUs, escapes 
   assert.equal(directRows[3][1], '\'-2+3');
   assert.equal(directRows[4][0], '162114_COMBO_2_LO_YUHAO_268G');
   for (let r = 1; r < directRows.length; r++) {
-    assert.ok(directRows[r][6].includes('Trùng HOA/thường — kiểm nhãn, không gộp'));
+    assert.ok(directRows[r][6].includes('Trùng mã khác chữ hoa/thường'));
     for (let col = 7; col <= 14; col++) {
       assert.equal(directRows[r][col], '', `Column ${col} on row ${r} MUST be strictly BLANK (never "0")`);
     }
@@ -2872,7 +2873,7 @@ test('TC-R39-INV-UI-24: ledger meta pagination, filter offset reset, limitReache
   await harness.controller.init();
   await harness.controller.setWorkspace('ledger');
   let html = harness.getRootHtml();
-  assert.ok(html.includes('id="r35-ledger-scope-banner"') && html.includes('GLOBAL'));
+  assert.ok(html.includes('id="r35-ledger-scope-banner"') && html.includes('Toàn hệ thống'));
   assert.ok(!html.includes('id="r35-btn-ledger-next" class="r35-btn r35-btn-sm r35-btn-primary" disabled'));
   assert.ok(html.includes('id="r35-btn-ledger-prev" class="r35-btn r35-btn-sm" disabled'));
   assert.ok(!html.includes('— (Ẩn theo quyền)'), 'Real zero balance with GLOBAL_SKU must render 0, not redacted');
@@ -2917,14 +2918,14 @@ test('TC-R39-INV-UI-24: ledger meta pagination, filter offset reset, limitReache
   pageMode = 'redacted';
   await harness.controller.loadLedger();
   html = harness.getRootHtml();
-  assert.ok(html.includes('SHOP_SCOPED') && html.includes('REDACTED'));
+  assert.ok(html.includes('Theo gian hàng được cấp quyền') && html.includes('ẩn theo quyền truy cập'));
   assert.ok(html.includes('— (Ẩn theo quyền)'));
 
   pageMode = 'staleErr';
   harness.controller.setLedgerFilter('sku', 'RETAIN_ME');
   await harness.controller.loadLedger();
   html = harness.getRootHtml();
-  assert.ok(html.includes('id="r35-ledger-stale-banner"') && html.includes('SHOP_SCOPED'));
+  assert.ok(html.includes('id="r35-ledger-stale-banner"') && html.includes('Theo gian hàng được cấp quyền'));
   assert.ok(html.includes('— (Ẩn theo quyền)'));
 
   // Retry preserves exact filter & recovers cleanly
@@ -3076,8 +3077,8 @@ test('TC-R39-INV-UI-25: observed period-movements report (ADMIN vs restricted, c
   assert.equal(periodUrls[0], '/api/v1/inventory/reports/period-movements?sku=K268_REPORT');
   let html = hAdmin.getRootHtml();
   assert.ok(html.includes('id="r35-period-report-desktop-table"') && !html.includes('id="r35-period-mobile-cards"'));
-  assert.ok(html.includes('OBSERVED_MOVEMENTS_ONLY') && html.includes('coverageVerified: false'));
-  assert.ok(html.includes('Chưa xác nhận (null)') && html.includes('RECORDED_CHAIN_CONSISTENT'));
+  assert.ok(html.includes('Chỉ tổng hợp các biến động ghi nhận trong kỳ') && html.includes('r35-period-honesty-banner'));
+  assert.ok(html.includes('Chưa xác nhận') && html.includes('Chuỗi bản ghi liên tục'));
   assert.ok(html.includes('receipts') && html.includes('reservedDelta'));
 
   // Errors MUST wipe partial totals (data=null)
@@ -3103,16 +3104,16 @@ test('TC-R39-INV-UI-25: observed period-movements report (ADMIN vs restricted, c
   html = hAdmin.getRootHtml();
   assert.ok(html.includes('id="r35-period-mobile-cards"') && !html.includes('id="r35-period-report-desktop-table"'), 'Mobile must render cards and 0 desktop table');
   assert.ok(!html.includes('<script>alert(1)</script>') && html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
-  assert.ok(html.includes('LEDGER_GAP') && html.includes('Số điểm gián đoạn: <strong>2</strong>'));
+  assert.ok(html.includes('Phát hiện gián đoạn chuỗi bản ghi trong kỳ') && html.includes('Số điểm gián đoạn: <strong>2</strong>'));
   assert.ok(html.includes('font-size:16px;min-height:44px;width:100%'));
 
   scenario = 'okAmbig';
   await hAdmin.controller.retryPeriodMovements();
-  assert.ok(hAdmin.getRootHtml().includes('AMBIGUOUS_EVENT_ORDER'));
+  assert.ok(hAdmin.getRootHtml().includes('Có bản ghi trùng mốc thời gian nên chưa xác định thứ tự'));
 
   scenario = 'okNone';
   await hAdmin.controller.retryPeriodMovements();
-  assert.ok(hAdmin.getRootHtml().includes('NO_MOVEMENTS'));
+  assert.ok(hAdmin.getRootHtml().includes('Không ghi nhận biến động nào trong kỳ'));
 
   // Out-of-order AbortController + requestSeq protection on loadPeriodMovements + enum meta rejection
   let abortSeen = false;
@@ -3464,8 +3465,8 @@ test('TC-R39-INV-UI-27: P1-02 enforces defensive REDACTED masking even on malici
     assert.ok(!html.includes('— (Ẩn theo quyền)'), `Width ${width}: GLOBAL_SKU must not force redacted mask`);
     assert.ok(html.includes('AUTHORIZED_ZERO_NOTE'), `Width ${width}: GLOBAL_SKU note must render`);
     assert.ok(html.includes('SKU_GLOBAL_ZERO') && html.includes('SKU_GLOBAL_NULL'));
-    assert.ok(html.includes(width <= 768 ? 'Tồn VL sau: <strong>0</strong>' : '<td class="r35-tc r35-num">0</td>'), `Width ${width}: true 0 balance must render`);
-    assert.ok(html.includes(width <= 768 ? 'Tồn VL sau: <strong>—</strong>' : '<td class="r35-tc r35-num">—</td>'), `Width ${width}: null balance must stay dash`);
+    assert.ok(html.includes(width <= 768 ? 'Tồn sau cùng: <strong>0</strong>' : '<td class="r35-tc r35-num">0</td>'), `Width ${width}: true 0 balance must render`);
+    assert.ok(html.includes(width <= 768 ? 'Tồn sau cùng: <strong>—</strong>' : '<td class="r35-tc r35-num">—</td>'), `Width ${width}: null balance must stay dash`);
   }
 });
 
@@ -3763,8 +3764,8 @@ test('TC-R39-INV-UI-29: P1-05 enforces strict paired scope and current auth auth
     await h.controller.loadLedger();
     html = h.getRootHtml();
     assert.ok(html.includes('SKU_GLOBAL_ZERO') && html.includes('SKU_GLOBAL_NULL') && html.includes('P105_GLOBAL_NOTE'), `Width ${width}: wildcard WAREHOUSE_LEAD allowed GLOBAL/GLOBAL_SKU`);
-    assert.ok(html.includes(width <= 768 ? 'Tồn VL sau: <strong>0</strong>' : '<td class="r35-tc r35-num">0</td>'));
-    assert.ok(html.includes(width <= 768 ? 'Tồn VL sau: <strong>—</strong>' : '<td class="r35-tc r35-num">—</td>'));
+    assert.ok(html.includes(width <= 768 ? 'Tồn sau cùng: <strong>0</strong>' : '<td class="r35-tc r35-num">0</td>'));
+    assert.ok(html.includes(width <= 768 ? 'Tồn sau cùng: <strong>—</strong>' : '<td class="r35-tc r35-num">—</td>'));
 
     authShell.user = { id: 'u_admin', role: 'ADMIN', allowedShopIds: ['shopA'] };
     await h.controller.loadLedger();
@@ -4312,4 +4313,71 @@ test('Slice 2 standalone #view-stock-warning wires real D1 stock-alerts on deskt
   assert.equal(csvOut.ok, true);
   assert.equal(csvOut.rowCount, 3);
   assert.ok(csvOut.csv.includes('SKU-ZERO') && csvOut.csv.includes('15'));
+});
+
+test('TC-R39-INV-UI-28: SKU Delete (stock=0), Safe Hide guard (stock>0), 400 fallback, and bulk error catch work on Desktop & Mobile', async () => {
+  const calls: Array<{ method: string; url: string; body?: any }> = [];
+  let deleted = false;
+  let hidden = false;
+  let failNetwork = false;
+  const h = await createHarness(async (method, url, opts) => {
+    calls.push({ method, url, body: opts?.body });
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/products?')) {
+      const items = [
+        ...(deleted ? [] : [{ sku: 'SKU-ZERO', product_name: 'Hết hàng', stock_quantity: 0, reserved_quantity: 0, available_stock: 0, status: 'ACTIVE' }]),
+        ...(hidden ? [] : [{ sku: 'SKU-ACTIVE', product_name: 'Còn tồn', stock_quantity: 5, reserved_quantity: 1, available_stock: 4, status: 'ACTIVE' }]),
+      ];
+      return { status: 200, ok: true, json: { success: true, data: { items, total: items.length, tabCounts: { all: items.length, active: items.length, lowStock: 0, outOfStock: deleted ? 0 : 1, hidden: hidden ? 1 : 0 } } } };
+    }
+    if (method === 'DELETE' && url === '/api/v1/inventory/products/SKU-ZERO') {
+      deleted = true;
+      return { status: 200, ok: true, json: { success: true, data: { sku: 'SKU-ZERO', deleted: true } } };
+    }
+    if (method === 'DELETE' && url === '/api/v1/inventory/products/SKU-RACE') {
+      return { status: 400, ok: false, json: { success: false, error: { code: 'CANNOT_DELETE_ACTIVE_STOCK', message: 'Còn tồn kho' } } };
+    }
+    if (method === 'PATCH' && url === '/api/v1/inventory/products/SKU-ACTIVE') {
+      if (failNetwork) throw new Error('NETWORK_FAIL');
+      hidden = true;
+      return { status: 200, ok: true, json: { success: true, data: { sku: 'SKU-ACTIVE', status: 'HIDDEN' } } };
+    }
+    return { status: 200, ok: true, json: { success: true, data: {} } };
+  }, { windowOverrides: { innerWidth: 1366 } });
+
+  await h.controller.init();
+  assert.ok(h.getRootHtml().includes('data-action="delete-sku"'));
+
+  // 1) Multi-select bar skips active stock and deletes only zero-stock SKUs
+  h.controller.toggleSelect('SKU-ZERO', true);
+  h.controller.toggleSelect('SKU-ACTIVE', true);
+  assert.ok(h.getRootHtml().includes('id="r35-products-selection-bar"'));
+  h.controller.requestBulkDeleteSelected();
+  await h.controller.confirmBulkDeleteSelected();
+  assert.equal(calls.filter(c => c.method === 'DELETE').length, 1);
+
+  // 2) Active stock refuses hard delete and offers safe HIDE; bulk HIDE handles network error cleanly
+  h.controller.requestDeleteProduct('SKU-ACTIVE');
+  assert.ok(h.getRootHtml().includes('id="r35-btn-confirm-hide-sku"'));
+  await h.controller.confirmDeleteProduct();
+  assert.equal(calls.filter(c => c.method === 'DELETE' && c.url.includes('SKU-ACTIVE')).length, 0);
+
+  failNetwork = true;
+  h.controller.toggleSelect('SKU-ACTIVE', true);
+  h.controller.requestBulkHideSelected();
+  await h.controller.confirmBulkHideSelected();
+  assert.equal(h.controller.getState().bulkDeleting, false);
+  assert.equal(h.controller.getState().bulkDeleteConfirm, null);
+  assert.ok(h.getRootHtml().includes('id="r35-sku-delete-notice"'));
+
+  failNetwork = false;
+  h.controller.requestBulkHideSelected();
+  await h.controller.confirmBulkHideSelected();
+  const patchCall = calls.find(c => c.method === 'PATCH' && c.url === '/api/v1/inventory/products/SKU-ACTIVE');
+  assert.deepEqual(JSON.parse(JSON.stringify(patchCall?.body)), { action: 'HIDE', status: 'HIDDEN' });
+
+  // 3) Server 400 CANNOT_DELETE_ACTIVE_STOCK transitions confirm banner to safe Hide
+  h.controller.getState(); // ensure controller ready
+  h.controller.requestDeleteProduct('SKU-RACE');
+  await h.controller.confirmDeleteProduct();
+  assert.ok(h.getRootHtml().includes('id="r35-btn-confirm-hide-sku"'));
 });

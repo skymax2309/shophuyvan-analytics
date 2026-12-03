@@ -485,7 +485,7 @@ try {
     () => {
       const p = document.getElementById('r35-one-click-progress');
       const dataBadge = document.getElementById('r35-data-synced-badge');
-      return (p?.innerText || '').includes('start-tiktok-local-bridge.ps1') &&
+      return (p?.innerText || '').includes('19510') &&
         dataBadge?.getAttribute('data-has-synced-data') === 'true';
     },
     null,

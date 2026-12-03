@@ -154,7 +154,7 @@ describe('R39 TikTok Seller Center Login Slice — Security, UI Contract, Collec
       'UI must never display false "Đã đăng nhập Seller Center" wording without verified server attestation'
     );
     assert.equal(connectJs.includes('Official Partner API (OAuth)'), false, 'TikTok card must not render Official Partner API (OAuth) badge');
-    assert.ok(connectJs.includes('TikTok Shop — Seller Center (NO API)'), 'Must display canonical Seller Center (NO API) provider label');
+    assert.ok(connectJs.includes('TikTok Shop — Seller Center'), 'Must display canonical Seller Center provider label');
     assert.equal(connectJs.includes('tiktok-chrome-bridge-collector'), false, 'tiktok-chrome-connect.js must not reference deleted legacy collector');
     assert.equal(connectJs.includes('tiktok-chrome-bridge-helper'), false, 'tiktok-chrome-connect.js must not reference deleted legacy helper');
     assert.equal(connectJs.includes('r35-btn-open-csv-modal'), false, 'TikTok lane must remove manual CSV modal button');

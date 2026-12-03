@@ -332,7 +332,7 @@ const CONTROLS = [
       return p.waitForFunction(() => {
         const cur = window.OmiHubTikTokBridge?.getState()?.bridgeData;
         const toastText = document.getElementById('toast-container')?.innerText || '';
-        return cur?.effectiveStatus !== 'SYNCING_READ_ONLY' && (toastText.includes('Worker cannot launch Chrome') || toastText.includes('collector') || toastText.includes('Seller Center (NO API)'));
+        return cur?.effectiveStatus !== 'SYNCING_READ_ONLY' && (toastText.includes('Worker cannot launch Chrome') || toastText.includes('collector') || toastText.includes('Seller Center'));
       }, null, { timeout: 6000 }).then(() => true).catch(() => false);
     }
   },
@@ -2245,7 +2245,7 @@ try {
     ledgerReport.failClosedChecks.paginationNextPrev = true;
 
     const probeRedact = await runSkuProbe('__REDACTED__');
-    if (!probeRedact.bodyText.includes('— (Ẩn theo quyền)') || !probeRedact.bodyText.includes('REDACTED')) {
+    if (!probeRedact.bodyText.includes('— (Ẩn theo quyền)') || !probeRedact.bodyText.includes('ẩn theo quyền truy cập')) {
       fail(`ledger redacted null display failed: ${JSON.stringify(probeRedact)}`);
     }
     ledgerReport.failClosedChecks.redactedNull = true;
@@ -2306,9 +2306,9 @@ try {
       periodDesktop.surface !== 'desktop' ||
       periodDesktop.state !== 'loaded' ||
       periodDesktop.hasMobileCards !== 0 ||
-      !periodDesktop.txt.includes('OBSERVED_MOVEMENTS_ONLY') ||
-      !periodDesktop.txt.includes('Chưa xác nhận (null)') ||
-      !periodDesktop.txt.includes('RECORDED_CHAIN_CONSISTENT')
+      !periodDesktop.txt.includes('Chỉ tổng hợp các biến động ghi nhận trong kỳ') ||
+      !periodDesktop.txt.includes('Chưa xác nhận') ||
+      !periodDesktop.txt.includes('Chuỗi bản ghi liên tục')
     ) {
       fail(`period desktop check failed: ${JSON.stringify(periodDesktop)}`);
     }
@@ -2365,8 +2365,8 @@ try {
     if (
       periodMobile.surface !== 'mobile' ||
       periodMobile.desktopTable !== 0 ||
-      !periodMobile.txt.includes('LEDGER_GAP') ||
-      !periodMobile.txt.includes('Chưa xác nhận (null)') ||
+      !periodMobile.txt.includes('Phát hiện gián đoạn chuỗi bản ghi trong kỳ') ||
+      !periodMobile.txt.includes('Chưa xác nhận') ||
       periodMobile.scrollWidth > 392 ||
       periodMobile.skuFontSize < 16 ||
       periodMobile.loadBtnH < 44

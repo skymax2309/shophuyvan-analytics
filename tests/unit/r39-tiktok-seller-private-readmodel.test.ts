@@ -765,11 +765,11 @@ describe('R39 TikTok authenticated Seller Center private response contract, read
       { authenticated: true },
     );
 
-    assert.ok(mountEl.innerHTML.includes('TikTok Shop — Seller Center (NO API)'));
+    assert.ok(mountEl.innerHTML.includes('TikTok Shop — Seller Center'));
     assert.ok(mountEl.innerHTML.includes(sellerId));
     assert.ok(mountEl.innerHTML.includes('data-provider-connection-state="VERIFIED"'));
-    assert.ok(rowBadge.textContent.includes('TikTok Shop — Seller Center (NO API)'));
-    assert.ok(rowBadge.textContent.includes('[VERIFIED]'));
+    assert.ok(rowBadge.textContent.includes('TikTok Shop — Seller Center'));
+    assert.ok(rowBadge.textContent.includes('Phiên đã xác minh'));
 
     for (const [bridgeStatus, lastSuccessAt, count, expectedState] of [
       ['WAITING_USER_LOGIN', null, 0, 'PENDING_SESSION'],

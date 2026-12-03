@@ -10,7 +10,7 @@
   'use strict';
 
   const OFFICIAL_SELLER_CENTER_URL = 'https://seller-vn.tiktok.com';
-  const PROVIDER_LABEL = 'TikTok Shop — Seller Center (NO API)';
+  const PROVIDER_LABEL = 'TikTok Shop — Seller Center';
   const DEFAULT_LOCAL_BRIDGE_BASE = 'http://127.0.0.1:19510';
   const DEFAULT_POLL_SCHEDULE_MS = [400, 700, 1000, 1500, 2000, 3000];
   const MAX_ONE_CLICK_WAIT_MS = 330000;
@@ -256,15 +256,15 @@
   function getProviderStatePill(providerState) {
     switch (providerState) {
       case 'CONNECTED':
-        return '<span class="r35-badge r35-badge-verified" data-provider-connection-state="CONNECTED">CONNECTED</span>';
+        return '<span class="r35-badge r35-badge-verified" data-provider-connection-state="CONNECTED">Đã kết nối</span>';
       case 'VERIFIED':
-        return '<span class="r35-badge r35-badge-verified" data-provider-connection-state="VERIFIED">VERIFIED</span>';
+        return '<span class="r35-badge r35-badge-verified" data-provider-connection-state="VERIFIED">Đã xác minh</span>';
       case 'SYNCING':
-        return '<span class="r35-badge r35-badge-verified" data-provider-connection-state="SYNCING">SYNCING</span>';
+        return '<span class="r35-badge r35-badge-verified" data-provider-connection-state="SYNCING">Đang đồng bộ</span>';
       case 'BLOCKED':
-        return '<span class="r35-badge r35-badge-missing" data-provider-connection-state="BLOCKED">BLOCKED</span>';
+        return '<span class="r35-badge r35-badge-missing" data-provider-connection-state="BLOCKED">Cần đăng nhập lại</span>';
       default:
-        return '<span class="r35-badge r35-badge-warn" data-provider-connection-state="PENDING_SESSION">PENDING_SESSION</span>';
+        return '<span class="r35-badge r35-badge-warn" data-provider-connection-state="PENDING_SESSION">Chờ đăng nhập</span>';
     }
   }
 
@@ -314,31 +314,70 @@
     switch (status) {
       case 'CONNECTED_VERIFIED':
         return hasSyncedOrders
-          ? `${PROVIDER_LABEL} [CONNECTED] · Đã xác minh & có đơn`
-          : `${PROVIDER_LABEL} [VERIFIED] · Phiên Seller Center đã xác minh`;
+          ? `${PROVIDER_LABEL} · Đã xác minh & có đơn`
+          : `${PROVIDER_LABEL} · Phiên đã xác minh`;
       case 'MANUAL_LOGIN_REPORTED_UNVERIFIED':
-        return `${PROVIDER_LABEL} [${providerState}] · Đang chờ xác minh phiên TikTok`;
+        return `${PROVIDER_LABEL} · Đang chờ xác minh phiên TikTok`;
       case 'COLLECTOR_HEARTBEAT_ONLY':
-        return `${PROVIDER_LABEL} [${providerState}] · PC có tín hiệu — chưa xác minh Seller Center`;
+        return `${PROVIDER_LABEL} · PC có tín hiệu — chưa xác minh`;
       case 'WAITING_USER_LOGIN':
-        return `${PROVIDER_LABEL} [${providerState}] · Đã mở Seller Center`;
+        return `${PROVIDER_LABEL} · Đã mở Seller Center`;
       case 'SYNCING_READ_ONLY':
-        return `${PROVIDER_LABEL} [SYNCING] · Đang đọc dữ liệu chỉ đọc`;
+        return `${PROVIDER_LABEL} · Đang đồng bộ dữ liệu`;
       case 'PAUSED_PC_OFFLINE':
-        return `${PROVIDER_LABEL} [BLOCKED] · Máy tính offline`;
+        return `${PROVIDER_LABEL} · Máy tính đang tắt`;
       case 'REAUTH_REQUIRED':
-        return `${PROVIDER_LABEL} [BLOCKED] · Cần đăng nhập lại Seller Center`;
+        return `${PROVIDER_LABEL} · Cần đăng nhập lại`;
       case 'SESSION_EXPIRED':
-        return `${PROVIDER_LABEL} [BLOCKED] · Phiên Seller Center hết hạn`;
+        return `${PROVIDER_LABEL} · Phiên đã hết hạn`;
       case 'SYNC_STALE':
-        return `${PROVIDER_LABEL} [${providerState}] · Đồng bộ Seller Center chậm (>24h)`;
+        return `${PROVIDER_LABEL} · Chưa đồng bộ hơn 24 giờ`;
       case 'SYNC_ERROR':
-        return `${PROVIDER_LABEL} [BLOCKED] · ✕ Lỗi đồng bộ Seller Center`;
+        return `${PROVIDER_LABEL} · Lỗi đồng bộ`;
       case 'DISCONNECTED':
-        return `${PROVIDER_LABEL} [BLOCKED] · Đã ngắt kết nối Seller Center`;
+        return `${PROVIDER_LABEL} · Đã ngắt kết nối`;
       default:
-        return `${PROVIDER_LABEL} [${providerState}] · Chưa đăng nhập Seller Center`;
+        return `${PROVIDER_LABEL} · Chưa đăng nhập`;
     }
+  }
+
+  function resolveMainBadgeStyle(eff) {
+    if (eff === 'CONNECTED_VERIFIED' || eff === 'SYNCING_READ_ONLY') {
+      return {
+        cls: 'status-badge success',
+        html: eff === 'SYNCING_READ_ONLY'
+          ? '<span class="dot-live"></span> Đang đồng bộ'
+          : '<span class="dot-live"></span> Đã kết nối',
+        css: 'background:#ecfdf5; color:#15803d; border:1px solid #a7f3d0; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;',
+        expiryText: 'Phiên Chrome',
+        expiryStyle: 'font-size:11px; font-weight:600; color:#15803d; background:#ecfdf5; border:1px solid #a7f3d0; padding:2px 8px; border-radius:4px;',
+      };
+    }
+    if (eff === 'REAUTH_REQUIRED' || eff === 'SESSION_EXPIRED' || eff === 'SYNC_ERROR') {
+      return {
+        cls: 'status-badge danger',
+        html: 'Cần đăng nhập lại',
+        css: 'background:#fef2f2; color:#b91c1c; border:1px solid #fecaca; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;',
+        expiryText: 'Hết hạn phiên',
+        expiryStyle: 'font-size:11px; font-weight:600; color:#b91c1c; background:#fef2f2; border:1px solid #fecaca; padding:2px 8px; border-radius:4px;',
+      };
+    }
+    if (eff === 'DISCONNECTED') {
+      return {
+        cls: 'status-badge warning',
+        html: 'Đã ngắt kết nối',
+        css: 'background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;',
+        expiryText: 'Chưa kết nối',
+        expiryStyle: 'font-size:11px; font-weight:600; color:#64748b; background:#f8fafc; border:1px solid #e2e8f0; padding:2px 8px; border-radius:4px;',
+      };
+    }
+    return {
+      cls: 'status-badge warning',
+      html: eff === 'WAITING_USER_LOGIN' || eff === 'MANUAL_LOGIN_REPORTED_UNVERIFIED' ? 'Chờ xác minh' : 'Chưa kết nối',
+      css: 'background:#fef3c7; color:#b45309; border:1px solid #fde68a; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;',
+      expiryText: 'Phiên Chrome',
+      expiryStyle: 'font-size:11px; font-weight:600; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; padding:2px 8px; border-radius:4px;',
+    };
   }
 
   function getOfficialApiBadge() {
@@ -347,32 +386,69 @@
 
   function updateShopTableTikTokBadges() {
     const tbody = document.getElementById('shop-table-tbody');
-    if (!tbody) return;
-    const rows = tbody.querySelectorAll('tr[data-shoptype="tiktok"]');
-    rows.forEach((tr) => {
-      if (typeof tr.querySelectorAll === 'function') {
-        tr.querySelectorAll('.btn-api-tiktok-csv, .btn-api-add-app').forEach((btn) => {
-          btn.style.display = 'none';
-          btn.setAttribute('aria-hidden', 'true');
-          btn.tabIndex = -1;
-        });
-      }
-      const canonicalId = (tr.getAttribute('data-canonical-shopid') || '').trim();
-      const isSelected = Boolean(state.shopId && canonicalId && canonicalId === state.shopId);
-      tr.style.outline = isSelected ? '2px solid #0f172a' : '';
-      tr.style.background = isSelected ? '#f8fafc' : '';
-      const badgeEl = tr.querySelector('.tt-row-bridge-status[data-tt-bridge-shop]');
-      if (!badgeEl) return;
-      if (!canonicalId) {
-        badgeEl.textContent = 'Thiếu Shop ID chuẩn';
-        return;
-      }
-      const data = Object.prototype.hasOwnProperty.call(state.statusesByShopId, canonicalId)
-        ? state.statusesByShopId[canonicalId]
-        : null;
-      const eff = data ? (data.effectiveStatus || data.storedStatus || data.status || 'NOT_CONNECTED') : 'NOT_CONNECTED';
-      badgeEl.textContent = getRowStatusText(eff, data);
-    });
+    if (tbody) {
+      const rows = tbody.querySelectorAll('tr[data-shoptype="tiktok"]');
+      rows.forEach((tr) => {
+        if (typeof tr.querySelectorAll === 'function') {
+          tr.querySelectorAll('.btn-api-tiktok-csv, .btn-api-add-app').forEach((btn) => {
+            btn.style.display = 'none';
+            btn.setAttribute('aria-hidden', 'true');
+            btn.tabIndex = -1;
+          });
+        }
+        const canonicalId = (tr.getAttribute('data-canonical-shopid') || '').trim();
+        const isSelected = Boolean(state.shopId && canonicalId && canonicalId === state.shopId);
+        tr.style.outline = isSelected ? '2px solid #0f172a' : '';
+        tr.style.background = isSelected ? '#f8fafc' : '';
+        const badgeEl = tr.querySelector('.tt-row-bridge-status[data-tt-bridge-shop]');
+        if (!badgeEl) return;
+        if (!canonicalId) {
+          badgeEl.textContent = 'Thiếu Shop ID chuẩn';
+          return;
+        }
+        const data = Object.prototype.hasOwnProperty.call(state.statusesByShopId, canonicalId)
+          ? state.statusesByShopId[canonicalId]
+          : null;
+        const eff = data ? (data.effectiveStatus || data.storedStatus || data.status || 'NOT_CONNECTED') : 'NOT_CONNECTED';
+        badgeEl.textContent = getRowStatusText(eff, data);
+        const mainInfo = resolveMainBadgeStyle(eff);
+        const mainBadge = tr.querySelector('td:nth-child(5) .status-badge');
+        if (mainBadge) {
+          mainBadge.className = mainInfo.cls;
+          mainBadge.setAttribute('style', mainInfo.css);
+          mainBadge.innerHTML = mainInfo.html;
+        }
+        const expCell = tr.querySelector('td:nth-child(8) span');
+        if (expCell) {
+          expCell.setAttribute('style', mainInfo.expiryStyle);
+          expCell.textContent = mainInfo.expiryText;
+        }
+      });
+    }
+    const mobHost = document.getElementById('shv-shops-mobile-cards');
+    if (mobHost) {
+      mobHost.querySelectorAll('.shv-shop-mob-card[data-shoptype="tiktok"]').forEach((card) => {
+        const sub = card.querySelector('.shv-mob-card-sub');
+        const m = sub && sub.textContent ? sub.textContent.match(/ID:\s*(\S+)/) : null;
+        const canonicalId = m ? m[1] : '';
+        if (!canonicalId || canonicalId === '-') return;
+        const data = Object.prototype.hasOwnProperty.call(state.statusesByShopId, canonicalId)
+          ? state.statusesByShopId[canonicalId]
+          : null;
+        const eff = data ? (data.effectiveStatus || data.storedStatus || data.status || 'NOT_CONNECTED') : 'NOT_CONNECTED';
+        const mainInfo = resolveMainBadgeStyle(eff);
+        const mobBadge = card.querySelector('.status-badge');
+        if (mobBadge) {
+          mobBadge.className = mainInfo.cls;
+          mobBadge.setAttribute('style', mainInfo.css);
+          mobBadge.innerHTML = mainInfo.html;
+        }
+        const mobExp = card.querySelector('[data-tt-mob-expiry]');
+        if (mobExp) {
+          mobExp.textContent = mainInfo.expiryText;
+        }
+      });
+    }
   }
 
   function buildLaunchNoticeHtml(shopId, launchPayload) {
@@ -390,7 +466,7 @@
       <div style="margin:6px 0;padding:8px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:4px;color:#0f172a;">
         Shop ID đang kết nối: <code>${safeShopArg}</code> · Trạng thái mục tiêu: <code>VERIFIED</code> → <code>CONNECTED</code>.
       </div>
-      <em>Lưu ý: Trạng thái chờ chủ shop đăng nhập / đang chờ xác minh phiên TikTok chưa phải xác minh phiên thành công. Hệ thống chỉ đồng bộ trực tiếp qua Seller Center (NO API), không dùng Partner API OAuth và không nhập CSV thủ công.</em>
+      <em>Lưu ý: Trạng thái chờ chủ shop đăng nhập / đang chờ xác minh phiên TikTok chưa phải xác minh phiên thành công. Hệ thống chỉ đồng bộ trực tiếp qua Seller Center, không dùng Partner API OAuth và không nhập CSV thủ công.</em>
     `;
   }
 
@@ -996,7 +1072,7 @@
     },
 
     openShopCsv: async function () {
-      notifyToast('TikTok Shop dùng đồng bộ trực tiếp từ Seller Center (NO API) — đã ngừng nhập CSV thủ công.');
+      notifyToast('TikTok Shop dùng đồng bộ trực tiếp từ Seller Center — đã ngừng nhập CSV thủ công.');
       return { ok: false, retired: true };
     },
 
@@ -1106,7 +1182,7 @@
               sid,
               'warn',
               'LOCAL_BRIDGE_OFFLINE',
-              'Trình kết nối Chrome cục bộ chưa chạy (127.0.0.1:19510). Hãy chạy ops/dev/start-tiktok-local-bridge.ps1 để bật mở hồ sơ Chrome riêng một chạm.'
+              'Trình kết nối Chrome trên máy tính chưa bật (cổng 19510). Vui lòng mở ứng dụng kết nối TikTok Shop trên máy tính rồi bấm thử lại.'
             );
             await loadStatus(sid);
             return {
@@ -1655,7 +1731,7 @@
         await loadStatus(sid);
         notifyToast(
           res.json.data.note ||
-            'Đồng bộ đơn TikTok Shop thực hiện qua TikTok Shop — Seller Center (NO API) từ phiên Chrome đã xác minh.'
+            'Đồng bộ đơn TikTok Shop thực hiện qua TikTok Shop — Seller Center từ phiên Chrome đã xác minh.'
         );
       } else {
         notifyToast((res.json && res.json.error && res.json.error.message) || 'Lỗi kiểm tra đồng bộ');
@@ -1723,7 +1799,7 @@
     },
 
     openCsvModal: function () {
-      notifyToast('TikTok Shop dùng đồng bộ trực tiếp từ Seller Center (NO API) — đã ngừng nhập CSV thủ công.');
+      notifyToast('TikTok Shop dùng đồng bộ trực tiếp từ Seller Center — đã ngừng nhập CSV thủ công.');
       return { ok: false, retired: true };
     },
 
@@ -1732,6 +1808,7 @@
     getOfficialSellerCenterUrl: function () {
       return OFFICIAL_SELLER_CENTER_URL;
     },
+    updateRowBadges: updateShopTableTikTokBadges,
 
     getStatusBadgeHtml: function (status, data) {
       return getStatusBadge(status, data);

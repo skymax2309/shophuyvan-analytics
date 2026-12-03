@@ -591,7 +591,10 @@
     var escapedName = escapeHtml(rawName);
     var safeName = rawName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
-    var statusBadge = '<span class="status-badge warning" style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;">Chưa xác thực</span>';
+    var isTikTok = s.channel === 'tiktok';
+    var statusBadge = isTikTok
+      ? '<span class="status-badge info" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;">Đang kiểm tra</span>'
+      : '<span class="status-badge warning" style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;">Chưa xác thực</span>';
     if (s.status === 'connected') {
       statusBadge = '<span class="status-badge success" style="background:#ecfdf5; color:#15803d; border:1px solid #a7f3d0; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;"><span class="dot-live"></span> Đã kết nối</span>';
     } else if (s.status === 'expired') {
@@ -599,18 +602,17 @@
     } else if (s.status === 'token_stored') {
       statusBadge = '<span class="status-badge info" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;">Đã lưu token</span>';
     }
-    if (s.channel === 'tiktok') {
-      statusBadge += `<div class="tt-row-bridge-status" data-tt-bridge-shop="${escapeHtml(canonicalShopId)}" style="margin-top:4px; font-size:10.5px; color:#475569;">${canonicalShopId ? 'Seller Center: Chưa kiểm tra' : 'Thiếu Shop ID'}</div>`;
+    if (isTikTok) {
+      statusBadge += `<div class="tt-row-bridge-status" data-tt-bridge-shop="${escapeHtml(canonicalShopId)}" style="margin-top:4px; font-size:10.5px; color:#475569;">${canonicalShopId ? 'Seller Center: Đang kiểm tra' : 'Thiếu Shop ID'}</div>`;
     }
 
     var expireBadge = s.expireDate
       ? `<span style="font-size:11px; font-weight:600; color:${s.status === 'connected' ? '#15803d' : '#64748b'}; background:${s.status === 'connected' ? '#ecfdf5' : '#f1f5f9'}; border:1px solid ${s.status === 'connected' ? '#a7f3d0' : '#e2e8f0'}; padding:2px 8px; border-radius:4px;">${s.expireDate}</span>`
-      : '<span style="font-size:11px; font-weight:600; color:#94a3b8; background:#f8fafc; border:1px solid #e2e8f0; padding:2px 8px; border-radius:4px;">Chưa có token</span>';
+      : (isTikTok
+          ? '<span style="font-size:11px; font-weight:600; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; padding:2px 8px; border-radius:4px;">Phiên Chrome</span>'
+          : '<span style="font-size:11px; font-weight:600; color:#94a3b8; background:#f8fafc; border:1px solid #e2e8f0; padding:2px 8px; border-radius:4px;">Chưa có token</span>');
 
-    var inhouseStatus = s.auth_status === 'ACTIVE' ? 'ACTIVE' : (s.auth_status || 'Chưa gắn');
-    var adsStatus = s.adsPartnerId ? 'ACTIVE' : 'Chưa gắn';
-    var videoStatus = s.videoPartnerId ? 'ACTIVE' : 'Chưa gắn';
-    var tiktokActionButtons = s.channel === 'tiktok'
+    var tiktokActionButtons = isTikTok
       ? (canonicalShopId
         ? `
           <button type="button" class="btn-api-tiktok-login" data-tiktok-login-shop="${escapeHtml(canonicalShopId)}" onclick="window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.openShopLogin(this.getAttribute('data-tiktok-login-shop') || '')" style="padding:4px 9px; font-size:11px; border-radius:6px; border:1px solid #0f172a; background:#0f172a; color:#ffffff; font-weight:700; cursor:pointer;" title="Mở Chrome Seller Center cho shop này">
@@ -644,16 +646,9 @@
           <div>
             <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
               <strong style="color:#0f172a; font-size:13px;">${escapedName}</strong>
-              <span style="font-size:10px; background:${s.status === 'connected' ? '#dcfce7' : '#f1f5f9'}; color:${s.status === 'connected' ? '#15803d' : '#475569'}; font-weight:700; padding:1px 6px; border-radius:4px;">${s.status === 'connected' ? 'Hoạt động' : (s.auth_status || 'Chưa xác thực')}</span>
             </div>
             <div style="font-size:11px; color:#64748b; margin-top:3px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-              <span style="background:${s.auth_status === 'ACTIVE' ? '#dcfce7' : '#f1f5f9'}; color:${s.auth_status === 'ACTIVE' ? '#15803d' : '#64748b'}; font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px;">Bán hàng: ${inhouseStatus}</span>
-              <span style="background:${s.adsPartnerId ? '#dbeafe' : '#f1f5f9'}; color:${s.adsPartnerId ? '#1d4ed8' : '#64748b'}; font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px;">Ads: ${adsStatus}</span>
-              <span style="background:${s.videoPartnerId ? '#f3e8ff' : '#f1f5f9'}; color:${s.videoPartnerId ? '#7e22ce' : '#64748b'}; font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px;">Video: ${videoStatus}</span>
-              <span>•</span>
-              <span>Partner: <code style="color:#0f172a; font-weight:600;">${escapeHtml(s.partnerId || '-')}</code></span>
-              <span>•</span>
-              <span>Shop ID: <code style="color:#0284c7; font-weight:600;">${escapeHtml(canonicalShopId || '-')}</code></span>
+              <span>Mã gian hàng: <code style="color:#0284c7; font-weight:600;">${escapeHtml(canonicalShopId || '-')}</code></span>
             </div>
           </div>
         </div>
@@ -723,8 +718,8 @@
       var canonicalId = String(s.shopId || '').trim();
       var ch = String(s.channel || 'shopee').toLowerCase();
       var chLabel = ch === 'shopee' ? 'Shopee' : (ch === 'lazada' ? 'Lazada' : 'TikTok Shop');
-      var stLabel = s.status === 'connected' ? 'Đã kết nối' : (s.status === 'expired' ? 'Hết hạn token' : (s.status === 'token_stored' ? 'Đã lưu token' : 'Chưa xác thực'));
-      var stCls = s.status === 'connected' ? 'success' : (s.status === 'expired' ? 'danger' : 'warning');
+      var stLabel = s.status === 'connected' ? 'Đã kết nối' : (s.status === 'expired' ? 'Hết hạn token' : (s.status === 'token_stored' ? 'Đã lưu token' : (ch === 'tiktok' ? 'Đang kiểm tra' : 'Chưa xác thực')));
+      var stCls = s.status === 'connected' ? 'success' : (s.status === 'expired' ? 'danger' : (ch === 'tiktok' ? 'info' : 'warning'));
       var safeIdAttr = escapeHtml(sid);
       var safeNameAttr = escapeHtml(String(s.name || '@SHOP'));
       var ttBtn = ch === 'tiktok' && canonicalId
@@ -737,7 +732,7 @@
         '</div>' +
         '<div class="shv-mob-card-meta">' +
           '<div><span class="shv-mob-meta-label">Khu vực</span><span class="shv-mob-meta-val">' + (s.region === 'VN' ? 'Việt Nam' : escapeHtml(s.country || s.region || 'Quốc tế')) + '</span></div>' +
-          '<div><span class="shv-mob-meta-label">Hạn kết nối</span><span class="shv-mob-meta-val">' + escapeHtml(s.expireDate || 'Chưa có') + '</span></div>' +
+          '<div><span class="shv-mob-meta-label">Hạn kết nối</span><span class="shv-mob-meta-val" data-tt-mob-expiry="' + escapeHtml(canonicalId) + '">' + escapeHtml(s.expireDate || (ch === 'tiktok' ? 'Phiên Chrome' : 'Chưa có')) + '</span></div>' +
         '</div>' +
         '<div class="shv-mob-card-actions">' +
           ttBtn +
@@ -747,6 +742,9 @@
         '</div>' +
       '</div>';
     }).join('');
+    if (window.OmiHubTikTokBridge && typeof window.OmiHubTikTokBridge.updateRowBadges === 'function') {
+      window.OmiHubTikTokBridge.updateRowBadges();
+    }
   }
 
   window.escapeHtml = escapeHtml;
@@ -1216,9 +1214,9 @@
             : prog && prog.status === 'DEGRADED'
               ? 'Trạng thái hạn chế'
               : cp && cp.completed
-                ? 'Đã quét (mốc #' + cp.revision + ')'
+                ? 'Đã đồng bộ danh mục'
                 : cp && cp.revision > 0
-                  ? 'Đang dở (mốc #' + cp.revision + ')'
+                  ? 'Đang đồng bộ danh mục'
                   : 'Chưa đồng bộ';
       slot.innerHTML = '<span style="color:' + (prog && (prog.reauthRequired || prog.status === 'ERROR') ? '#b91c1c' : '#475569') + ';">' + escapeHtml(syncText) + '</span>';
     });

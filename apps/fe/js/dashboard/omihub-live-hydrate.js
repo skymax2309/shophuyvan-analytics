@@ -245,6 +245,9 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
       if (typeof window.renderShopsMobileCards === 'function') {
         window.renderShopsMobileCards(window.shopList || shopList, filterType);
       }
+      if (window.OmiHubTikTokBridge && typeof window.OmiHubTikTokBridge.updateRowBadges === 'function') {
+        window.OmiHubTikTokBridge.updateRowBadges();
+      }
     }
 
     // =========================================================================
@@ -491,13 +494,13 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
           sellerPanel.style.display = 'block';
           const descP = sellerPanel.querySelector('p');
           if (descP) {
-            descP.innerHTML = 'Chủ shop đăng nhập bằng tài khoản/mật khẩu/CAPTCHA/2FA trực tiếp trên trang chính thức <strong>https://seller-vn.tiktok.com</strong> trong trình duyệt Chrome. OmiHub <strong>không thu thập mật khẩu/cookie/OTP</strong> và đồng bộ đơn qua <strong>TikTok Shop — Seller Center (NO API)</strong> (không dùng Partner API OAuth, không nhập CSV thủ công).';
+            descP.innerHTML = 'Chủ shop đăng nhập bằng tài khoản/mật khẩu/CAPTCHA/2FA trực tiếp trên trang chính thức <strong>https://seller-vn.tiktok.com</strong> trong trình duyệt Chrome. OmiHub <strong>không thu thập mật khẩu/cookie/OTP</strong> và đồng bộ đơn qua <strong>TikTok Shop — Seller Center</strong> (không dùng Partner API OAuth, không nhập CSV thủ công).';
           }
         }
         if (openApiSections) openApiSections.style.display = 'none';
         if (saveBtn) saveBtn.style.display = 'none';
         if (subtitleMode) {
-          subtitleMode.innerText = 'TikTok Shop — Seller Center (NO API) · Đăng nhập trực tiếp trên seller-vn.tiktok.com';
+          subtitleMode.innerText = 'TikTok Shop — Seller Center · Đăng nhập trực tiếp trên seller-vn.tiktok.com';
         }
         renderTikTokModalSellerPanel();
       } else {
@@ -515,7 +518,7 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
     function selectTikTokConnectMode(mode) {
       currentTikTokConnectMode = 'seller_center';
       if (mode === 'partner_api' && typeof showToast === 'function') {
-        showToast('TikTok Shop chỉ hỗ trợ đồng bộ qua TikTok Shop — Seller Center (NO API).');
+        showToast('TikTok Shop chỉ hỗ trợ đồng bộ qua TikTok Shop — Seller Center.');
       }
       syncModalChannelModeVisibility();
     }
@@ -714,7 +717,7 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
     async function openTikTokCsvFromModal() {
       closeModal('modal-shop-api-config');
       if (typeof showToast === 'function') {
-        showToast('TikTok Shop dùng đồng bộ trực tiếp từ Seller Center (NO API) — đã ngừng nhập CSV thủ công.');
+        showToast('TikTok Shop dùng đồng bộ trực tiếp từ Seller Center — đã ngừng nhập CSV thủ công.');
       }
     }
 
@@ -1447,8 +1450,8 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
       const subtitle = document.querySelector('#view-shop-list .page-subtitle') || document.getElementById('shop-list-subtitle');
       if (subtitle) {
         subtitle.innerText = total === 0
-          ? '0 shop đang kết nối qua Open API'
-          : `${total} shop đang kết nối qua Open API (Shopee ${shopeeCount}, TikTok ${tiktokCount}, Lazada ${lazadaCount})`;
+          ? '0 shop đang kết nối'
+          : `${total} shop đang kết nối (Shopee ${shopeeCount}, TikTok ${tiktokCount}, Lazada ${lazadaCount})`;
       }
       const headerChipText = document.getElementById('header-shops-chip-text');
       if (headerChipText) {
