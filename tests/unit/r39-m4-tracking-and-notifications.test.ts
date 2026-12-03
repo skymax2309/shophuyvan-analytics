@@ -152,6 +152,7 @@ describe('R39 M4 Tracking Sync Hardening & Actionable Notifications (Slice 1)', 
     try {
       applyMigrations(sqlite);
       const now = 1796271000000;
+      const futureExpireAt = Math.max(now, Date.now()) + 86400_000;
       const masterKey = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
       const tok = await encryptSecret('tok', masterKey);
       const ref = await encryptSecret('ref', masterKey);
@@ -162,7 +163,7 @@ describe('R39 M4 Tracking Sync Hardening & Actionable Notifications (Slice 1)', 
            VALUES ('s1', 'shopee', 'shop_sp_1', 'Shop 1', 'ACTIVE', 1, 'live', '2032909', ?, ?, ?, ?, ?, ?),
                   ('s2', 'lazada', 'shop_lz_2', 'Shop 2', 'ACTIVE', 1, 'live', '111', ?, ?, ?, ?, ?, ?)`
         )
-        .run(sec, tok, ref, now + 3600_000, now - 2000, now - 2000, sec, tok, ref, now + 3600_000, now - 1000, now - 1000);
+        .run(sec, tok, ref, futureExpireAt, now - 2000, now - 2000, sec, tok, ref, futureExpireAt, now - 1000, now - 1000);
 
       const callOrder: string[] = [];
       const reg = new ConnectorRegistry();

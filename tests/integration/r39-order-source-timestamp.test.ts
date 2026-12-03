@@ -1244,7 +1244,7 @@ describe('SHV_R39_ORDER_SOURCE_TIMESTAMP — Authoritative Order Creation Date &
       partner_key: 't8_partner_key',
       access_token: 't8_access',
       refresh_token: 't8_refresh',
-      token_expire_at: now + 86400_000,
+      token_expire_at: Math.max(now, Date.now()) + 86400_000,
     });
 
     const packerToken = await staffAuth.issueJwt({

@@ -13,6 +13,12 @@
 - `E:\ShopHuyVan\tools\VERIFY_EDIT_GATE.ps1` đã được nối hard gate BeforeFinal: còn bất kỳ `output\test-tmp` nào thì BLOCKED. Muse phải trả `TEST_ARTIFACT_GATE=PASS` trong report. Không xóa actual regression test source, Git WIP, state D1/R2, browser profiles, backups, GateGuard-protected paths hay production.
 - Áp dụng từ 13/11/2026 cho các harness/test mới; mọi runner cũ khi sửa phải chuyển vào lifecycle này. Quyền xóa chỉ trong run-scoped root, không phải bypass hệ thống.
 
+## 0B. SHV_SAFE_D1_DIAGNOSTIC_GUARD — Cấm chạy ad-hoc SQL trực tiếp lên D1 production
+
+- Mọi chẩn đoán hiệu năng/lỗi D1 phải **ưu tiên đọc Cloudflare GraphQL Analytics (`d1QueriesAdaptiveGroups` — `0` D1 rowsRead)** trước khi chạm vào D1 HTTP query API.
+- **CẤM** agent chạy script inline (`fetch(.../d1/database/.../query)`) chứa correlated scalar subquery (`(SELECT ...)`), `CROSS JOIN`, `SELECT` không có `LIMIT <= 100`, hoặc quét toàn bảng trên các bảng lớn (`orders`, `order_items`, `order_event_ledger`, `order_logistics_timelines`, `order_financials`, `finance_order_observations`, `audit_logs`, `inventory_ledger`).
+- Mọi truy vấn đọc chẩn đoán lên D1 live bắt buộc đi qua `node scripts/safe-d1-inspect.mjs --sql "..."` — công cụ tự kiểm tra cú pháp, kiểm `EXPLAIN QUERY PLAN` chống full-table scan trước khi thực thi, và từ chối khi `D1_USAGE_LIVE.json` vượt ngưỡng `50%` `rowsRead`.
+
 ## 1. Vai trò của AGENTS.md
 
 `AGENTS.md` chỉ giữ luật nền móng, routing Skill, ranh giới project, quy tắc an toàn, deploy và điều kiện hoàn thành.

@@ -36,6 +36,7 @@ export interface ShopReconcileOutcome {
   readonly financeEstimatesCount?: number;
   readonly timelinesRefreshedCount?: number;
   readonly timelinesUpdatedCount?: number;
+  readonly returnsEventsEmittedCount?: number;
   readonly status: 'OK' | 'SKIPPED' | 'ERROR';
   readonly error?: string;
 }
@@ -54,6 +55,7 @@ export interface CronReconciliationReport {
   readonly totalFinanceEstimates?: number;
   readonly totalTimelinesRefreshed?: number;
   readonly totalTimelinesUpdated?: number;
+  readonly totalReturnsEventsEmitted?: number;
   readonly deduplicatedSingleFlight?: boolean;
   readonly skippedByQuotaGuard?: boolean;
   readonly quotaLevel?: D1QuotaLevel;
@@ -68,6 +70,55 @@ const DEFAULT_TIMELINE_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_TIMELINE_LIMIT_PER_SHOP = 3;
 const DEFAULT_MAX_TIMELINES_PER_CYCLE = 8;
 const MAX_CRON_ESTIMATED_SUBREQUESTS = 36;
+
+export type MappedReturnLedgerStatus =
+  | 'RETURN_REQUESTED'
+  | 'REVERSE_APPROVED'
+  | 'RETURNED'
+  | 'REFUNDED';
+
+export function mapReturnStatusToLedgerStatus(
+  channel: string,
+  rawStatus: string
+): MappedReturnLedgerStatus | null {
+  const norm = String(rawStatus || '').trim().toUpperCase();
+  if (!norm) return null;
+  if (
+    norm === 'CANCELLED' ||
+    norm === 'CANCELED' ||
+    norm === 'CANCEL' ||
+    norm === 'CANCEL_SUCCESS' ||
+    norm === 'BUYER_CANCEL' ||
+    norm === 'SELLER_CANCEL' ||
+    norm === 'CLOSED' ||
+    norm === 'CLOSE' ||
+    norm === 'REJECTED' ||
+    norm === 'REJECT' ||
+    norm === 'REJECT_SUCCESS'
+  ) {
+    return null;
+  }
+  const ch = String(channel || '').trim().toLowerCase();
+  if (ch === 'shopee') {
+    if (norm === 'REFUND_PAID' || norm === 'REFUNDED') return 'REFUNDED';
+    if (norm === 'ACCEPTED' || norm === 'REVERSE_APPROVED') return 'REVERSE_APPROVED';
+    return 'RETURN_REQUESTED';
+  }
+  if (ch === 'lazada') {
+    if (norm === 'REFUND_SUCCESS' || norm === 'REFUNDED') return 'REFUNDED';
+    if (norm === 'RETURN_SUCCESS' || norm === 'RETURNED') return 'RETURNED';
+    if (
+      norm === 'AGREE' ||
+      norm === 'WAIT_BUYER_RETURN' ||
+      norm === 'WAIT_SELLER_RECEIVE' ||
+      norm === 'REVERSE_APPROVED'
+    ) {
+      return 'REVERSE_APPROVED';
+    }
+    return 'RETURN_REQUESTED';
+  }
+  return null;
+}
 
 export class CronReconcilerService {
   private readonly webhookService: WebhookIngestionService;
@@ -181,6 +232,7 @@ export class CronReconcilerService {
     let totalFinanceEstimates = 0;
     let totalTimelinesRefreshed = 0;
     let totalTimelinesUpdated = 0;
+    let totalReturnsEventsEmitted = 0;
     let estimatedSubrequests = 0;
     let subrequestBudgetExhausted = false;
     let errorCount = 0;
@@ -208,6 +260,24 @@ export class CronReconcilerService {
           ordersFailedCount: 0,
           status: 'SKIPPED',
           error: `No connector registered for channel "${shop.channel}"`,
+        });
+        continue;
+      }
+
+      if (subrequestBudgetExhausted || estimatedSubrequests >= MAX_CRON_ESTIMATED_SUBREQUESTS - 1) {
+        outcomes.push({
+          channel: shop.channel,
+          shopId: shop.shop_id,
+          shopName: shop.shop_name,
+          tokenRefreshed: false,
+          ordersSyncedCount: 0,
+          ordersSkippedUnchangedCount: 0,
+          ordersSkippedStaleCount: 0,
+          ordersSkippedMissingTimestampCount: 0,
+          ordersConflictSkippedCount: 0,
+          ordersFailedCount: 0,
+          status: 'SKIPPED',
+          error: 'Deferred: Worker subrequest budget reached for this cycle',
         });
         continue;
       }
@@ -476,6 +546,96 @@ export class CronReconcilerService {
           }
         }
 
+        let returnsEventsEmittedForShop = 0;
+        const returnsChannel = (shop.channel || '').toLowerCase();
+        if (
+          !subrequestBudgetExhausted &&
+          !cronDeferral.skipAll &&
+          cronDeferral.deferred.length === 0 &&
+          estimatedSubrequests < MAX_CRON_ESTIMATED_SUBREQUESTS - 3 &&
+          shop.sync_orders === 1 &&
+          (returnsChannel === 'shopee' || returnsChannel === 'lazada') &&
+          (shop.environment || 'live').toLowerCase() !== 'test'
+        ) {
+          try {
+            const retConnector = params.registry.resolve(shop.channel) as any;
+            const pollNowMs = Date.now();
+            const retEntries: Array<{
+              readonly returnId: string;
+              readonly orderSn: string;
+              readonly rawStatus: string;
+              readonly eventTs: number;
+            }> = [];
+            if (returnsChannel === 'shopee' && typeof retConnector?.fetchReturnList === 'function') {
+              estimatedSubrequests += 1;
+              const retRes = await retConnector.fetchReturnList(authCtx, { pageSize: 20, nowMs: pollNowMs });
+              if (retRes?.subrequestBudgetExhausted === true) {
+                subrequestBudgetExhausted = true;
+              }
+              if (retRes?.ok && Array.isArray(retRes.items)) {
+                for (const item of retRes.items) {
+                  retEntries.push({
+                    returnId: String(item.returnSn ?? '').trim(),
+                    orderSn: String(item.orderSn ?? '').trim(),
+                    rawStatus: String(item.status ?? '').trim(),
+                    eventTs: Number(item.updateTimeMs ?? item.createTimeMs ?? pollNowMs) || pollNowMs,
+                  });
+                }
+              }
+            } else if (returnsChannel === 'lazada' && typeof retConnector?.fetchReverseOrders === 'function') {
+              estimatedSubrequests += 1;
+              const retRes = await retConnector.fetchReverseOrders(authCtx, { pageSize: 20, nowMs: pollNowMs });
+              if (retRes?.subrequestBudgetExhausted === true) {
+                subrequestBudgetExhausted = true;
+              }
+              if (retRes?.ok && Array.isArray(retRes.items)) {
+                for (const item of retRes.items) {
+                  retEntries.push({
+                    returnId: String(item.reverseOrderId ?? '').trim(),
+                    orderSn: String(item.orderSn ?? '').trim(),
+                    rawStatus: String(item.status ?? '').trim(),
+                    eventTs: Number(item.updateTimeMs ?? item.createTimeMs ?? pollNowMs) || pollNowMs,
+                  });
+                }
+              }
+            }
+
+            if (retEntries.length > 0) {
+              const createdNowMs = Date.now();
+              for (const entry of retEntries) {
+                const mappedStatus = mapReturnStatusToLedgerStatus(returnsChannel, entry.rawStatus);
+                if (!mappedStatus || !entry.returnId || !entry.orderSn) continue;
+                const safeRetId = entry.returnId.replace(/[^A-Za-z0-9._-]/g, '_');
+                const eventId = `ret_${returnsChannel}_${shop.shop_id}_${mappedStatus}_${safeRetId}`.slice(0, 128);
+                const payloadHash = `ret:${entry.returnId}:${entry.rawStatus}:${entry.eventTs}`.slice(0, 128);
+                const insRes = await params.db
+                  .prepare(
+                    `INSERT OR IGNORE INTO order_event_ledger (
+                       event_id, channel, shop_id, order_sn, event_ts, status, outcome, payload_hash, created_at
+                     ) VALUES (?, ?, ?, ?, ?, ?, 'APPLY_UPDATE', ?, ?);`
+                  )
+                  .bind(
+                    eventId,
+                    returnsChannel,
+                    shop.shop_id,
+                    entry.orderSn,
+                    entry.eventTs,
+                    mappedStatus,
+                    payloadHash,
+                    createdNowMs
+                  )
+                  .run();
+                if (Number((insRes as any)?.meta?.changes ?? 0) > 0) {
+                  returnsEventsEmittedForShop++;
+                  totalReturnsEventsEmitted++;
+                }
+              }
+            }
+          } catch {
+            // Non-fatal: returns polling is additive and must never break primary order cron reconciliation
+          }
+        }
+
         let financeSyncedForShop = 0;
         let financeEstimatesForShop = 0;
         const financeChannel = (shop.channel || '').toLowerCase();
@@ -533,12 +693,19 @@ export class CronReconcilerService {
                 timelinesUpdatedCount: timelinesUpdatedForShop,
               }
             : {}),
+          ...(returnsEventsEmittedForShop > 0
+            ? { returnsEventsEmittedCount: returnsEventsEmittedForShop }
+            : {}),
           status: failedOrdersForShop > 0 ? 'ERROR' : 'OK',
           ...(failedOrdersForShop > 0
             ? { error: `${failedOrdersForShop} order(s) failed during reconciliation: ${firstOrderError}` }
             : {}),
         });
       } catch (err: any) {
+        const errMsg = String(err?.message || 'Unknown reconciliation error');
+        if (/too many subrequests/i.test(errMsg)) {
+          subrequestBudgetExhausted = true;
+        }
         errorCount++;
         outcomes.push({
           channel: shop.channel,
@@ -552,7 +719,7 @@ export class CronReconcilerService {
           ordersConflictSkippedCount: 0,
           ordersFailedCount: 0,
           status: 'ERROR',
-          error: err?.message || 'Unknown reconciliation error',
+          error: errMsg,
         });
       }
     }
@@ -600,6 +767,7 @@ export class CronReconcilerService {
       totalOrdersConflictSkipped,
       ...(params.financeSyncService ? { totalFinanceSynced, totalFinanceEstimates } : {}),
       ...(params.orderLogisticsTimelineService ? { totalTimelinesRefreshed, totalTimelinesUpdated } : {}),
+      ...(totalReturnsEventsEmitted > 0 ? { totalReturnsEventsEmitted } : {}),
       deduplicatedSingleFlight: false,
       errorCount,
       outcomes,

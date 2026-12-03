@@ -1657,6 +1657,7 @@
     activeCategory: 'important',
     requestSeq: 0,
     items: [],
+    importantItems: [],
     seenIds: new Set(),
     latestCursorMs: 0,
     latestCursorEventId: null,
@@ -1733,12 +1734,26 @@
     }
   }
 
-  function computeUnreadCount() {
+  function countUnreadInList(list) {
     var count = 0;
-    for (var i = 0; i < notifState.items.length; i++) {
-      if ((notifState.items[i].createdAt || 0) > notifState.lastReadMs) count++;
+    if (!Array.isArray(list)) return 0;
+    for (var i = 0; i < list.length; i++) {
+      if ((list[i].createdAt || 0) > notifState.lastReadMs) count++;
     }
     return count;
+  }
+
+  function computeUnreadCount() {
+    var curCount = countUnreadInList(notifState.items);
+    if (
+      (notifState.activeCategory || 'important') !== 'important' &&
+      Array.isArray(notifState.importantItems) &&
+      notifState.importantItems.length > 0
+    ) {
+      var impCount = countUnreadInList(notifState.importantItems);
+      return impCount > curCount ? impCount : curCount;
+    }
+    return curCount;
   }
 
   function ensureMobileNotifButton() {
@@ -1943,6 +1958,9 @@
             }
           }
         }
+      }
+      if (reqCat === 'important') {
+        notifState.importantItems = notifState.items.slice(0, 50);
       }
     } catch (_) {
       // Non-blocking background feed: never break main view

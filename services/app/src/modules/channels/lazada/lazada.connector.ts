@@ -48,6 +48,26 @@ export interface LazadaOrderTimestampDetail {
   readonly totalAmount?: number;
 }
 
+export interface LazadaReverseOrderSummary {
+  readonly reverseOrderId: string;
+  readonly orderSn: string;
+  readonly status: string;
+  readonly requestType?: string;
+  readonly reasonText?: string;
+  readonly refundAmount?: number;
+  readonly createTimeMs: number | null;
+  readonly updateTimeMs: number | null;
+}
+
+export interface LazadaReverseOrdersResult {
+  readonly ok: boolean;
+  readonly items: ReadonlyArray<LazadaReverseOrderSummary>;
+  readonly permissionMissing?: boolean;
+  readonly subrequestBudgetExhausted?: boolean;
+  readonly errorCode?: string;
+  readonly errorMessage?: string;
+}
+
 export interface LazadaOrderItemDetail {
   readonly orderItemId: string;
   readonly orderId: string;
@@ -1798,6 +1818,117 @@ export class LazadaOmsConnector implements IChannelConnector {
         return { granted: false, status: 'REAUTH_REQUIRED', code: err.lazadaCode || 'TOKEN_INVALID', message: msg };
       }
       return { granted: false, status: 'PROBE_FAILED', code: err.lazadaCode || 'PROBE_FAILED', message: msg };
+    }
+  }
+
+  /**
+   * Read-only Lazada `/reverse/getreverseordersforseller` polling (`<= 1` subrequest).
+   * Fail-soft on permission/quota errors so background cron stays resilient.
+   */
+  async fetchReverseOrders(
+    auth: ChannelAuthContext,
+    options: {
+      readonly lookbackWindowMs?: number;
+      readonly pageSize?: number;
+      readonly nowMs?: number;
+    } = {}
+  ): Promise<LazadaReverseOrdersResult> {
+    if (auth.credentials?.environment === 'test') {
+      return { ok: true, items: [] };
+    }
+    try {
+      const { appKey, appSecret, accessToken } = this.requireShopAuth(auth);
+      const nowMs = typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+      const defaultWindowMs = 7 * 24 * 60 * 60 * 1000;
+      const windowMs =
+        typeof options.lookbackWindowMs === 'number' &&
+        Number.isFinite(options.lookbackWindowMs) &&
+        options.lookbackWindowMs > 0
+          ? Math.trunc(options.lookbackWindowMs)
+          : defaultWindowMs;
+      const cutoffMs = Math.max(0, nowMs - windowMs);
+      const pageSize =
+        typeof options.pageSize === 'number' && Number.isFinite(options.pageSize)
+          ? Math.min(50, Math.max(1, Math.trunc(options.pageSize)))
+          : 20;
+
+      const res = await this.callSignedLazadaEndpoint({
+        baseUrl: LAZADA_VN_API_BASE_URL,
+        apiPath: '/reverse/getreverseordersforseller',
+        method: 'GET',
+        appKey,
+        appSecret,
+        accessToken,
+        apiParams: {
+          page_no: '1',
+          page_size: String(pageSize),
+        },
+      });
+
+      const rawItems: any[] = Array.isArray(res?.result?.items)
+        ? res.result.items
+        : Array.isArray(res?.data?.items)
+          ? res.data.items
+          : Array.isArray(res?.data)
+            ? res.data
+            : [];
+
+      const items: LazadaReverseOrderSummary[] = [];
+      for (const row of rawItems) {
+        const reverseOrderId = String(row?.reverse_order_id ?? row?.reverseOrderId ?? '').trim();
+        const orderSn = String(row?.trade_order_id ?? row?.order_id ?? row?.tradeOrderId ?? '').trim();
+        const firstLine = Array.isArray(row?.reverse_order_lines) ? row.reverse_order_lines[0] : undefined;
+        const rawStatus =
+          row?.status ??
+          row?.reverse_status ??
+          firstLine?.reverse_status ??
+          firstLine?.status ??
+          '';
+        const status = String(rawStatus).trim().toUpperCase();
+        if (!reverseOrderId || !orderSn || !status) continue;
+
+        const createTimeMs = parseAuthoritativeProviderTimestampMs(row?.gmt_create ?? row?.created_at ?? firstLine?.gmt_create) ?? null;
+        const updateTimeMs = parseAuthoritativeProviderTimestampMs(row?.gmt_modified ?? row?.updated_at ?? firstLine?.gmt_modified ?? row?.gmt_create) ?? null;
+        const effectiveTs = updateTimeMs ?? createTimeMs;
+        if (effectiveTs !== null && effectiveTs < cutoffMs) {
+          continue;
+        }
+
+        const refundNum = Number(row?.refund_amount ?? firstLine?.refund_amount ?? firstLine?.paid_price);
+        items.push({
+          reverseOrderId,
+          orderSn,
+          status,
+          ...(typeof row?.request_type === 'string' && row.request_type.trim() ? { requestType: row.request_type.trim() } : {}),
+          ...(typeof (firstLine?.reason_text ?? row?.reason_text) === 'string' && String(firstLine?.reason_text ?? row?.reason_text).trim()
+            ? { reasonText: String(firstLine?.reason_text ?? row?.reason_text).trim() }
+            : {}),
+          ...(Number.isFinite(refundNum) && refundNum > 0 ? { refundAmount: refundNum } : {}),
+          createTimeMs,
+          updateTimeMs,
+        });
+      }
+
+      return { ok: true, items };
+    } catch (err: any) {
+      const code = String(err?.lazadaCode || err?.code || '').trim();
+      const msg = String(err?.message || 'Lazada reverse orders lookup failed');
+      const lower = `${code} ${msg}`.toLowerCase();
+      return {
+        ok: false,
+        items: [],
+        permissionMissing:
+          lower.includes('permission') ||
+          lower.includes('scope') ||
+          lower.includes('access_denied') ||
+          lower.includes('forbidden') ||
+          lower.includes('illegal') ||
+          lower.includes('401') ||
+          lower.includes('403'),
+        subrequestBudgetExhausted: lower.includes('too many subrequests'),
+        errorCode: code || 'LAZADA_REVERSE_ERROR',
+        errorMessage: msg,
+      };
     }
   }
 

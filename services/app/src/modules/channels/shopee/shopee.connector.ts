@@ -82,6 +82,25 @@ export interface ShopeeTrackingInfoResult {
   readonly rateLimited?: boolean;
 }
 
+export interface ShopeeReturnSummary {
+  readonly returnSn: string;
+  readonly orderSn: string;
+  readonly status: string;
+  readonly reason?: string;
+  readonly refundAmount?: number;
+  readonly createTimeMs: number | null;
+  readonly updateTimeMs: number | null;
+}
+
+export interface ShopeeReturnListResult {
+  readonly ok: boolean;
+  readonly items: ReadonlyArray<ShopeeReturnSummary>;
+  readonly permissionMissing?: boolean;
+  readonly subrequestBudgetExhausted?: boolean;
+  readonly errorCode?: string;
+  readonly errorMessage?: string;
+}
+
 export interface ShopeeOrderTimestampDetail {
   readonly orderSn: string;
   readonly createTimeMs: number | null;
@@ -1378,6 +1397,128 @@ export class ShopeeConnector implements IChannelConnector {
         return { granted: false, status: 'REAUTH_REQUIRED', code: err.shopeeError || 'error_auth', message: msg };
       }
       return { granted: false, status: 'PROBE_FAILED', code: err.shopeeError || 'error_probe', message: msg };
+    }
+  }
+
+  /**
+   * Read-only official Shopee V2 `v2.returns.get_return_list` polling (`<= 1` subrequest).
+   * Fail-soft on permission/quota errors so background cron stays resilient.
+   */
+  async fetchReturnList(
+    auth: ChannelAuthContext,
+    options: {
+      readonly lookbackWindowMs?: number;
+      readonly pageSize?: number;
+      readonly nowMs?: number;
+    } = {}
+  ): Promise<ShopeeReturnListResult> {
+    try {
+      const { partnerId, partnerKey, shopId, accessToken, baseUrl } = this.requireShopAuth(auth);
+      const nowMs = typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+      const maxWindowMs = 14 * 24 * 60 * 60 * 1000;
+      const defaultWindowMs = 7 * 24 * 60 * 60 * 1000;
+      const windowMs =
+        typeof options.lookbackWindowMs === 'number' &&
+        Number.isFinite(options.lookbackWindowMs) &&
+        options.lookbackWindowMs > 0
+          ? Math.min(maxWindowMs, Math.trunc(options.lookbackWindowMs))
+          : defaultWindowMs;
+      const pageSize =
+        typeof options.pageSize === 'number' && Number.isFinite(options.pageSize)
+          ? Math.min(50, Math.max(1, Math.trunc(options.pageSize)))
+          : 20;
+
+      const updateToSec = Math.floor(nowMs / 1000);
+      const updateFromSec = Math.max(1, updateToSec - Math.floor(windowMs / 1000));
+      const path = '/api/v2/returns/get_return_list';
+      const timestamp = updateToSec;
+      const sign = await signShopeeShopApi({
+        partnerId,
+        partnerKey,
+        path,
+        timestamp,
+        accessToken,
+        shopId,
+      });
+
+      const url = new URL(`${baseUrl}${path}`);
+      url.searchParams.set('partner_id', partnerId);
+      url.searchParams.set('timestamp', String(timestamp));
+      url.searchParams.set('access_token', accessToken);
+      url.searchParams.set('shop_id', shopId);
+      url.searchParams.set('sign', sign);
+      url.searchParams.set('page_no', '0');
+      url.searchParams.set('page_size', String(pageSize));
+      url.searchParams.set('update_time_from', String(updateFromSec));
+      url.searchParams.set('update_time_to', String(updateToSec));
+
+      const res = await this.fetcher(url.toString(), { method: 'GET' });
+      let json: any;
+      try {
+        json = await res.json();
+      } catch {
+        return {
+          ok: false,
+          items: [],
+          permissionMissing: res.status === 401 || res.status === 403,
+          errorCode: 'SHOPEE_RETURNS_INVALID_JSON',
+          errorMessage: `Invalid JSON response (HTTP ${res.status})`,
+        };
+      }
+      if (!res.ok || json?.error) {
+        const errCode = String(json?.error || res.status || 'SHOPEE_RETURNS_ERROR');
+        const errMsg = String(json?.message || 'Shopee return list lookup failed');
+        const lower = `${errCode} ${errMsg}`.toLowerCase();
+        return {
+          ok: false,
+          items: [],
+          permissionMissing:
+            res.status === 401 ||
+            res.status === 403 ||
+            lower.includes('error_auth') ||
+            lower.includes('error_permission') ||
+            lower.includes('no_access') ||
+            lower.includes('scope'),
+          subrequestBudgetExhausted: lower.includes('too many subrequests'),
+          errorCode: errCode,
+          errorMessage: errMsg,
+        };
+      }
+
+      const rawList: any[] = Array.isArray(json?.response?.return)
+        ? json.response.return
+        : Array.isArray(json?.response?.return_list)
+          ? json.response.return_list
+          : [];
+      const items: ShopeeReturnSummary[] = [];
+      for (const r of rawList) {
+        const returnSn = String(r?.return_sn ?? '').trim();
+        const orderSn = String(r?.order_sn ?? '').trim();
+        const status = String(r?.status ?? '').trim().toUpperCase();
+        if (!returnSn || !orderSn || !status) continue;
+        const refundNum = Number(r?.refund_amount);
+        items.push({
+          returnSn,
+          orderSn,
+          status,
+          ...(typeof r?.reason === 'string' && r.reason.trim() ? { reason: r.reason.trim() } : {}),
+          ...(Number.isFinite(refundNum) && refundNum > 0 ? { refundAmount: refundNum } : {}),
+          createTimeMs: parseAuthoritativeProviderTimestampMs(r?.create_time) ?? null,
+          updateTimeMs: parseAuthoritativeProviderTimestampMs(r?.update_time) ?? null,
+        });
+      }
+      return { ok: true, items };
+    } catch (err: any) {
+      const msg = String(err?.message || 'Shopee return list lookup failed');
+      const lower = msg.toLowerCase();
+      return {
+        ok: false,
+        items: [],
+        permissionMissing: lower.includes('permission') || lower.includes('error_auth') || lower.includes('scope'),
+        subrequestBudgetExhausted: lower.includes('too many subrequests'),
+        errorCode: 'SHOPEE_RETURNS_ERROR',
+        errorMessage: msg,
+      };
     }
   }
 
