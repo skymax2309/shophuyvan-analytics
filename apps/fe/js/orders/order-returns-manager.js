@@ -612,6 +612,9 @@
     if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.isPrintHistoryOpen === 'function' && window.OmiHubPrintManager.isPrintHistoryOpen()) {
       window.OmiHubPrintManager.closePrintHistoryWorkspace();
     }
+    if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen === 'function' && window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen()) {
+      window.OmiHubWarehouseOps.closeWarehouseWorkspace();
+    }
     state.open = true;
     toggleNormalOrderContainers(true);
     ensureWorkspaceRoot();

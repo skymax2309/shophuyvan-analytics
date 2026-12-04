@@ -485,6 +485,7 @@
         !el ||
         el.id === WORKSPACE_ID ||
         el.id === 'shv-returns-workspace' ||
+        el.id === 'shv-warehouse-ops-workspace' ||
         el.id === 'order-period-toolbar' ||
         el.id === 'order-period-history-toolbar'
       ) {
@@ -723,6 +724,9 @@
   function openPrintHistoryWorkspace() {
     if (window.OmiHubReturnsManager && typeof window.OmiHubReturnsManager.isReturnsWorkspaceOpen === 'function' && window.OmiHubReturnsManager.isReturnsWorkspaceOpen()) {
       window.OmiHubReturnsManager.closeReturnsWorkspace();
+    }
+    if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen === 'function' && window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen()) {
+      window.OmiHubWarehouseOps.closeWarehouseWorkspace();
     }
     state.open = true;
     toggleNormalOrderContainers(true);

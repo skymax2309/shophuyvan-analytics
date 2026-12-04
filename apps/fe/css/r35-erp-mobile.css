@@ -3771,7 +3771,9 @@ body[data-active-view="view-order-list"] .canvas-stage.mobile-frame-active .cont
   }
 
   .shv-ret-workspace .shv-ret-type-tabs,
-  .shv-prn-workspace .shv-ret-type-tabs {
+  .shv-prn-workspace .shv-ret-type-tabs,
+  .shv-wh-workspace .feature-tabs-bar.shv-prn-type-tabs,
+  .feature-tabs-bar.shv-ret-type-tabs {
     display: flex !important;
     overflow-x: auto;
     gap: 6px;

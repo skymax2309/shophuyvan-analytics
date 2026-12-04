@@ -269,7 +269,12 @@
     var bar = ensureLoadMoreBarMounted(orderView);
     if (!bar) return;
 
-    if (!hasMorePages()) {
+    if (
+      !hasMorePages() ||
+      (window.OmiHubReturnsManager && typeof window.OmiHubReturnsManager.isReturnsWorkspaceOpen === 'function' && window.OmiHubReturnsManager.isReturnsWorkspaceOpen()) ||
+      (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.isPrintHistoryOpen === 'function' && window.OmiHubPrintManager.isPrintHistoryOpen()) ||
+      (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen === 'function' && window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen())
+    ) {
       bar.style.display = 'none';
       return;
     }
@@ -347,6 +352,9 @@
             '<button type="button" class="period-btn" id="btn-period-print-history">' +
               'Lịch sử in đơn' +
             '</button>' +
+            '<button type="button" class="period-btn" id="btn-period-warehouse-ops">' +
+              'Nhặt hàng &amp; Bàn giao' +
+            '</button>' +
           '</div>' +
           '<button type="button" class="btn btn-outline" id="btn-toggle-monthly-archive" style="font-size:12px;">Lưu trữ >60 ngày</button>' +
         '</div>' +
@@ -381,6 +389,11 @@
       document.getElementById('btn-period-print-history')?.addEventListener('click', function () {
         if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.openPrintHistoryWorkspace === 'function') {
           window.OmiHubPrintManager.openPrintHistoryWorkspace();
+        }
+      });
+      document.getElementById('btn-period-warehouse-ops')?.addEventListener('click', function () {
+        if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.openWarehouseWorkspace === 'function') {
+          window.OmiHubWarehouseOps.openWarehouseWorkspace('pick');
         }
       });
       document.getElementById('order-period-month-picker')?.addEventListener('change', function (ev) {
@@ -498,6 +511,9 @@
     if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.closePrintHistoryWorkspace === 'function') {
       window.OmiHubPrintManager.closePrintHistoryWorkspace();
     }
+    if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.closeWarehouseWorkspace === 'function') {
+      window.OmiHubWarehouseOps.closeWarehouseWorkspace();
+    }
     ensureToolbarMounted();
     var reqSeq = ++activeState.requestSeq;
     activeState.scope = scope || 'current_month';
@@ -599,8 +615,17 @@
       'modal-order-advanced-filter',
       'modal-order-internal-note',
       'modal-confirm-return-receipt',
+      'modal-a6-pdf-viewer',
+      'modal-pick-list-detail',
+      'modal-create-handover',
     ];
     if (window.OmiHubReturnsManager && typeof window.OmiHubReturnsManager.isReturnsWorkspaceOpen === 'function' && window.OmiHubReturnsManager.isReturnsWorkspaceOpen()) {
+      return true;
+    }
+    if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.isPrintHistoryOpen === 'function' && window.OmiHubPrintManager.isPrintHistoryOpen()) {
+      return true;
+    }
+    if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen === 'function' && window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen()) {
       return true;
     }
     if (typeof document.getElementById === 'function') {
@@ -2245,6 +2270,8 @@
             '<button type="button" class="r35-btn r35-btn-primary" data-mob-action="act-prepare-batch">Chuẩn bị hàng loạt</button>' +
             '<button type="button" class="r35-btn" data-mob-action="act-print-label">In phiếu sàn (A6)</button>' +
             '<button type="button" class="r35-btn" data-mob-action="open-print-history">Lịch sử in đơn</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="open-pick-lists">Nhặt hàng (Gom SKU)</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="open-handover-manifests">Phiếu bàn giao shipper</button>' +
             '<button type="button" class="r35-btn" data-mob-action="act-print-instant">In đơn hỏa tốc</button>' +
             '<button type="button" class="r35-btn" data-mob-action="act-view-items">Xem sản phẩm cần nhặt</button>' +
             '<button type="button" class="r35-btn" data-mob-action="act-assign-pick">Phân công nhặt hàng</button>' +
@@ -2266,6 +2293,9 @@
       return;
     }
     if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.isPrintHistoryOpen === 'function' && window.OmiHubPrintManager.isPrintHistoryOpen()) {
+      return;
+    }
+    if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen === 'function' && window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen()) {
       return;
     }
     var root = ensureMountedRoot();
@@ -2732,6 +2762,18 @@
               } else {
                 window.OmiHubPrintManager.openPrintHistoryWorkspace();
               }
+            }
+            return;
+          case 'open-pick-lists':
+            closeActionsSheet();
+            if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.openWarehouseWorkspace === 'function') {
+              window.OmiHubWarehouseOps.openWarehouseWorkspace('pick');
+            }
+            return;
+          case 'open-handover-manifests':
+            closeActionsSheet();
+            if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.openWarehouseWorkspace === 'function') {
+              window.OmiHubWarehouseOps.openWarehouseWorkspace('handover');
             }
             return;
           case 'view-label':

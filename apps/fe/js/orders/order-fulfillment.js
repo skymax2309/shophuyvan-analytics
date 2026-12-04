@@ -136,7 +136,7 @@
       `;
     } else if (subStatus === 'da-dong-goi') {
       container.innerHTML = `
-        <button class="btn btn-primary" style="height:34px; padding:0 14px; font-size:12px; font-weight:700;" onclick="window.showToast('Đang hoàn thiện kết nối ManifestService để tạo phiếu bàn giao...', 'info')">
+        <button class="btn btn-primary" style="height:34px; padding:0 14px; font-size:12px; font-weight:700;" onclick="window.OmiHubWarehouseOps ? window.OmiHubWarehouseOps.openCreateHandoverModal() : window.showToast('Module Kho Vận chưa sẵn sàng.')">
           Tạo phiếu giao
         </button>
         <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModalPrintLabel()">
@@ -837,8 +837,12 @@
   }
 
   function savePickAssignment() {
-    window.closeModal('modal-assign-picking');
-    window.showToast('Phân công nhặt hàng đang kết nối PickListService (Chưa kết nối Core).');
+    if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.submitPickAssignment === 'function') {
+      window.OmiHubWarehouseOps.submitPickAssignment();
+    } else {
+      window.closeModal('modal-assign-picking');
+      window.showToast('Module Nhặt hàng chưa sẵn sàng. Vui lòng tải lại trang.');
+    }
   }
 
   // 8. QUICK VIEW ITEMS MODAL (TRUTHFUL RENDERING - ZERO FAKE DATA)
@@ -3311,7 +3315,7 @@
             <div id="pick-partial-scope-warning" style="display:none; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:12px; color:#92400e;"></div>
             <div style="margin-bottom:14px;">
               <label style="font-weight:600; font-size:12px; color:#475569; display:block; margin-bottom:6px;">Nhân viên kho phụ trách nhặt hàng:</label>
-              <select class="select-input" style="width:100%; height:36px; font-size:12.5px;">
+              <select id="pick-assignee-select" class="select-input" style="width:100%; height:36px; font-size:12.5px;">
                 <option>Huy Vân (Kho Chính)</option>
                 <option>Nhân viên kho 01</option>
                 <option>Nhân viên kho 02</option>
@@ -3319,7 +3323,7 @@
             </div>
             <div>
               <label style="font-weight:600; font-size:12px; color:#475569; display:block; margin-bottom:6px;">Ghi chú đợt nhặt hàng:</label>
-              <textarea class="text-input" style="width:100%; height:60px; font-size:12px;" placeholder="Ví dụ: Đợt nhặt ca sáng Shopee + TikTok..."></textarea>
+              <textarea id="pick-note-input" class="text-input" style="width:100%; height:60px; font-size:12px;" placeholder="Ví dụ: Đợt nhặt ca sáng Shopee + TikTok..."></textarea>
             </div>
           </div>
           <div class="modal-footer" style="padding:12px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:space-between; align-items:center; background:#f8fafc;">

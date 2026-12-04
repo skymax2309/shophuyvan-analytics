@@ -803,8 +803,9 @@ input:checked + .watermark-slider:before {
   cursor: pointer;
 }
 
-.shv-ret-desk-card {
-  overflow-x: auto;
+.shv-ret-desk-card,
+.card.shv-ret-desk-card {
+  overflow-x: auto !important;
 }
 
 .shv-ret-mob-cards {
