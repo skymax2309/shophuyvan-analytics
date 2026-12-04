@@ -1981,7 +1981,7 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
 
   const remoteQueue = new TikTokRemoteQueueService();
   const AUTO_FINANCE_COOLDOWN_MS = 15 * 60 * 1000;
-  const AUTO_ORDERS_COOLDOWN_MS = 15 * 60 * 1000;
+  const AUTO_ORDERS_COOLDOWN_MS = 5 * 60 * 1000;
   const lastAutoFinanceCheckByShop = new Map<string, number>();
   const lastAutoOrdersCheckByShop = new Map<string, number>();
 

@@ -930,6 +930,7 @@ export function createTikTokLocalLauncher({
   maxAttempts = 80,
   commitPayloadTtlMs = DEFAULT_COMMIT_PAYLOAD_TTL_MS,
   commandCompleteRetryDelayMs = 1500,
+  collectorRetryDelaysMs = undefined,
   sleepFn = pause,
 } = {}) {
   const bindHost = validateLauncherBindHost(host);
@@ -1040,26 +1041,54 @@ export function createTikTokLocalLauncher({
       throw err;
     }
     const rawBody = JSON.stringify(payloadObj);
-    const timestamp = String(Math.floor(Date.now() / 1000));
-    const nonce = randomBytes(16).toString('hex');
-    const signature = createHmac('sha256', effectiveCollectorKey)
-      .update(timestamp + '.' + nonce + '.' + rawBody, 'utf8')
-      .digest('hex');
     const doFetch = customFetcher ?? catalogFetcher ?? fetch;
-    const response = await doFetch(effectiveApiBaseUrl + pathname, {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(20000),
-      headers: {
-        'Content-Type': 'application/json',
-        'X-OmiHub-Bridge-Timestamp': timestamp,
-        'X-OmiHub-Bridge-Nonce': nonce,
-        'X-OmiHub-Bridge-Signature': signature,
-      },
-      body: rawBody,
-    });
-    const json = await response.json().catch(() => ({}));
-    return { ok: Boolean(response.ok && json?.success !== false), status: response.status, json };
+    const retrySchedule = Array.isArray(collectorRetryDelaysMs)
+      ? collectorRetryDelaysMs
+      : Number(commandCompleteRetryDelayMs) === 0
+        ? [10, 20]
+        : [250, 750];
+    const maxRetryAttempts = 1 + retrySchedule.length;
+    const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+    let lastError = null;
+    for (let attempt = 0; attempt < maxRetryAttempts; attempt++) {
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const nonce = randomBytes(16).toString('hex');
+      const signature = createHmac('sha256', effectiveCollectorKey)
+        .update(timestamp + '.' + nonce + '.' + rawBody, 'utf8')
+        .digest('hex');
+      try {
+        const response = await doFetch(effectiveApiBaseUrl + pathname, {
+          method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(20000),
+          headers: {
+            'Content-Type': 'application/json',
+            'X-OmiHub-Bridge-Timestamp': timestamp,
+            'X-OmiHub-Bridge-Nonce': nonce,
+            'X-OmiHub-Bridge-Signature': signature,
+          },
+          body: rawBody,
+        });
+        const json = await response.json().catch(() => ({}));
+        const result = { ok: Boolean(response.ok && json?.success !== false), status: response.status, json };
+        if (result.ok || !RETRYABLE_HTTP_STATUSES.has(response.status) || attempt >= maxRetryAttempts - 1) {
+          return result;
+        }
+        const retryAfterSec = Number(response.headers?.get?.('retry-after') || 0);
+        const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0
+          ? Math.min(5000, Math.round(retryAfterSec * 1000))
+          : Math.max(0, Number(retrySchedule[attempt]) || 250);
+        if (waitMs > 0) await sleepFn(waitMs);
+      } catch (err) {
+        lastError = err;
+        if (attempt >= maxRetryAttempts - 1) {
+          throw err;
+        }
+        const waitMs = Math.max(0, Number(retrySchedule[attempt]) || 250);
+        if (waitMs > 0) await sleepFn(waitMs);
+      }
+    }
+    throw lastError || new Error('COLLECTOR_POST_FAILED');
   }
 
   async function postFinanceBatchToCore({ shopId, commandId, financeResult }) {
@@ -1116,8 +1145,9 @@ export function createTikTokLocalLauncher({
 
   async function reportCommandCompletion(payloadObj) {
     const retryWaitMs = Math.max(0, Math.min(1500, Number(commandCompleteRetryDelayMs) || 0));
+    const maxCompletionAttempts = retryWaitMs > 0 ? 3 : 2;
     let lastRes = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < maxCompletionAttempts; attempt++) {
       try {
         lastRes = await signAndPostCollectorInternal('/api/internal/tiktok-bridge/commands/complete', payloadObj);
         if (lastRes?.ok) {
@@ -1126,7 +1156,7 @@ export function createTikTokLocalLauncher({
       } catch (err) {
         lastRes = { ok: false, status: 0, json: { error: { code: extractCatalogErrorCode(err), message: sanitizeSafeErrorMessage(err) } } };
       }
-      if (attempt === 0 && retryWaitMs > 0) {
+      if (attempt < maxCompletionAttempts - 1 && retryWaitMs > 0) {
         await sleepFn(retryWaitMs);
       }
     }
@@ -2684,6 +2714,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const shutdown = () => {
     launcher.close().finally(() => process.exit(0));
   };
+  process.on('unhandledRejection', (err) => {
+    process.stderr.write(`[omihub-tiktok-local-launcher] unhandledRejection: ${sanitizeSafeErrorMessage(err)}\n`);
+  });
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
   launcher

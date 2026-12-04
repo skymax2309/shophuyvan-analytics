@@ -1704,6 +1704,50 @@ describe('R39 Slice A — TikTok One-Click Dedicated Chrome Profile & Local Laun
           const syncText = await syncRes.text();
           assert.equal(syncText.includes(DPAPI_SECRET), false);
           assert.equal(JSON.parse(syncText).data.variantCount, 1);
+
+          // T1: Collector HTTP 429/503 transient retry generates fresh nonce per attempt
+          const seenNonces: string[] = [];
+          let transientCalls = 0;
+          const retryLauncher = createTikTokLocalLauncher({
+            port: 0,
+            profilesRoot,
+            apiBaseUrl: 'http://127.0.0.1:8787',
+            secretDpapiPath: dpapiPath,
+            collectorRetryDelaysMs: [1, 1],
+            enableRemotePoller: true,
+            buildAttestation: async () => ({ verified: false, reason: 'CDP_UNAVAILABLE' }),
+            catalogFetcher: async (url: string, init: any) => {
+              transientCalls++;
+              seenNonces.push(String(init?.headers?.['X-OmiHub-Bridge-Nonce'] || ''));
+              if (transientCalls === 1) {
+                return new Response(JSON.stringify({ success: false }), { status: 429, headers: { 'Content-Type': 'application/json' } });
+              }
+              if (transientCalls === 2) {
+                return new Response(JSON.stringify({ success: false }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+              }
+              const parsedUrl = new URL(String(url));
+              return app.fetch(
+                new Request(`https://omihub.test${parsedUrl.pathname}${parsedUrl.search}`, {
+                  method: init?.method || 'POST',
+                  headers: init?.headers,
+                  body: init?.body,
+                }),
+                env
+              );
+            },
+          });
+          retryLauncher.registry.ensureEntry(SHOP_MAIN);
+          const { port: retryPort } = await retryLauncher.listen();
+          try {
+            const tickOut = await retryLauncher.runRemotePollerTick();
+            assert.equal(tickOut.processed, 0);
+            assert.equal(transientCalls, 3);
+            assert.equal(new Set(seenNonces).size, 3);
+            const retryHealth = (await (await fetch(`http://127.0.0.1:${retryPort}/health`, { headers: { Origin: ALLOWED_ORIGIN } })).json()) as any;
+            assert.equal(retryHealth.data.lastRemotePollOk, true);
+          } finally {
+            await retryLauncher.close();
+          }
         } finally {
           await dpapiLauncher.close();
         }
@@ -1977,6 +2021,27 @@ describe('R39 Slice A — TikTok One-Click Dedicated Chrome Profile & Local Laun
         assert.equal(noDpapiHealth.data.catalogCollectorConfigured, false);
         const noDpapiStop = runBridgePs1(['-Stop', '-Port', String(isolatedPort), '-LogsDir', logsDir]);
         assert.equal(noDpapiStop.status, 0, noDpapiStop.stderr);
+
+        // 9B. -InstallWatchdog / -UninstallWatchdog scripts resolve canonical path cleanly & clean up scheduled task
+        const watchdogInstall = runBridgePs1([
+          '-InstallWatchdog',
+          '-Port', String(isolatedPort),
+          '-ProfilesRoot', profilesRoot,
+          '-ProtectedSecretPath', '',
+          '-LogsDir', logsDir,
+        ]);
+        assert.equal(watchdogInstall.status, 0, `Watchdog install failed: ${watchdogInstall.stderr || watchdogInstall.stdout}`);
+        assert.match(watchdogInstall.stdout, new RegExp(`TIKTOK_LOCAL_BRIDGE_WATCHDOG=INSTALLED taskName=OmiHub-TikTok-Local-Bridge-Watchdog-${isolatedPort}`));
+        const watchdogVbs = path.join(logsDir, `tiktok-local-launcher-${isolatedPort}-watchdog.vbs`);
+        assert.equal(existsSync(watchdogVbs), true);
+        const watchdogVbsBody = readFileSync(watchdogVbs, 'utf8');
+        assert.match(watchdogVbsBody, /start-tiktok-local-bridge\.ps1/);
+        assert.doesNotMatch(watchdogVbsBody, /worktrees/);
+
+        const watchdogUninstall = runBridgePs1(['-UninstallWatchdog', '-Port', String(isolatedPort), '-LogsDir', logsDir]);
+        assert.equal(watchdogUninstall.status, 0, `Watchdog uninstall failed: ${watchdogUninstall.stderr || watchdogUninstall.stdout}`);
+        assert.match(watchdogUninstall.stdout, new RegExp(`TIKTOK_LOCAL_BRIDGE_WATCHDOG=REMOVED taskName=OmiHub-TikTok-Local-Bridge-Watchdog-${isolatedPort}`));
+        assert.equal(existsSync(watchdogVbs), false);
 
         // 10. Zero plaintext secrets in log files
         if (existsSync(logFile)) {

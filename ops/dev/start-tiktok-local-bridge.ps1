@@ -9,6 +9,8 @@ param(
   [switch]$DisableRemotePoller,
   [switch]$InstallAutoStart,
   [switch]$UninstallAutoStart,
+  [switch]$InstallWatchdog,
+  [switch]$UninstallWatchdog,
   [switch]$Stop,
   [switch]$Status,
   [switch]$Restart,
@@ -17,9 +19,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$activeModes = @($Stop, $Status, $Restart, $StoreProtectedSecretFromStdin, $InstallAutoStart, $UninstallAutoStart | Where-Object { $_ }).Count
+$activeModes = @($Stop, $Status, $Restart, $StoreProtectedSecretFromStdin, $InstallAutoStart, $UninstallAutoStart, $InstallWatchdog, $UninstallWatchdog | Where-Object { $_ }).Count
 if ($activeModes -gt 1) {
-  Write-Error "Specify at most one action switch (-Stop, -Status, -Restart, -InstallAutoStart, -UninstallAutoStart, or -StoreProtectedSecretFromStdin)."
+  Write-Error "Specify at most one action switch (-Stop, -Status, -Restart, -InstallAutoStart, -UninstallAutoStart, -InstallWatchdog, -UninstallWatchdog, or -StoreProtectedSecretFromStdin)."
   exit 1
 }
 
@@ -149,11 +151,85 @@ $effectiveLogsDir = if ([string]::IsNullOrWhiteSpace($LogsDir)) {
   [System.IO.Path]::GetFullPath($LogsDir)
 }
 $filePrefix = if ($Port -eq 19510) { "tiktok-local-launcher" } else { "tiktok-local-launcher-$Port" }
+$watchdogTaskName = if ($Port -eq 19510) { "OmiHub-TikTok-Local-Bridge-Watchdog" } else { "OmiHub-TikTok-Local-Bridge-Watchdog-$Port" }
+$watchdogVbs = Join-Path $effectiveLogsDir "$filePrefix-watchdog.vbs"
 $pidFile = Join-Path $effectiveLogsDir "$filePrefix.pid"
 $logFile = Join-Path $effectiveLogsDir "$filePrefix.log"
 $errLogFile = Join-Path $effectiveLogsDir "$filePrefix.err.log"
 $launcherScript = Join-Path $analyticsRoot "services\app\src\modules\channels\tiktok\tiktok-local-launcher.mjs"
 $healthUrl = "http://127.0.0.1:$Port/health"
+
+function Build-BridgeHiddenCommandLine([string]$ScriptPath) {
+  $psExePath = if ($env:SystemRoot) { Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe" } else { "powershell.exe" }
+  $argTokens = [System.Collections.Generic.List[string]]::new()
+  [void]$argTokens.Add("-Port $Port")
+  if (-not [string]::IsNullOrWhiteSpace($ProfilesRoot)) { [void]$argTokens.Add("-ProfilesRoot `"$ProfilesRoot`"") }
+  if (-not [string]::IsNullOrWhiteSpace($ProtectedSecretPath)) { [void]$argTokens.Add("-ProtectedSecretPath `"$ProtectedSecretPath`"") }
+  if (-not [string]::IsNullOrWhiteSpace($LogsDir)) { [void]$argTokens.Add("-LogsDir `"$LogsDir`"") }
+  [void]$argTokens.Add("-PollIntervalMs $PollIntervalMs")
+  if ($DisableRemotePoller) { [void]$argTokens.Add("-DisableRemotePoller") }
+  $forwardedArgs = [string]::Join(' ', $argTokens)
+  return "`"$psExePath`" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$ScriptPath`" $forwardedArgs"
+}
+
+if ($UninstallWatchdog) {
+  $removedTask = $false
+  try {
+    if (Get-Command Unregister-ScheduledTask -ErrorAction SilentlyContinue) {
+      $existingTask = Get-ScheduledTask -TaskName $watchdogTaskName -ErrorAction SilentlyContinue
+      if ($existingTask) {
+        Unregister-ScheduledTask -TaskName $watchdogTaskName -Confirm:$false -ErrorAction Stop
+        $removedTask = $true
+      }
+    }
+  } catch {}
+  if (-not $removedTask) {
+    $null = & schtasks.exe /Delete /TN "$watchdogTaskName" /F 2>$null
+  }
+  if (Test-Path -LiteralPath $watchdogVbs) {
+    Remove-Item -LiteralPath $watchdogVbs -Force -ErrorAction SilentlyContinue
+  }
+  Write-Output "TIKTOK_LOCAL_BRIDGE_WATCHDOG=REMOVED taskName=$watchdogTaskName"
+  exit 0
+}
+
+if ($InstallWatchdog) {
+  if (-not (Test-Path -LiteralPath $effectiveLogsDir)) {
+    New-Item -ItemType Directory -Path $effectiveLogsDir -Force | Out-Null
+  }
+  $resolvedSelf = [System.IO.Path]::GetFullPath($PSCommandPath)
+  $cmdInner = Build-BridgeHiddenCommandLine $resolvedSelf
+  $escapedCmd = $cmdInner.Replace('"', '""')
+  $vbsBody = "Set sh = CreateObject(`"WScript.Shell`")`r`nsh.Run `"$escapedCmd`", 0, False`r`n"
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($watchdogVbs, $vbsBody, $utf8NoBom)
+
+  $wscriptExe = if ($env:SystemRoot) { Join-Path $env:SystemRoot "System32\wscript.exe" } else { "wscript.exe" }
+  $registered = $false
+  if (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue) {
+    try {
+      $action = New-ScheduledTaskAction -Execute $wscriptExe -Argument "//B //Nologo `"$watchdogVbs`""
+      $trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(1)) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+      $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+      $principal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType Interactive -RunLevel Limited
+      $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+      Register-ScheduledTask -TaskName $watchdogTaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+      $registered = $true
+    } catch {
+      $registered = $false
+    }
+  }
+  if (-not $registered) {
+    $trArg = "`"$wscriptExe`" //B //Nologo `"$watchdogVbs`""
+    $schRes = & schtasks.exe /Create /TN "$watchdogTaskName" /SC MINUTE /MO 5 /TR $trArg /F 2>&1
+    if ($LASTEXITCODE -ne 0) {
+      Write-Error "Failed to register watchdog Scheduled Task '$watchdogTaskName': $schRes"
+      exit 1
+    }
+  }
+  Write-Output "TIKTOK_LOCAL_BRIDGE_WATCHDOG=INSTALLED taskName=$watchdogTaskName vbs=$watchdogVbs"
+  exit 0
+}
 
 function Rotate-LogIfLarge([string]$PathToLog) {
   if (Test-Path -LiteralPath $PathToLog) {
