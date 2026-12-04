@@ -341,6 +341,9 @@
             '<button type="button" class="period-btn danger-queue" id="btn-period-old-complaints" data-period-scope="old_complaints">' +
               'Đơn cũ khiếu nại <span class="period-badge" id="badge-old-complaints-count">0</span>' +
             '</button>' +
+            '<button type="button" class="period-btn" id="btn-period-returns">' +
+              'Quản lý trả hàng <span class="period-badge" id="badge-returns-count">0</span>' +
+            '</button>' +
           '</div>' +
           '<button type="button" class="btn btn-outline" id="btn-toggle-monthly-archive" style="font-size:12px;">Lưu trữ >60 ngày</button>' +
         '</div>' +
@@ -366,6 +369,11 @@
       });
       document.getElementById('btn-period-old-complaints')?.addEventListener('click', function () {
         selectPeriod('old_complaints', '');
+      });
+      document.getElementById('btn-period-returns')?.addEventListener('click', function () {
+        if (window.OmiHubReturnsManager && typeof window.OmiHubReturnsManager.openReturnsWorkspace === 'function') {
+          window.OmiHubReturnsManager.openReturnsWorkspace();
+        }
       });
       document.getElementById('order-period-month-picker')?.addEventListener('change', function (ev) {
         var val = (ev.target && ev.target.value ? String(ev.target.value).trim() : '');
@@ -476,6 +484,9 @@
   }
 
   async function selectPeriod(scope, monthValue) {
+    if (window.OmiHubReturnsManager && typeof window.OmiHubReturnsManager.closeReturnsWorkspace === 'function') {
+      window.OmiHubReturnsManager.closeReturnsWorkspace();
+    }
     ensureToolbarMounted();
     var reqSeq = ++activeState.requestSeq;
     activeState.scope = scope || 'current_month';
@@ -576,7 +587,11 @@
       'modal-thermal-barcode-config',
       'modal-order-advanced-filter',
       'modal-order-internal-note',
+      'modal-confirm-return-receipt',
     ];
+    if (window.OmiHubReturnsManager && typeof window.OmiHubReturnsManager.isReturnsWorkspaceOpen === 'function' && window.OmiHubReturnsManager.isReturnsWorkspaceOpen()) {
+      return true;
+    }
     if (typeof document.getElementById === 'function') {
       for (var i = 0; i < modalIds.length; i++) {
         if (isDomElementVisibleOpen(document.getElementById(modalIds[i]))) {
@@ -1787,6 +1802,7 @@
         '<button type="button" class="r35-btn r35-btn-sm shv-ord-mob-period-btn" id="shv-ord-mob-period-btn" data-mob-action="open-filter-sheet">Tháng hiện tại ▾</button>' +
         '<div class="shv-ord-mob-top-actions">' +
           '<button type="button" class="r35-btn r35-btn-sm" id="shv-ord-mob-filter-btn" data-mob-action="open-filter-sheet" aria-label="Bộ lọc">Lọc</button>' +
+          '<button type="button" class="r35-btn r35-btn-sm" id="shv-ord-mob-returns-btn" data-mob-action="open-returns-workspace" aria-label="Quản lý trả hàng">Trả hàng</button>' +
           '<button type="button" class="r35-btn r35-btn-sm" id="shv-ord-mob-instant-btn" data-mob-action="toggle-instant" aria-label="Đơn hỏa tốc">Hỏa tốc</button>' +
           '<button type="button" class="r35-btn r35-btn-sm" id="shv-ord-mob-actions-btn" data-mob-action="open-actions-sheet" aria-label="Thao tác đơn hàng">⋯</button>' +
         '</div>' +
@@ -2227,6 +2243,9 @@
   }
 
   function sync() {
+    if (window.OmiHubReturnsManager && typeof window.OmiHubReturnsManager.isReturnsWorkspaceOpen === 'function' && window.OmiHubReturnsManager.isReturnsWorkspaceOpen()) {
+      return;
+    }
     var root = ensureMountedRoot();
     if (!root) return;
     mobileState.authRequired = Boolean(byId('orders-auth-error-row'));
@@ -2673,6 +2692,15 @@
             return;
           case 'toggle-instant':
             setInstantChecked(!isInstantFilterActive());
+            return;
+          case 'open-returns-workspace':
+            if (window.OmiHubReturnsManager && typeof window.OmiHubReturnsManager.openReturnsWorkspace === 'function') {
+              if (window.OmiHubReturnsManager.isReturnsWorkspaceOpen && window.OmiHubReturnsManager.isReturnsWorkspaceOpen()) {
+                window.OmiHubReturnsManager.closeReturnsWorkspace();
+              } else {
+                window.OmiHubReturnsManager.openReturnsWorkspace();
+              }
+            }
             return;
           case 'clear-search': {
             var mobSearch = byId('shv-ord-mob-search-input');

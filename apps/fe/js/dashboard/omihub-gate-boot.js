@@ -52,6 +52,7 @@
   var AUTHENTICATED_SCRIPTS = [
     './js/dashboard/omihub-live-bootstrap.js',
     './js/orders/order-row-enhancements.js',
+    './js/orders/order-returns-manager.js',
     './js/orders/order-fulfillment.js',
     './js/packing-recorder/packing-recorder.js',
     './js/analytics/sales-report.js',

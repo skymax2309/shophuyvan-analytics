@@ -20,6 +20,7 @@ import { TokenManagerService } from '../auth/token-manager.service.ts';
 import { WebhookIngestionService } from '../channels/webhook-ingestion.service.ts';
 import type { OrderLogisticsTimelineService } from '../orders/order-logistics-timeline.service.ts';
 import { sanitizeTrackingNumber } from '../orders/order-metadata.util.ts';
+import { OrderReturnsService, classifyReturnType } from '../orders/order-returns.service.ts';
 
 export interface ShopReconcileOutcome {
   readonly channel: string;
@@ -122,11 +123,13 @@ export function mapReturnStatusToLedgerStatus(
 
 export class CronReconcilerService {
   private readonly webhookService: WebhookIngestionService;
+  private readonly returnsService: OrderReturnsService;
   private static readonly SINGLE_FLIGHT_MAX_AGE_MS = 15_000;
   private activeCyclePromise: { readonly promise: Promise<CronReconciliationReport>; readonly createdAt: number } | null = null;
 
-  constructor(webhookService?: WebhookIngestionService) {
+  constructor(webhookService?: WebhookIngestionService, returnsService?: OrderReturnsService) {
     this.webhookService = webhookService ?? new WebhookIngestionService();
+    this.returnsService = returnsService ?? new OrderReturnsService();
   }
 
   /**
@@ -565,6 +568,9 @@ export class CronReconcilerService {
               readonly returnId: string;
               readonly orderSn: string;
               readonly rawStatus: string;
+              readonly reason?: string | null;
+              readonly refundAmount?: number;
+              readonly requestType?: string | null;
               readonly eventTs: number;
             }> = [];
             if (returnsChannel === 'shopee' && typeof retConnector?.fetchReturnList === 'function') {
@@ -579,6 +585,9 @@ export class CronReconcilerService {
                     returnId: String(item.returnSn ?? '').trim(),
                     orderSn: String(item.orderSn ?? '').trim(),
                     rawStatus: String(item.status ?? '').trim(),
+                    reason: typeof item.reason === 'string' ? item.reason : null,
+                    refundAmount: Number(item.refundAmount ?? 0) || 0,
+                    requestType: 'RETURN_REFUND',
                     eventTs: Number(item.updateTimeMs ?? item.createTimeMs ?? pollNowMs) || pollNowMs,
                   });
                 }
@@ -595,6 +604,9 @@ export class CronReconcilerService {
                     returnId: String(item.reverseOrderId ?? '').trim(),
                     orderSn: String(item.orderSn ?? '').trim(),
                     rawStatus: String(item.status ?? '').trim(),
+                    reason: typeof item.reasonText === 'string' ? item.reasonText : null,
+                    refundAmount: Number(item.refundAmount ?? 0) || 0,
+                    requestType: typeof item.requestType === 'string' ? item.requestType : 'RETURN_REFUND',
                     eventTs: Number(item.updateTimeMs ?? item.createTimeMs ?? pollNowMs) || pollNowMs,
                   });
                 }
@@ -606,6 +618,21 @@ export class CronReconcilerService {
               for (const entry of retEntries) {
                 const mappedStatus = mapReturnStatusToLedgerStatus(returnsChannel, entry.rawStatus);
                 if (!mappedStatus || !entry.returnId || !entry.orderSn) continue;
+                try {
+                  await this.returnsService.upsertMarketplaceReturn(params.db, {
+                    returnId: entry.returnId,
+                    orderSn: entry.orderSn,
+                    shopId: shop.shop_id,
+                    channel: returnsChannel,
+                    returnType: classifyReturnType(entry.rawStatus, entry.requestType || undefined),
+                    rawStatus: entry.rawStatus,
+                    reason: entry.reason ?? null,
+                    refundAmount: entry.refundAmount ?? 0,
+                    eventTs: entry.eventTs,
+                  });
+                } catch {
+                  // Non-fatal if return_orders table absent in isolated unit DBs
+                }
                 const safeRetId = entry.returnId.replace(/[^A-Za-z0-9._-]/g, '_');
                 const eventId = `ret_${returnsChannel}_${shop.shop_id}_${mappedStatus}_${safeRetId}`.slice(0, 128);
                 const payloadHash = `ret:${entry.returnId}:${entry.rawStatus}:${entry.eventTs}`.slice(0, 128);

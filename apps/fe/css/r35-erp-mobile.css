@@ -3765,6 +3765,44 @@ body[data-active-view="view-order-list"] .canvas-stage.mobile-frame-active .cont
     min-height: 28px;
     padding: 2px 8px;
   }
+
+  .shv-ret-desk-card {
+    display: none !important;
+  }
+
+  .shv-ret-mob-cards {
+    display: flex !important;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .shv-ret-mob-card {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 12px;
+  }
+
+  .shv-ret-mob-head,
+  .shv-ret-mob-codes {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 4px;
+  }
+
+  .shv-ret-mob-foot {
+    margin-top: 10px;
+    display: flex;
+  }
+
+  .shv-ret-mob-confirm {
+    width: 100%;
+    min-height: 44px;
+    font-weight: 700;
+  }
 }
 
 

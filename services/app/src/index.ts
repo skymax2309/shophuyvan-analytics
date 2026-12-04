@@ -49,6 +49,7 @@ import {
   type OrderPeriodScope,
 } from './modules/orders/order-period.util.ts';
 import { OrderService } from './modules/orders/order.service.ts';
+import { OrderReturnsService } from './modules/orders/order-returns.service.ts';
 import { invalidateOrderReadCache } from './modules/orders/order-read-cache.util.ts';
 import {
   OrderTimestampReconcilerService,
@@ -87,7 +88,7 @@ import { PosService } from './modules/pos/pos.service.ts';
 import { PackingProofService } from './modules/packing/packing-proof.service.ts';
 import { createPackingRoutes } from './modules/packing/packing-recorder.routes.ts';
 import { createAnalyticsRoutes } from './modules/analytics/analytics.routes.ts';
-import { InventoryLedgerService } from './modules/inventory/inventory-ledger.service.ts';
+import { InventoryLedgerError, InventoryLedgerService } from './modules/inventory/inventory-ledger.service.ts';
 import { createInventoryRoutes } from './modules/inventory/inventory.routes.ts';
 import {
   TikTokBridgeService,
@@ -214,6 +215,7 @@ registry.register(new LazadaOmsConnector());
 registry.register(new TikTokConnector());
 
 const orderService = new OrderService();
+const orderReturnsService = new OrderReturnsService();
 const orderTimestampReconciler = new OrderTimestampReconcilerService();
 const lazadaOrderReconciler = new LazadaOrderReconcilerService();
 const orderTrackingPaymentReconciler = new OrderTrackingPaymentReconcilerService();
@@ -2834,6 +2836,153 @@ app.patch('/api/v1/orders/:orderSn/note', async (c) => {
   } catch (err: any) {
     if (isForbiddenError(err)) {
       return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
+  }
+});
+
+// 4H. Returns Management (Failed Delivery vs Return/Refund + Confirm Return Receipt to Inventory)
+app.get('/api/v1/returns', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    const shopId = c.req.query('shop_id')?.trim() || undefined;
+    enforceStaffRbac(c, {
+      shopId,
+      allowedRoles: ['ADMIN', 'WAREHOUSE_LEAD', 'OPERATOR', 'CSKH'],
+    });
+    const claims = c.get('staffClaims');
+    const allowedShopIds =
+      claims && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*')
+        ? claims.allowedShopIds
+        : undefined;
+    if (allowedShopIds && allowedShopIds.length === 0) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+    }
+
+    const data = await orderReturnsService.listReturns(validatedEnv.DB, {
+      allowedShopIds,
+      shopId,
+      channel: c.req.query('channel') || 'all',
+      returnType: c.req.query('return_type') || 'all',
+      status: c.req.query('status') || 'all',
+      search: c.req.query('search') || '',
+      limit: Number(c.req.query('limit') || 50) || 50,
+      offset: Number(c.req.query('offset') || 0) || 0,
+      autoBackfill: true,
+    });
+    return c.json(createSuccessResponse(data));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
+  }
+});
+
+app.post('/api/v1/returns/sync', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    let body: any = {};
+    try {
+      body = await c.req.json();
+    } catch {
+      body = {};
+    }
+    const shopId =
+      (typeof body?.shopId === 'string' && body.shopId.trim()) ||
+      (typeof body?.shop_id === 'string' && body.shop_id.trim()) ||
+      c.req.query('shop_id')?.trim() ||
+      undefined;
+    enforceStaffRbac(c, {
+      shopId,
+      allowedRoles: ['ADMIN', 'WAREHOUSE_LEAD', 'OPERATOR', 'CSKH'],
+    });
+    const claims = c.get('staffClaims');
+    const allowedShopIds =
+      claims && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*')
+        ? claims.allowedShopIds
+        : undefined;
+    if (allowedShopIds && allowedShopIds.length === 0) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+    }
+
+    const masterKey = resolveMasterKey(validatedEnv);
+    const result = await orderReturnsService.syncLiveReturns(validatedEnv.DB, {
+      registry,
+      masterEncryptionKey: masterKey,
+      allowedShopIds,
+      shopId,
+    });
+    return c.json(createSuccessResponse(result));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
+  }
+});
+
+app.post('/api/v1/returns/:id/confirm-receipt', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    const returnId = c.req.param('id');
+    let body: any = {};
+    try {
+      body = await c.req.json();
+    } catch {
+      body = {};
+    }
+    const shopId =
+      (typeof body?.shopId === 'string' && body.shopId.trim()) ||
+      (typeof body?.shop_id === 'string' && body.shop_id.trim()) ||
+      c.req.query('shop_id')?.trim() ||
+      undefined;
+    enforceStaffRbac(c, {
+      shopId,
+      allowedRoles: ['ADMIN', 'WAREHOUSE_LEAD', 'OPERATOR'],
+    });
+    const claims = c.get('staffClaims');
+    const allowedShopIds =
+      claims && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*')
+        ? claims.allowedShopIds
+        : undefined;
+    if (allowedShopIds && allowedShopIds.length === 0) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+    }
+
+    const rawCond = String(body?.condition || 'SELLABLE').trim().toUpperCase();
+    if (rawCond !== 'SELLABLE' && rawCond !== 'DAMAGED') {
+      return c.json(
+        createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'INVALID_CONDITION: Must be SELLABLE or DAMAGED.'),
+        400
+      );
+    }
+
+    const result = await orderReturnsService.confirmReturnReceipt(validatedEnv.DB, inventoryLedgerService, {
+      returnId,
+      condition: rawCond,
+      note: typeof body?.note === 'string' ? body.note : null,
+      operatorId: claims?.sub || 'operator',
+      allowedShopIds,
+      shopId,
+    });
+
+    if (!result.ok) {
+      if (result.reason === 'NOT_FOUND') {
+        return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `Return record '${returnId}' not found.`), 404);
+      }
+      if (result.reason === 'FORBIDDEN_SHOP_SCOPE') {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Return belongs to another shop scope.'), 403);
+      }
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Unable to confirm return receipt.'), 400);
+    }
+    return c.json(createSuccessResponse(result));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    if (err instanceof InventoryLedgerError) {
+      return c.json(createErrorResponse(err.code, err.message), err.httpStatus as any);
     }
     return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
   }
