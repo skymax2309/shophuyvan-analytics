@@ -12,7 +12,11 @@ import { ShopeeConnector } from '../../services/app/src/modules/channels/shopee/
 import {
   ShippingLabelService,
   isValidPdfBytes,
+  encodeCode128Symbols,
+  buildBarcodeRectCommands,
 } from '../../services/app/src/modules/orders/shipping-label.service.ts';
+import { fetchShippingLabelsViaAuthorizedSession } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs';
+import { createTikTokLocalLauncher } from '../../services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs';
 import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
 
 function applyMigrations(sqlite: DatabaseSync) {
@@ -643,5 +647,174 @@ describe('M5 Slice 3: Thermal A6 Print Labels, R2 Storage & Print History', () =
     assert.equal(connectorCalled, true, 'ShopeeConnector.downloadShippingLabelPdf must be invoked when master key exists');
     assert.equal(batchOut.ok, true);
     assert.equal(batchOut.results[0].source, 'MARKETPLACE_PDF');
+  });
+
+  it('TC-T3-01: encodes genuine ISO/IEC 15417 Code128 Start/Data/Checksum/Stop geometry in thermal A6 PDF', () => {
+    const symsAlphaNum = encodeCode128Symbols('SPXVN888111');
+    assert.equal(symsAlphaNum[0], 104, 'Alphanumeric tracking must start with Code128 Start-B (104)');
+    assert.equal(symsAlphaNum[symsAlphaNum.length - 1], 106, 'Code128 must end with Stop symbol (106)');
+    let expectedCheck = symsAlphaNum[0];
+    for (let i = 1; i < symsAlphaNum.length - 2; i++) expectedCheck += symsAlphaNum[i] * i;
+    assert.equal(symsAlphaNum[symsAlphaNum.length - 2], expectedCheck % 103, 'Check digit must satisfy mod 103');
+
+    const symsNumeric = encodeCode128Symbols('851234567890');
+    assert.equal(symsNumeric[0], 105, 'Numeric tracking must start with Code128 Start-C (105)');
+    assert.equal(symsNumeric[symsNumeric.length - 1], 106);
+
+    const rectCmds = buildBarcodeRectCommands('JT5875751031026', 18, 336, 247, 36);
+    const rects = rectCmds.split('\n').filter(Boolean);
+    assert.ok(rects.length >= 25 && rects.every((r) => /^\d+\.\d{2} 336\.0 \d+\.\d{2} 36\.0 re f$/.test(r)));
+
+    const svc = new ShippingLabelService();
+    const pdfBytes = svc.generateOrderThermalA6PdfBytes({
+      orderSn: '587575103102682211',
+      trackingNumber: 'JT5875751031026',
+      carrier: 'J&T Express',
+      channel: 'tiktok',
+      totalAmount: 45000,
+    });
+    const pdfText = Buffer.from(pdfBytes).toString('latin1');
+    assert.ok(isValidPdfBytes(pdfBytes));
+    assert.ok(pdfText.includes('MVD: JT5875751031026'));
+  });
+
+  it('TC-T3-02: fetches official TikTok PDF via authorized session, blocks untrusted CDN, persists to R2 via /labels-batch & protects from forceRefresh overwrite', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyMigrations(sqlite);
+    const db = createD1(sqlite);
+    const { bucket } = createR2();
+    const now = Date.now();
+    const shopId = '7494533412491856679';
+    const collectorSecret = 'collector_secret_tiktok_t3_verify_min32chars_123456';
+    const officialPdf = new TextEncoder().encode('%PDF-1.4\n%OFFICIAL-TIKTOK-SELLER-CENTER\n%%EOF\n');
+
+    sqlite.exec(`
+      INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, created_at, updated_at)
+      VALUES ('s_tt', 'tiktok', '${shopId}', 'Shop Huy Van', 'ACTIVE', ${now}, ${now});
+      INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, payment_status, tracking_number, shipping_carrier, created_at, updated_at)
+      VALUES
+        ('ord_tt_1', '${shopId}', '587575103102682211', 'tiktok', 'PROCESSED', 'CHO_IN_DON', 45000, 'VND', 'COD', 'JT5875751031026', 'J&T Express', ${now}, ${now}),
+        ('ord_tt_2', '${shopId}', '587554091918919023', 'tiktok', 'SHIPPED', 'DANG_GIAO', 190000, 'VND', 'COD', 'BEST12345678', 'BEST Express', ${now}, ${now}),
+        ('ord_tt_3', '${shopId}', '587599999999999999', 'tiktok', 'PROCESSED', 'CHO_IN_DON', 99000, 'VND', 'COD', 'JT99999999', 'J&T Express', ${now}, ${now});
+    `);
+
+    const labelRead = await fetchShippingLabelsViaAuthorizedSession(
+      async ({ path: reqPath, body }: any) => {
+        const cleanPath = String(reqPath || '').split('?')[0];
+        if (cleanPath === '/api/v1/seller/workbench/get_all_sellers') {
+          return {
+            status: 200,
+            origin: 'https://seller-vn.tiktok.com',
+            path: reqPath,
+            data: { code: 0, data: { sellers_data: { g: { global_seller: { seller_map: [{ seller_id: shopId, region: 'VN', shop_name: 'Shop Huy Van', is_visible: true }] } } } } },
+          };
+        }
+        if (cleanPath === '/api/fulfillment/order/get') {
+          return {
+            status: 200,
+            origin: 'https://seller-vn.tiktok.com',
+            path: reqPath,
+            data: {
+              code: 0,
+              data: {
+                main_orders: [
+                  { main_order_id: '587575103102682211', order_status_module: [{ main_order_status: 101, main_sub_order_status: 2 }], fulfillment_module: [{ fulfill_unit_id: 'fu_101' }] },
+                  { main_order_id: '587554091918919023', order_status_module: [{ main_order_status: 102, main_sub_order_status: 305 }], fulfillment_module: [{ fulfill_unit_id: 'fu_102' }] },
+                  { main_order_id: '587599999999999999', order_status_module: [{ main_order_status: 101, main_sub_order_status: 2 }], fulfillment_module: [{ fulfill_unit_id: 'fu_evil' }] },
+                ],
+              },
+            },
+          };
+        }
+        if (cleanPath === '/api/fulfillment/package_view/unit/print') {
+          const parsedBody = JSON.parse(String(body || '{}'));
+          const unitId = parsedBody?.pv_unit_id_list?.[0];
+          if (unitId === 'fu_101') {
+            return { status: 200, origin: 'https://seller-vn.tiktok.com', path: reqPath, data: { code: 0, data: { doc_url: 'https://lf16-cdn-tos.tiktokcdn-us.com/label-101.pdf' } } };
+          }
+          if (unitId === 'fu_evil') {
+            return { status: 200, origin: 'https://seller-vn.tiktok.com', path: reqPath, data: { code: 0, data: { doc_url: 'https://evil.example.com/steal.pdf' } } };
+          }
+          return {
+            status: 200,
+            origin: 'https://seller-vn.tiktok.com',
+            path: reqPath,
+            data: { code: 0, data: { doc_url: '', failed_reason: [{ status_code: 21042102, status_msg_text: 'Đơn hàng đã được vận chuyển.' }] } },
+          };
+        }
+        return { status: 404, origin: 'https://seller-vn.tiktok.com', path: reqPath, data: {} };
+      },
+      {
+        shopId,
+        orderIds: ['587575103102682211', '587554091918919023', '587599999999999999'],
+        delayMs: 0,
+        binaryFetcher: (async () => new Response(officialPdf, { status: 200, headers: { 'content-type': 'application/pdf' } })) as typeof fetch,
+      }
+    );
+
+    assert.equal(labelRead.results[0].ok, true);
+    assert.equal(labelRead.results[1].ok, false);
+    assert.equal(labelRead.results[1].errorCode, '21042102');
+    assert.equal(labelRead.results[2].ok, false);
+    assert.equal(labelRead.results[2].errorCode, 'UNTRUSTED_DOC_URL_ORIGIN');
+
+    const env: any = {
+      DB: db,
+      BUCKET: bucket,
+      OMIHUB_JWT_SECRET: 'jwt_secret_for_t3_unit_test_at_least_32chars_0001',
+      OMIHUB_MASTER_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      TIKTOK_BRIDGE_SECRET: 'bridge_secret_distinct_32chars_value_aaaa_bbbb',
+      TIKTOK_CATALOG_BRIDGE_SECRET: collectorSecret,
+    };
+
+    const tmpProfilesRoot = fs.mkdtempSync(path.join(process.env.TEMP || '/tmp', 'shv-t3-lbl-'));
+    const launcher = createTikTokLocalLauncher({
+      port: 0,
+      profilesRoot: tmpProfilesRoot,
+      noDefaultDpapi: true,
+      catalogCollectorKey: collectorSecret,
+      apiBaseUrl: 'https://omihub.test',
+      readShippingLabelsBounded: async () => labelRead,
+      catalogFetcher: async (url: string, init: any) => {
+        const u = new URL(String(url));
+        return workerApp.fetch(
+          new Request(`https://omihub.test${u.pathname}${u.search}`, { method: init?.method || 'POST', headers: init?.headers, body: init?.body }),
+          env
+        );
+      },
+    });
+    const { port } = await launcher.listen();
+    try {
+      const fetchRes = await fetch(`http://127.0.0.1:${port}/api/local/tiktok/fetch-labels`, {
+        method: 'POST',
+        headers: { Origin: 'https://shophuyvan-analytics.nghiemchihuy.workers.dev', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ shopId, orderSns: ['587575103102682211', '587554091918919023', '587599999999999999'] }),
+      });
+      assert.equal(fetchRes.status, 200);
+      const fetchJson = (await fetchRes.json()) as any;
+      assert.equal(fetchJson.data.fetchedCount, 1);
+      assert.equal(fetchJson.data.cachedCount, 1);
+
+      // forceRefresh: true MUST still preserve official TikTok PDF stored in R2
+      const svc = new ShippingLabelService();
+      const batch = await svc.printOrdersBatch(db, bucket, {
+        orderSns: ['587575103102682211', '587554091918919023'],
+        shopId,
+        forceRefresh: true,
+        operatorId: 'op_t3',
+      });
+      assert.equal(batch.ok, true);
+      assert.equal(batch.results[0].orderSn, '587575103102682211');
+      assert.equal(batch.results[0].source, 'R2_CACHE');
+      assert.equal(batch.results[1].orderSn, '587554091918919023');
+      assert.equal(batch.results[1].source, 'OMIHUB_THERMAL_A6');
+      const r2Stored = await bucket.get(`labels/${shopId}/587575103102682211.pdf`);
+      assert.ok(r2Stored);
+      const storedText = Buffer.from(await new Response(r2Stored.body).arrayBuffer()).toString('latin1');
+      assert.ok(storedText.includes('%OFFICIAL-TIKTOK-SELLER-CENTER'));
+    } finally {
+      await launcher.close();
+      fs.rmSync(tmpProfilesRoot, { recursive: true, force: true });
+    }
   });
 });

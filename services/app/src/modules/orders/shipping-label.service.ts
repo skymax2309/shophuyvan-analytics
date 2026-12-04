@@ -118,21 +118,98 @@ function toPdfAscii(value: unknown, maxLen = 72): string {
   return sliced.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
 }
 
-function buildBarcodeRectCommands(seedText: string, x: number, y: number, width: number, height: number): string {
-  const text = seedText || 'OMIHUB';
-  const cmds: string[] = [];
-  let cursor = x;
-  const endX = x + width;
+// Standard ISO/IEC 15417 Code128 bar/space width patterns for symbols 0..106 (b1 s1 b2 s2 b3 s3[b4]).
+const CODE128_PATTERNS: readonly string[] = [
+  '212222', '222122', '222221', '121223', '121322', '131222', '122213', '122312', '132212', '221213',
+  '221312', '231212', '112232', '122132', '122231', '113222', '123122', '123221', '223211', '221132',
+  '221231', '213212', '223112', '312131', '311222', '321122', '321221', '312212', '322112', '322211',
+  '212123', '212321', '232121', '111323', '131123', '131321', '112313', '132113', '132311', '211313',
+  '231113', '231311', '112133', '112331', '132131', '113123', '113321', '133121', '313121', '211331',
+  '231131', '213113', '213311', '213131', '311123', '311321', '331121', '312113', '312311', '332111',
+  '314111', '221411', '431111', '111224', '111422', '121124', '121421', '141122', '141221', '112214',
+  '112412', '122114', '122411', '142112', '142211', '241211', '221114', '413111', '241112', '134111',
+  '111242', '121142', '121241', '114212', '124112', '124211', '411212', '421112', '421211', '212141',
+  '214121', '412121', '111143', '111341', '131141', '114113', '114311', '411113', '411311', '113141',
+  '114131', '311141', '411131', '211412', '211214', '211232', '2331112',
+];
+
+/**
+ * Encodes printable ASCII text into ISO/IEC 15417 Code128 symbol values
+ * (using automatic Subset B/C switching + modulo-103 checksum + Stop 106).
+ */
+export function encodeCode128Symbols(seedText: string): number[] {
+  const clean = String(seedText || 'OMIHUB')
+    .replace(/[^\x20-\x7e]/g, '')
+    .trim() || 'OMIHUB';
+
+  const countDigitsFrom = (idx: number): number => {
+    let n = 0;
+    while (idx + n < clean.length && clean.charCodeAt(idx + n) >= 48 && clean.charCodeAt(idx + n) <= 57) n++;
+    return n;
+  };
+
+  const symbols: number[] = [];
+  let inSubsetC = countDigitsFrom(0) >= 4 && clean.length >= 4;
+  symbols.push(inSubsetC ? 105 : 104);
+
   let i = 0;
-  while (cursor < endX - 2) {
-    const code = text.charCodeAt(i % text.length);
-    const barW = 1.2 + ((code + i) % 3) * 0.9;
-    const gapW = 1.0 + ((code * 3 + i) % 2) * 0.9;
-    if (cursor + barW <= endX) {
-      cmds.push(`${cursor.toFixed(1)} ${y.toFixed(1)} ${barW.toFixed(1)} ${height.toFixed(1)} re f`);
+  while (i < clean.length) {
+    const digitsAhead = countDigitsFrom(i);
+    if (inSubsetC) {
+      if (digitsAhead >= 2) {
+        symbols.push(Number(clean.slice(i, i + 2)));
+        i += 2;
+      } else {
+        symbols.push(100); // Code B switch
+        inSubsetC = false;
+      }
+    } else {
+      if ((i === 0 && digitsAhead >= 4) || (i > 0 && digitsAhead >= 6) || (digitsAhead >= 4 && i + digitsAhead === clean.length)) {
+        symbols.push(99); // Code C switch
+        inSubsetC = true;
+      } else {
+        symbols.push(clean.charCodeAt(i) - 32);
+        i += 1;
+      }
     }
-    cursor += barW + gapW;
-    i++;
+  }
+
+  let checksum = symbols[0];
+  for (let idx = 1; idx < symbols.length; idx++) {
+    checksum += symbols[idx] * idx;
+  }
+  symbols.push(checksum % 103);
+  symbols.push(106); // Stop symbol
+  return symbols;
+}
+
+/**
+ * Renders an authentic scannable Code128 vector barcode centered inside [x, x + width]
+ * with >= 10x quiet zones and exact ISO/IEC 15417 module geometry.
+ */
+export function buildBarcodeRectCommands(seedText: string, x: number, y: number, width: number, height: number): string {
+  const symbols = encodeCode128Symbols(seedText);
+  const patterns = symbols.map((sym) => CODE128_PATTERNS[sym] || CODE128_PATTERNS[0]);
+  let totalModules = 0;
+  for (const p of patterns) {
+    for (let k = 0; k < p.length; k++) totalModules += Number(p[k]);
+  }
+  const quietModules = 10;
+  const fullModules = totalModules + quietModules * 2;
+  const modW = Math.max(0.45, Math.min(2.2, width / fullModules));
+  const drawnWidth = totalModules * modW;
+  let cursor = x + Math.max(0, (width - drawnWidth) / 2);
+
+  const cmds: string[] = [];
+  for (const p of patterns) {
+    for (let k = 0; k < p.length; k++) {
+      const units = Number(p[k]);
+      const segW = units * modW;
+      if (k % 2 === 0) {
+        cmds.push(`${cursor.toFixed(2)} ${y.toFixed(1)} ${segW.toFixed(2)} ${height.toFixed(1)} re f`);
+      }
+      cursor += segW;
+    }
   }
   return cmds.join('\n');
 }
@@ -254,6 +331,7 @@ export class ShippingLabelService {
       orderSn: string;
       pdfBytes: Uint8Array;
       skipOrderUpdate?: boolean;
+      labelOrigin?: string;
     }
   ): Promise<{ success: boolean; r2Key: string }> {
     const r2Key = this.buildLabelKey(params.shopId, params.orderSn);
@@ -266,6 +344,7 @@ export class ShippingLabelService {
       customMetadata: {
         shop_id: params.shopId,
         order_sn: params.orderSn,
+        ...(params.labelOrigin ? { label_origin: params.labelOrigin } : {}),
       },
     });
 
@@ -421,19 +500,26 @@ export class ShippingLabelService {
       new Set([order.label_r2_key, this.buildLabelKey(order.shop_id, order.order_sn)].filter(Boolean))
     ) as string[];
 
-    if (!params.forceRefresh) {
-      for (const key of candidateKeys) {
-        try {
-          const obj = await this.getLabelPdf(bucket, key);
-          if (obj) {
-            const rawBuf =
-              typeof (obj as any).arrayBuffer === 'function'
-                ? await (obj as any).arrayBuffer()
-                : obj.body
-                  ? await new Response(obj.body).arrayBuffer()
-                  : null;
-            const buf = rawBuf ? new Uint8Array(rawBuf) : null;
-            if (isValidPdfBytes(buf)) {
+    const ch = String(order.channel || '').toLowerCase();
+    for (const key of candidateKeys) {
+      if (params.forceRefresh && ch !== 'tiktok') break;
+      try {
+        const obj = await this.getLabelPdf(bucket, key);
+        if (obj) {
+          const rawBuf =
+            typeof (obj as any).arrayBuffer === 'function'
+              ? await (obj as any).arrayBuffer()
+              : obj.body
+                ? await new Response(obj.body).arrayBuffer()
+                : null;
+          const buf = rawBuf ? new Uint8Array(rawBuf) : null;
+          if (isValidPdfBytes(buf)) {
+            let labelOrigin = String((obj as any)?.customMetadata?.label_origin || '');
+            if (!labelOrigin && params.forceRefresh && typeof (bucket as any).head === 'function') {
+              const headObj = await (bucket as any).head(key).catch(() => null);
+              labelOrigin = String(headObj?.customMetadata?.label_origin || '');
+            }
+            if (!params.forceRefresh || labelOrigin === 'TIKTOK_OFFICIAL_PDF') {
               if (!params.skipOrderUpdate && (!order.label_r2_key || order.label_r2_key !== key)) {
                 await db
                   .prepare('UPDATE orders SET label_r2_key = ?, updated_at = ? WHERE id = ?;')
@@ -448,13 +534,11 @@ export class ShippingLabelService {
               };
             }
           }
-        } catch {
-          // Continue to fresh fetch
         }
+      } catch {
+        // Continue to fresh fetch
       }
     }
-
-    const ch = String(order.channel || '').toLowerCase();
     const hasTracking = isGenuineCarrierTracking(order.tracking_number, order.order_sn);
     const trackingStr = hasTracking ? String(order.tracking_number).trim() : '';
 

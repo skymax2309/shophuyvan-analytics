@@ -426,13 +426,20 @@
     var list = Array.isArray(ordersOrSns) ? ordersOrSns : [];
     var orderSns = [];
     var shopIds = new Set();
+    var tiktokByShop = new Map();
     for (var i = 0; i < list.length; i++) {
       var entry = list[i];
       if (typeof entry === 'string') {
         if (entry.trim()) orderSns.push(entry.trim());
       } else if (entry && entry.order_sn) {
-        orderSns.push(String(entry.order_sn).trim());
+        var cleanSn = String(entry.order_sn).trim();
+        orderSns.push(cleanSn);
         if (entry.shop_id) shopIds.add(String(entry.shop_id).trim());
+        if (String(entry.channel || '').toLowerCase() === 'tiktok' && entry.shop_id) {
+          var sid = String(entry.shop_id).trim();
+          if (!tiktokByShop.has(sid)) tiktokByShop.set(sid, []);
+          tiktokByShop.get(sid).push(cleanSn);
+        }
       }
     }
     orderSns = Array.from(new Set(orderSns));
@@ -444,6 +451,28 @@
 
     state.printing = true;
     try {
+      // Best-effort prefetch of official TikTok Seller Center PDF labels via local PC bridge before merging
+      if (tiktokByShop.size > 0 && typeof window.fetch === 'function') {
+        for (var _pair of tiktokByShop.entries()) {
+          var ttShopId = _pair[0];
+          var ttSns = Array.from(new Set(_pair[1])).slice(0, 20);
+          if (ttSns.length === 0) continue;
+          try {
+            var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            var tmr = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (_) {} }, 8000) : null;
+            await window.fetch('http://127.0.0.1:19510/api/local/tiktok/fetch-labels', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ shopId: ttShopId, orderSns: ttSns }),
+              ...(ctrl ? { signal: ctrl.signal } : {}),
+            });
+            if (tmr) clearTimeout(tmr);
+          } catch (_) {
+            // Local PC bridge unavailable or pre-TTS error: print-labels falls back to R2/Code128 A6 cleanly
+          }
+        }
+      }
+
       var shopIdParam = opts.shopId || (shopIds.size === 1 ? Array.from(shopIds)[0] : undefined);
       var res = await reqFn('POST', '/api/v1/orders/print-labels', {
         body: {

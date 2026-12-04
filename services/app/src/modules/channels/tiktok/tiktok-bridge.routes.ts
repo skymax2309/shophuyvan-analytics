@@ -71,6 +71,7 @@ import {
 import { invalidateOrderReadCache } from '../../orders/order-read-cache.util.ts';
 import { TikTokRemoteQueueService } from './tiktok-remote-queue.service.ts';
 import { resolveQuotaStatus } from '../../../core/d1-quota-guard.ts';
+import { ShippingLabelService, isValidPdfBytes } from '../../orders/shipping-label.service.ts';
 
 // ---------------------------------------------------------------------------
 // Types & Context
@@ -2670,6 +2671,99 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
       if (err instanceof OrderLogisticsTimelineError) {
         return c.json(createErrorResponse(err.code, err.message), err.httpStatus as any);
       }
+      return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err?.message ?? 'Internal error'), 500);
+    }
+  });
+
+  // POST /labels-batch - store verified official TikTok Seller Center PDF A6 labels in R2
+  routes.post('/labels-batch', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const auth = await authenticateCatalogCollectorJson(c, 10 * 1024 * 1024, 'tts_lbl_nonce_', 'TIKTOK_LABELS_BATCH');
+      if (!auth.ok) return auth.response;
+      const { body, now } = auth;
+      const cleanShopId = body.shopId as string;
+      const db = c.env.DB;
+      const bucket = c.env.BUCKET;
+
+      const rawLabels = Array.isArray(body.labels) ? body.labels : [];
+      if (rawLabels.length === 0) {
+        return c.json(createSuccessResponse({ ok: true, shopId: cleanShopId, savedCount: 0, rejectedCount: 0, results: [] }));
+      }
+      if (rawLabels.length > 20) {
+        return c.json(createErrorResponse('LABELS_BATCH_TOO_LARGE', 'Maximum 20 labels per batch.'), 400);
+      }
+
+      const candidateSns = Array.from(
+        new Set(rawLabels.map((item: any) => String(item?.orderSn || '').trim()).filter(Boolean))
+      );
+      if (candidateSns.length === 0) {
+        return c.json(createSuccessResponse({ ok: true, shopId: cleanShopId, savedCount: 0, rejectedCount: rawLabels.length, results: [] }));
+      }
+
+      const ph = candidateSns.map(() => '?').join(',');
+      const ownedRes = await (
+        db
+          .prepare(`SELECT order_sn FROM orders WHERE shop_id = ? AND channel = 'tiktok' AND order_sn IN (${ph});`)
+          .bind(cleanShopId, ...candidateSns) as any
+      ).all();
+      const ownedSet = new Set(
+        (ownedRes?.results || []).map((r: any) => String(r?.order_sn || '').trim()).filter(Boolean)
+      );
+
+      const labelSvc = new ShippingLabelService();
+      let savedCount = 0;
+      let rejectedCount = 0;
+      const results: Array<{ orderSn: string; ok: boolean; r2Key?: string; error?: string }> = [];
+
+      for (const item of rawLabels) {
+        const orderSn = String(item?.orderSn || '').trim();
+        const b64 = typeof item?.pdfBase64 === 'string' ? item.pdfBase64.trim() : '';
+        if (!orderSn || !ownedSet.has(orderSn)) {
+          rejectedCount++;
+          results.push({ orderSn: orderSn || 'UNKNOWN', ok: false, error: 'ORDER_NOT_IN_SHOP' });
+          continue;
+        }
+        if (!b64 || b64.length > 4 * 1024 * 1024) {
+          rejectedCount++;
+          results.push({ orderSn, ok: false, error: 'INVALID_PDF_PAYLOAD' });
+          continue;
+        }
+        let bytes: Uint8Array;
+        try {
+          bytes = new Uint8Array(Buffer.from(b64, 'base64'));
+        } catch {
+          rejectedCount++;
+          results.push({ orderSn, ok: false, error: 'INVALID_BASE64' });
+          continue;
+        }
+        if (!isValidPdfBytes(bytes)) {
+          rejectedCount++;
+          results.push({ orderSn, ok: false, error: 'INVALID_PDF_HEADER' });
+          continue;
+        }
+        const saved = await labelSvc.saveLabelPdf(bucket, db, {
+          shopId: cleanShopId,
+          orderSn,
+          pdfBytes: bytes,
+          labelOrigin: 'TIKTOK_OFFICIAL_PDF',
+        });
+        savedCount++;
+        results.push({ orderSn, ok: true, r2Key: saved.r2Key });
+      }
+
+      if (savedCount > 0) {
+        invalidateOrderReadCache(db, cleanShopId);
+      }
+      return c.json(createSuccessResponse({
+        ok: true,
+        shopId: cleanShopId,
+        savedCount,
+        rejectedCount,
+        timestampMs: now,
+        results,
+      }));
+    } catch (err: any) {
       return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err?.message ?? 'Internal error'), 500);
     }
   });

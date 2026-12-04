@@ -21,7 +21,257 @@ import {
 
 const ORIGIN = 'seller-vn.tiktok.com';
 const ORDER_PAGE = 'https://' + ORIGIN + '/order?tab=all&shop_region=VN';
+const TIKTOK_SELLER_PACKAGE_VIEW_PRINT = '/api/fulfillment/package_view/unit/print';
+const TIKTOK_SELLER_SHIPPING_DOC_GEN = '/api/v1/fulfillment/shipping_doc/generate';
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+const ALLOWED_LABEL_CDN_HOST_RE = /(?:^|\.)(tiktok\.com|tiktokcdn[a-z0-9-]*\.com|byteoversea\.com|ibyteimg\.com|byteimg\.com|ttwstatic\.com)$/i;
+
+function isAllowedTikTokPdfDownloadUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    return u.protocol === 'https:' && !u.username && !u.password && ALLOWED_LABEL_CDN_HOST_RE.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchShippingLabelsViaAuthorizedSession(request, {
+  shopId,
+  orderIds,
+  fulfillUnitIdsByOrderId = {},
+  maxOrders = 20,
+  binaryFetcher = fetch,
+  delayMs = 250,
+  sleepFn = pause,
+} = {}) {
+  if (typeof request !== 'function') throw Error('LABEL_FETCH_OPTIONS_INVALID');
+  const cleanShopId = typeof shopId === 'string' ? shopId.trim() : '';
+  if (!/^\d{10,25}$/.test(cleanShopId)) throw Error('LABEL_FETCH_SHOP_ID_INVALID');
+  if (!Array.isArray(orderIds) || orderIds.length === 0) throw Error('ORDER_IDS_REQUIRED');
+  const boundedMax = Math.min(20, Math.max(1, Number.isInteger(maxOrders) ? maxOrders : 20));
+  const cleanIds = Array.from(new Set(orderIds.map((x) => String(x || '').trim()).filter(Boolean))).slice(0, boundedMax);
+  if (!cleanIds.length) throw Error('ORDER_IDS_REQUIRED');
+
+  const readJson = async (reqPath, method, headers, body) => {
+    let r;
+    try {
+      r = await request({ path: reqPath, method, ...(headers ? { headers } : {}), ...(body !== undefined ? { body } : {}) });
+    } catch {
+      throw Error('LABEL_ENDPOINT_UNAVAILABLE');
+    }
+    if (r?.status === 401 || r?.status === 403) throw Error('SESSION_EXPIRED');
+    if (r?.status === 429) throw Error('LABEL_ENDPOINT_RATE_LIMITED');
+    if (r?.status === 408 || r?.status === 504 || r?.timeout === true) throw Error('LABEL_ENDPOINT_TIMEOUT');
+    if (r?.status !== 200 || r?.origin !== 'https://seller-vn.tiktok.com' || r?.path !== reqPath) {
+      throw Error('LABEL_ENDPOINT_REJECTED');
+    }
+    return r.data;
+  };
+
+  const registryPayload = await readJson(TIKTOK_SELLER_REGISTRY, 'POST', { 'Content-Type': 'application/json' }, '{}');
+  if (typeof registryPayload?.code === 'number' && registryPayload.code !== 0) throw Error('SESSION_EXPIRED');
+  const sellers = parseSellerCenterSellerRegistry(registryPayload);
+  const identity = sellers.find((s) => s.sellerId === cleanShopId && s.region === 'VN') ?? null;
+  if (!identity) {
+    const otherVn = sellers.find((s) => s.region === 'VN' && s.isVisible !== false) ?? sellers.find((s) => s.region === 'VN') ?? null;
+    if (otherVn) {
+      const err = Error('SHOP_IDENTITY_MISMATCH');
+      err.expectedShopId = cleanShopId;
+      err.observedSellerId = otherVn.sellerId;
+      err.observedShopIdMasked = maskSellerCenterIdentity(otherVn);
+      throw err;
+    }
+    throw Error('SELLER_IDENTITY_NOT_VERIFIED');
+  }
+
+  const unitMetaByOrder = new Map();
+  for (const oid of cleanIds) {
+    const hintUnit = typeof fulfillUnitIdsByOrderId?.[oid] === 'string' ? fulfillUnitIdsByOrderId[oid].trim() : '';
+    if (hintUnit) unitMetaByOrder.set(oid, { fulfillUnitId: hintUnit, scene: 2 });
+  }
+
+  const missingIds = cleanIds.filter((id) => !unitMetaByOrder.has(id));
+  if (missingIds.length > 0) {
+    const qs = new URLSearchParams({ aid: '4068', locale: 'vi-VN', oec_seller_id: identity.sellerId, seller_id: identity.sellerId });
+    const getPath = TIKTOK_SELLER_FULFILLMENT_ORDER_GET + '?' + qs.toString();
+    const batchLookup = await readJson(
+      getPath,
+      'POST',
+      { 'Content-Type': 'application/json' },
+      JSON.stringify({ main_order_id: missingIds })
+    ).catch(() => null);
+    const listOrders = Array.isArray(batchLookup?.data?.main_orders) ? batchLookup.data.main_orders : [];
+    for (const row of listOrders) {
+      const oid = String(row?.main_order_id || '').trim();
+      const fuId = String(row?.fulfillment_module?.[0]?.fulfill_unit_id || row?.delivery_module?.[0]?.fulfill_unit_id || '').trim();
+      const mStatus = Number(row?.order_status_module?.[0]?.main_order_status ?? 0);
+      const subStatus = Number(row?.order_status_module?.[0]?.main_sub_order_status ?? 0);
+      if (oid && fuId) {
+        const scene = mStatus === 101 && (subStatus === 2 || subStatus === 202) ? 2 : mStatus === 102 || mStatus === 103 ? 3 : 1;
+        unitMetaByOrder.set(oid, { fulfillUnitId: fuId, scene, mainOrderStatus: mStatus });
+      }
+    }
+
+    // Fallback: scan up to 3 recent pages of order/list if order/get omitted any fulfill_unit_id
+    const stillMissing = cleanIds.filter((id) => !unitMetaByOrder.has(id));
+    if (stillMissing.length > 0) {
+      const stillSet = new Set(stillMissing);
+      let cursor = '';
+      for (let p = 0; p < 3 && stillSet.size > 0; p++) {
+        const listPath = TIKTOK_SELLER_ORDER_LIST + '?' + qs.toString();
+        const rawPage = await readJson(
+          listPath,
+          'POST',
+          { 'Content-Type': 'application/json' },
+          JSON.stringify({
+            count: 20,
+            offset: p * 20,
+            pagination_type: 0,
+            sort_info: '6',
+            search_condition: { condition_list: {} },
+            search_cursor: cursor,
+            ...(cursor ? { cursor_token: cursor } : {}),
+          })
+        ).catch(() => null);
+        const pageOrders = Array.isArray(rawPage?.data?.main_orders) ? rawPage.data.main_orders : [];
+        for (const row of pageOrders) {
+          const oid = String(row?.main_order_id || '').trim();
+          if (!stillSet.has(oid)) continue;
+          const fuId = String(row?.fulfillment_module?.[0]?.fulfill_unit_id || row?.delivery_module?.[0]?.fulfill_unit_id || '').trim();
+          const mStatus = Number(row?.order_status_module?.[0]?.main_order_status ?? 0);
+          const subStatus = Number(row?.order_status_module?.[0]?.main_sub_order_status ?? 0);
+          if (fuId) {
+            const scene = mStatus === 101 && (subStatus === 2 || subStatus === 202) ? 2 : mStatus === 102 || mStatus === 103 ? 3 : 1;
+            unitMetaByOrder.set(oid, { fulfillUnitId: fuId, scene, mainOrderStatus: mStatus });
+            stillSet.delete(oid);
+          }
+        }
+        if (!rawPage?.data?.has_more || !rawPage?.data?.next_cursor_token) break;
+        cursor = rawPage.data.next_cursor_token;
+      }
+    }
+  }
+
+  const results = [];
+  const qsPrint = new URLSearchParams({ aid: '4068', locale: 'vi-VN', oec_seller_id: identity.sellerId, seller_id: identity.sellerId });
+  const printPath = TIKTOK_SELLER_PACKAGE_VIEW_PRINT + '?' + qsPrint.toString();
+  const genPath = TIKTOK_SELLER_SHIPPING_DOC_GEN + '?' + qsPrint.toString();
+
+  for (let i = 0; i < cleanIds.length; i++) {
+    const orderSn = cleanIds[i];
+    const meta = unitMetaByOrder.get(orderSn);
+    if (!meta?.fulfillUnitId) {
+      results.push({ ok: false, orderSn, errorCode: 'FULFILL_UNIT_NOT_FOUND', errorMessage: 'Chưa có kiện hàng hoặc mã vận đơn trên TikTok Seller Center.' });
+      continue;
+    }
+
+    const commonOpt = {
+      content_type_list: [1],
+      template_type: 0,
+      op_scene: 1,
+      file_prefix: 'Shipping_label',
+      request_time: Math.floor(Date.now() / 1000),
+      print_option: { tmpl: 0, template_size: 0, layout: [0] },
+      print_source: 1,
+    };
+
+    let printPayload = await readJson(
+      printPath,
+      'POST',
+      { 'Content-Type': 'application/json' },
+      JSON.stringify({ pv_unit_id_list: [meta.fulfillUnitId], scene: meta.scene ?? 2, ...commonOpt })
+    ).catch(() => null);
+
+    let docUrl = typeof printPayload?.data?.doc_url === 'string' ? printPayload.data.doc_url.trim() : '';
+    let failedItem = Array.isArray(printPayload?.data?.failed_reason) ? printPayload.data.failed_reason[0] : null;
+
+    if (!docUrl && Number(failedItem?.status_code) !== 21042102) {
+      const genPayload = await readJson(
+        genPath,
+        'POST',
+        { 'Content-Type': 'application/json' },
+        JSON.stringify({ fulfill_unit_id_list: [meta.fulfillUnitId], ...commonOpt })
+      ).catch(() => null);
+      const genUrl = typeof genPayload?.data?.doc_url === 'string' ? genPayload.data.doc_url.trim() : '';
+      if (genUrl) {
+        docUrl = genUrl;
+      } else if (!failedItem && Array.isArray(genPayload?.data?.failed_reason)) {
+        failedItem = genPayload.data.failed_reason[0] || null;
+      }
+    }
+
+    if (!docUrl) {
+      results.push({
+        ok: false,
+        orderSn,
+        errorCode: failedItem?.status_code ? String(failedItem.status_code) : 'TIKTOK_DOC_URL_EMPTY',
+        errorMessage: failedItem?.status_msg_text || failedItem?.status_msg || 'Seller Center không trả link tem PDF.',
+      });
+    } else if (!isAllowedTikTokPdfDownloadUrl(docUrl)) {
+      results.push({
+        ok: false,
+        orderSn,
+        errorCode: 'UNTRUSTED_DOC_URL_ORIGIN',
+        errorMessage: 'Link PDF trả về không thuộc tên miền CDN TikTok hợp lệ.',
+      });
+    } else {
+      try {
+        const pdfRes = await binaryFetcher(docUrl, { redirect: 'error', signal: AbortSignal.timeout(15000) });
+        const bytes = new Uint8Array(await pdfRes.arrayBuffer());
+        const isPdf = bytes.length >= 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+        if (!pdfRes.ok || !isPdf || bytes.length > 5 * 1024 * 1024) {
+          results.push({ ok: false, orderSn, errorCode: 'INVALID_PDF_BYTES', errorMessage: 'Tệp tải về từ TikTok không phải PDF A6 hợp lệ.' });
+        } else {
+          results.push({
+            ok: true,
+            orderSn,
+            fulfillUnitId: meta.fulfillUnitId,
+            pdfBase64: Buffer.from(bytes).toString('base64'),
+            byteLength: bytes.length,
+          });
+        }
+      } catch {
+        results.push({ ok: false, orderSn, errorCode: 'PDF_DOWNLOAD_FAILED', errorMessage: 'Không tải được file PDF từ CDN TikTok.' });
+      }
+    }
+    if (i < cleanIds.length - 1 && delayMs > 0) await sleepFn(delayMs);
+  }
+
+  return {
+    identity,
+    results,
+  };
+}
+
+export async function readSellerCenterShippingLabelsBounded({
+  cdpUrl,
+  shopId,
+  orderIds,
+  fulfillUnitIdsByOrderId = {},
+  maxOrders = 20,
+  timeoutMs = 30000,
+  tabId,
+} = {}) {
+  const base = validateLoopbackCdpUrl(cdpUrl);
+  const existingTargets = await metadata(base, '/json/list').catch(() => []);
+  const existingTab = trySelectExistingAuthorizedSellerTab(existingTargets, { tabId, preferredKind: 'orders' });
+  if (!existingTab) {
+    throw Error('NO_SELLER_TAB');
+  }
+  const tab = await attach(checkedCdpSocket(base, existingTab.webSocketDebuggerUrl), timeoutMs + 3000);
+  try {
+    const request = await createIsolatedWorldSameOriginRequester(tab, timeoutMs, 'omihub-label-read');
+    return await fetchShippingLabelsViaAuthorizedSession(request, {
+      shopId,
+      orderIds,
+      fulfillUnitIdsByOrderId,
+      maxOrders,
+    });
+  } finally {
+    tab.close();
+  }
+}
 
 export function validateLoopbackCdpUrl(value) {
   let u;

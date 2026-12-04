@@ -79,6 +79,7 @@ const {
   readSellerCenterFinanceViaCdp,
   readSellerCenterOrdersBounded,
   readSellerCenterLogisticDetailsBounded,
+  readSellerCenterShippingLabelsBounded,
   pushSellerCenterStockUpdates,
   buildFreshSellerCenterAttestation,
   validateLoopbackCdpUrl,
@@ -915,6 +916,7 @@ export function createTikTokLocalLauncher({
   readFinanceViaCdp = readSellerCenterFinanceViaCdp,
   readOrdersBounded = readSellerCenterOrdersBounded,
   readLogisticDetailsBounded = readSellerCenterLogisticDetailsBounded,
+  readShippingLabelsBounded = readSellerCenterShippingLabelsBounded,
   pushStockUpdates = pushSellerCenterStockUpdates,
   buildAttestation = buildFreshSellerCenterAttestation,
   enableRemotePoller = false,
@@ -1023,6 +1025,7 @@ export function createTikTokLocalLauncher({
   const pushStockInFlightByShopId = new Set();
   const catalogCheckpointByShopId = new Map();
   const lastAttestedByShopId = new Map();
+  const preFetchedLabelOrderIds = new Set();
   const effectiveRemotePollerEnabled = enableRemotePoller === true;
   const effectivePollIntervalMs = Math.min(
     MAX_REMOTE_POLL_INTERVAL_MS,
@@ -1770,6 +1773,51 @@ export function createTikTokLocalLauncher({
           verifiedOrdersCount += Number(postData.verifiedOrdersCount ?? chunk.length);
           timelinesRefreshedCount += Number(postData.timelinesRefreshedCount ?? 0);
           timelinesUpdatedCount += Number(postData.timelinesUpdatedCount ?? 0);
+        }
+
+        // Best-effort pre-cache official Seller Center A6 PDFs for pre-TTS PROCESSED orders
+        if (effectiveCollectorKey && typeof readShippingLabelsBounded === 'function') {
+          try {
+            const labelCandidates = [];
+            const fulfillUnitIdsByOrderId = {};
+            for (const o of orders) {
+              const oid = String(o?.orderId || '').trim();
+              if (!oid || preFetchedLabelOrderIds.has(oid)) continue;
+              const oms = resolveVerifiedSellerCenterOmsStatus(o);
+              if (!oms || oms.verified !== true || oms.omsStatus !== 'PROCESSED') continue;
+              const fuId = String(o?.deliveryPackages?.[0]?.fulfillUnitId || '').trim();
+              if (fuId) fulfillUnitIdsByOrderId[oid] = fuId;
+              labelCandidates.push(oid);
+              if (labelCandidates.length >= 5) break;
+            }
+            if (labelCandidates.length > 0) {
+              const lblOut = await readShippingLabelsBounded({
+                cdpUrl: tabSession.cdpUrl,
+                shopId,
+                orderIds: labelCandidates,
+                fulfillUnitIdsByOrderId,
+                maxOrders: 5,
+                ...(tabSession.targetId ? { tabId: tabSession.targetId } : {}),
+              }).catch(() => null);
+              const validLabels = Array.isArray(lblOut?.results)
+                ? lblOut.results.filter((r) => r && r.ok && r.pdfBase64)
+                : [];
+              if (validLabels.length > 0) {
+                const saveRes = await signAndPostCollectorInternal('/api/internal/tiktok-bridge/labels-batch', {
+                  shopId,
+                  labels: validLabels.map((l) => ({ orderSn: l.orderSn, pdfBase64: l.pdfBase64 })),
+                }).catch(() => null);
+                if (saveRes?.ok) {
+                  for (const l of validLabels) {
+                    if (preFetchedLabelOrderIds.size >= 500) preFetchedLabelOrderIds.clear();
+                    preFetchedLabelOrderIds.add(l.orderSn);
+                  }
+                }
+              }
+            }
+          } catch {
+            // Non-fatal: official pre-cache failures never interrupt order sync
+          }
         }
 
         const completeAttestation = buildSellerCenterEndpointAttestation({
@@ -2613,6 +2661,71 @@ export function createTikTokLocalLauncher({
             replayedCount,
             dryRun,
             blockers,
+          },
+        }, reqOrigin);
+      }
+
+      if (url.pathname === '/api/local/tiktok/fetch-labels') {
+        const rawOrderSns = Array.isArray(body?.orderSns) ? body.orderSns : [];
+        const cleanOrderSns = Array.from(
+          new Set(rawOrderSns.map((s) => String(s || '').trim()).filter(Boolean))
+        ).slice(0, 20);
+        if (cleanOrderSns.length === 0) {
+          return sendError(res, 400, 'ORDER_IDS_REQUIRED', 'Vui long chon it nhat 1 don TikTok.', reqOrigin);
+        }
+        await ensureCollectorSecretLoaded();
+        const entry = registry.getEntry(cleanShopId);
+        const port = Number.isInteger(entry?.cdpPort) ? entry.cdpPort : DEFAULT_BASE_CDP_PORT;
+        const cdpUrl = validateLoopbackCdpUrl(`http://127.0.0.1:${port}`);
+
+        let labelRead;
+        try {
+          labelRead = await readShippingLabelsBounded({
+            cdpUrl,
+            shopId: cleanShopId,
+            orderIds: cleanOrderSns,
+            maxOrders: 20,
+            ...(body?.tabId ? { tabId: String(body.tabId) } : {}),
+          });
+        } catch (err) {
+          const msg = err?.message || 'LABEL_FETCH_FAILED';
+          return sendError(res, 502, msg, `Khong doc duoc tem PDF tu TikTok Seller Center: ${msg}`, reqOrigin);
+        }
+
+        const results = Array.isArray(labelRead?.results) ? labelRead.results : [];
+        const validLabels = results.filter((r) => r && r.ok && typeof r.pdfBase64 === 'string' && r.pdfBase64);
+        let cachedCount = 0;
+        let coreError = null;
+        if (validLabels.length > 0 && effectiveCollectorKey) {
+          try {
+            const coreRes = await signAndPostCollectorInternal('/api/internal/tiktok-bridge/labels-batch', {
+              shopId: cleanShopId,
+              labels: validLabels.map((l) => ({ orderSn: l.orderSn, pdfBase64: l.pdfBase64 })),
+            });
+            if (coreRes?.ok) {
+              cachedCount = Number(coreRes.json?.data?.savedCount ?? 0);
+            } else {
+              coreError = coreRes?.json?.error?.code || `HTTP_${coreRes?.status || 502}`;
+            }
+          } catch (err) {
+            coreError = sanitizeSafeErrorMessage(err);
+          }
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          success: true,
+          data: {
+            shopId: cleanShopId,
+            requestedCount: cleanOrderSns.length,
+            fetchedCount: validLabels.length,
+            cachedCount,
+            ...(coreError ? { coreError } : {}),
+            results: results.map((r) => ({
+              orderSn: r.orderSn,
+              ok: Boolean(r.ok),
+              ...(r.errorCode ? { errorCode: r.errorCode } : {}),
+              ...(r.errorMessage ? { errorMessage: r.errorMessage } : {}),
+            })),
           },
         }, reqOrigin);
       }
