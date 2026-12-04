@@ -969,6 +969,10 @@ export class LazadaOmsConnector implements IChannelConnector {
       if (agg.isIncomplete) incompleteReasons.push('MISSING_OR_UNVERIFIED_ITEMS');
       if (!monetary.verified) incompleteReasons.push('MISSING_PRICE');
 
+      const shipByDateIso = toAuthoritativeIsoString(
+        o.promised_shipping_times ?? o.sla_time_stamp ?? o.ship_by_date
+      );
+
       return {
         externalOrderId: orderIdStr,
         channelId: 'lazada',
@@ -988,6 +992,7 @@ export class LazadaOmsConnector implements IChannelConnector {
         ...(payment.paymentMethod ? { paymentMethod: payment.paymentMethod } : {}),
         ...(payment.paymentMethodRaw ? { paymentMethodRaw: payment.paymentMethodRaw } : {}),
         ...(payment.paymentStatus ? { paymentStatus: payment.paymentStatus } : {}),
+        ...(shipByDateIso ? { shipByDateIso } : {}),
         createdAtIso: toAuthoritativeIsoString(o.created_at),
         updatedAtIso: toAuthoritativeIsoString(o.updated_at),
         items: mappedItems.map((it) => ({

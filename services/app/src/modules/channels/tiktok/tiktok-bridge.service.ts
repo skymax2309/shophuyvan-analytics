@@ -1208,6 +1208,12 @@ export class TikTokBridgeService {
           (order as any).update_time ??
           (order as any).createTime ??
           (order as any).create_time;
+        const rawShipByDate =
+          (order as any).shipByDate ??
+          (order as any).shipByTimeRaw ??
+          (order as any).ship_by_date ??
+          (order as any).rtsSlaTime ??
+          (order as any).rts_sla_time;
         const cleanTracking =
           sanitizeTrackingNumber((order as any).trackingNumber, orderSn) ??
           sanitizeTrackingNumber((order as any).tracking_number, orderSn);
@@ -1309,6 +1315,7 @@ export class TikTokBridgeService {
           ...(normalizedPayment.paymentMethod ? { paymentMethod: normalizedPayment.paymentMethod } : {}),
           ...(normalizedPayment.paymentMethodRaw ? { paymentMethodRaw: normalizedPayment.paymentMethodRaw } : {}),
           ...(normalizedPayment.paymentStatus ? { paymentStatus: normalizedPayment.paymentStatus } : {}),
+          ...(rawShipByDate !== undefined && rawShipByDate !== null ? { shipByDate: rawShipByDate } : {}),
           ...(providerCreatedAt !== undefined && providerCreatedAt !== null ? { providerCreatedAt } : {}),
           providerEventTimestamp,
           items: normalizedItems,

@@ -18,7 +18,11 @@
   let activeAdvancedFilters = {
     channel: 'all',
     carrier: 'all',
-    videoStatus: 'all'
+    videoStatus: 'all',
+    itemQtyScope: 'all',
+    deadlineScope: 'all',
+    skuFilter: '',
+    hourSlot: 'all',
   };
 
   function escapeHtml(str) {
@@ -632,9 +636,17 @@
     const chEl = document.getElementById('adv-filter-channel');
     const crEl = document.getElementById('adv-filter-carrier');
     const vdEl = document.getElementById('adv-filter-video');
+    const qtyEl = document.getElementById('adv-filter-item-qty');
+    const dlEl = document.getElementById('adv-filter-deadline');
+    const skuEl = document.getElementById('adv-filter-sku');
+    const hrEl = document.getElementById('adv-filter-hour-slot');
     if (chEl) chEl.value = activeAdvancedFilters.channel || 'all';
     if (crEl) crEl.value = activeAdvancedFilters.carrier || 'all';
     if (vdEl) vdEl.value = activeAdvancedFilters.videoStatus || 'all';
+    if (qtyEl) qtyEl.value = activeAdvancedFilters.itemQtyScope || 'all';
+    if (dlEl) dlEl.value = activeAdvancedFilters.deadlineScope || 'all';
+    if (skuEl) skuEl.value = activeAdvancedFilters.skuFilter || '';
+    if (hrEl) hrEl.value = activeAdvancedFilters.hourSlot || 'all';
     window.openModal('modal-order-advanced-filter');
   }
 
@@ -642,10 +654,18 @@
     const chEl = document.getElementById('adv-filter-channel');
     const crEl = document.getElementById('adv-filter-carrier');
     const vdEl = document.getElementById('adv-filter-video');
+    const qtyEl = document.getElementById('adv-filter-item-qty');
+    const dlEl = document.getElementById('adv-filter-deadline');
+    const skuEl = document.getElementById('adv-filter-sku');
+    const hrEl = document.getElementById('adv-filter-hour-slot');
     activeAdvancedFilters = {
       channel: chEl ? chEl.value : 'all',
       carrier: crEl ? crEl.value : 'all',
-      videoStatus: vdEl ? vdEl.value : 'all'
+      videoStatus: vdEl ? vdEl.value : 'all',
+      itemQtyScope: qtyEl ? qtyEl.value : 'all',
+      deadlineScope: dlEl ? dlEl.value : 'all',
+      skuFilter: skuEl ? String(skuEl.value || '').trim() : '',
+      hourSlot: hrEl ? hrEl.value : 'all',
     };
     window.closeModal('modal-order-advanced-filter');
     applyOrderFilters();
@@ -653,13 +673,29 @@
   }
 
   function resetOrderAdvancedFilter() {
-    activeAdvancedFilters = { channel: 'all', carrier: 'all', videoStatus: 'all' };
+    activeAdvancedFilters = {
+      channel: 'all',
+      carrier: 'all',
+      videoStatus: 'all',
+      itemQtyScope: 'all',
+      deadlineScope: 'all',
+      skuFilter: '',
+      hourSlot: 'all',
+    };
     const chEl = document.getElementById('adv-filter-channel');
     const crEl = document.getElementById('adv-filter-carrier');
     const vdEl = document.getElementById('adv-filter-video');
+    const qtyEl = document.getElementById('adv-filter-item-qty');
+    const dlEl = document.getElementById('adv-filter-deadline');
+    const skuEl = document.getElementById('adv-filter-sku');
+    const hrEl = document.getElementById('adv-filter-hour-slot');
     if (chEl) chEl.value = 'all';
     if (crEl) crEl.value = 'all';
     if (vdEl) vdEl.value = 'all';
+    if (qtyEl) qtyEl.value = 'all';
+    if (dlEl) dlEl.value = 'all';
+    if (skuEl) skuEl.value = '';
+    if (hrEl) hrEl.value = 'all';
     applyOrderFilters();
     window.showToast('Đã đặt lại bộ lọc đơn hàng.');
   }
@@ -2021,6 +2057,11 @@
 
     const q = rawSearchQuery.toLowerCase();
     const instantOnly = Boolean(document.getElementById('cb-filter-instant')?.checked);
+    const enhApi = window.OmiHubOrderRowEnhancements;
+    const orderBySn = new Map();
+    getActiveOrdersPool().forEach((o) => {
+      if (o && (o.order_sn || o.id)) orderBySn.set(String(o.order_sn || o.id), o);
+    });
 
     const currentOrderMainStatus = window.currentOrderMainStatus || 'cho-lay-hang';
     const currentOrderSubStatus = window.currentOrderSubStatus || 'all';
@@ -2062,6 +2103,13 @@
       if (match && activeAdvancedFilters.videoStatus && activeAdvancedFilters.videoStatus !== 'all') {
         const rowVd = r.getAttribute('data-hasvideo') || 'no-video';
         match = rowVd === activeAdvancedFilters.videoStatus;
+      }
+
+      if (match && enhApi && typeof enhApi.matchesExpandedOrderFilters === 'function') {
+        const rowOrder = orderBySn.get(String(r.getAttribute('data-ordersn') || ''));
+        if (rowOrder) {
+          match = enhApi.matchesExpandedOrderFilters(rowOrder, activeAdvancedFilters, { mainStatus: ms, subStatus: ss });
+        }
       }
 
       if (match) {
@@ -2693,8 +2741,10 @@
         ? `<div style="font-size:10.5px; color:#64748b; font-family:monospace; margin-top:2px;">Mã kiện sàn: ${escapeHtml(cls.packageNumber)}</div>`
         : '';
 
+      const enh = window.OmiHubOrderRowEnhancements;
+      const trackingCopyBtn = enh ? enh.renderCopyButtonHtml(cls.tracking, 'mã vận đơn') : '';
       const trackingLine = cls.hasRealTracking
-        ? `<div style="font-weight:700; font-size:12px; color:#0f172a; font-family:monospace; margin-top:4px;">${escapeHtml(cls.tracking)}</div>${packageSubline}`
+        ? `<div class="shv-copyable-line" style="font-weight:700; font-size:12px; color:#0f172a; font-family:monospace; margin-top:4px;"><span>${escapeHtml(cls.tracking)}</span>${trackingCopyBtn}</div>${packageSubline}`
         : cls.packageNumber
         ? `<div style="color:#94a3b8; font-size:11.5px; font-style:italic; margin-top:4px;">Chưa có MVĐ</div>${packageSubline}`
         : `<div style="color:#94a3b8; font-size:11.5px; font-style:italic; margin-top:4px;">Chưa có MVĐ</div>`;
@@ -2763,18 +2813,19 @@
             <div>
               ${variantName ? `<div class="shv-ord-variant-pill">${escapeHtml(variantName)}</div>` : ''}
               <div style="font-weight:600; font-size:12.5px; color:#0f172a; line-height:1.3;">${escapeHtml(itemName)}${extraItemsCount}</div>
-              <div style="font-size:11px; color:#64748b; margin-top:2px;">SKU: <span style="font-family:monospace; color:#334155;">${escapeHtml(itemSku)}</span>${itemPrice > 0 ? ` · ${itemPrice.toLocaleString('vi-VN')} đ` : ''} ${qtyHtml}</div>
+              <div style="font-size:11px; color:#64748b; margin-top:2px;" class="shv-copyable-line">SKU: <span style="font-family:monospace; color:#334155;">${escapeHtml(itemSku)}</span>${enh ? enh.renderCopyButtonHtml(itemSku, 'SKU') : ''}${itemPrice > 0 ? ` · ${itemPrice.toLocaleString('vi-VN')} đ` : ''} ${qtyHtml}</div>
             </div>
           </div>
         </td>
         <td>
-          <div style="font-weight:700; font-size:12.5px; color:var(--primary); font-family:monospace;">${orderId ? escapeHtml(orderId) : '<span style="color:#94a3b8; font-style:italic;">Chưa có mã</span>'}</div>
+          <div class="shv-copyable-line" style="font-weight:700; font-size:12.5px; color:var(--primary); font-family:monospace;"><span>${orderId ? escapeHtml(orderId) : '<span style="color:#94a3b8; font-style:italic;">Chưa có mã</span>'}</span>${enh && orderId ? enh.renderCopyButtonHtml(orderId, 'mã đơn') : ''}</div>
           <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap; margin-top:4px;">
             ${expressBadge}
             <span style="font-size:10.5px; color:#475569; background:#f1f5f9; padding:1px 6px; border-radius:4px;">${escapeHtml(cls.warehouseLabel)}</span>
             ${hasLabelPdf ? '<span class="shv-ord-label-badge">Có phiếu</span>' : ''}
             ${hasPackVideo ? '<span style="font-size:10.5px; color:#047857; background:#ecfdf5; padding:1px 6px; border-radius:4px;">Video</span>' : ''}
           </div>
+          ${enh ? enh.renderInternalNoteHtml(order, 'desktop') : ''}
         </td>
         <td>
           ${totalAmountHtml}
@@ -2784,6 +2835,7 @@
           ${logisticsCellHtml}
         </td>
         <td class="order-timeline-cell" data-label="Hành Trình">
+          ${enh ? enh.renderDeadlineHtml(order, cls) : ''}
           ${renderOrderTimelinePreviewCell(order)}
         </td>
         <td>
@@ -3347,6 +3399,38 @@
                 <option value="no-video">Chưa có video đóng gói</option>
               </select>
             </div>
+            <div>
+              <label style="font-weight:600; font-size:12px; color:#475569; display:block; margin-bottom:6px;">Số lượng mặt hàng trong đơn:</label>
+              <select id="adv-filter-item-qty" class="select-input" style="width:100%; height:36px; font-size:12.5px;">
+                <option value="all">Tất cả</option>
+                <option value="single">Đơn 1 món</option>
+                <option value="multi">Đơn từ 2 món trở lên</option>
+              </select>
+            </div>
+            <div>
+              <label style="font-weight:600; font-size:12px; color:#475569; display:block; margin-bottom:6px;">Hạn giao hàng:</label>
+              <select id="adv-filter-deadline" class="select-input" style="width:100%; height:36px; font-size:12.5px;">
+                <option value="all">Tất cả hạn giao</option>
+                <option value="overdue">Đã quá hạn giao</option>
+                <option value="due_6h">Sắp hạn (&le; 6 giờ)</option>
+                <option value="due_today">Hạn trong hôm nay</option>
+                <option value="has_deadline">Có hạn giao sàn</option>
+              </select>
+            </div>
+            <div>
+              <label style="font-weight:600; font-size:12px; color:#475569; display:block; margin-bottom:6px;">Khung giờ phát sinh đơn:</label>
+              <select id="adv-filter-hour-slot" class="select-input" style="width:100%; height:36px; font-size:12.5px;">
+                <option value="all">Cả ngày</option>
+                <option value="00_12">00:00 – 11:59 (Sáng)</option>
+                <option value="12_18">12:00 – 17:59 (Chiều)</option>
+                <option value="00_18">00:00 – 17:59</option>
+                <option value="18_24">18:00 – 23:59 (Tối)</option>
+              </select>
+            </div>
+            <div>
+              <label style="font-weight:600; font-size:12px; color:#475569; display:block; margin-bottom:6px;">Lọc theo mã SKU hoặc tên sản phẩm:</label>
+              <input type="text" id="adv-filter-sku" class="text-input" style="width:100%; height:36px; font-size:12.5px;" placeholder="Nhập mã SKU hoặc tên SP..." />
+            </div>
           </div>
           <div class="modal-footer" style="padding:12px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:space-between; align-items:center; background:#f8fafc;">
             <button class="btn btn-outline" style="font-size:12px;" onclick="resetOrderAdvancedFilter()">Đặt lại</button>
@@ -3528,6 +3612,10 @@
         channel: (next && next.channel) || 'all',
         carrier: (next && next.carrier) || 'all',
         videoStatus: (next && next.videoStatus) || 'all',
+        itemQtyScope: next && 'itemQtyScope' in next ? (next.itemQtyScope || 'all') : (activeAdvancedFilters.itemQtyScope || 'all'),
+        deadlineScope: next && 'deadlineScope' in next ? (next.deadlineScope || 'all') : (activeAdvancedFilters.deadlineScope || 'all'),
+        skuFilter: next && 'skuFilter' in next ? String(next.skuFilter || '').trim() : (activeAdvancedFilters.skuFilter || ''),
+        hourSlot: next && 'hourSlot' in next ? (next.hourSlot || 'all') : (activeAdvancedFilters.hourSlot || 'all'),
       };
       applyOrderFilters();
     },

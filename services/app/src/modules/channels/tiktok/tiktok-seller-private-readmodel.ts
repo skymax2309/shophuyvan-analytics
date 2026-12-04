@@ -70,6 +70,7 @@ export interface SellerCenterOrder {
   readonly orderId: string;
   readonly createTimeRaw: string | null;
   readonly updateTimeRaw: string | null;
+  readonly shipByTimeRaw?: string | null;
   readonly lineStatuses: readonly SellerCenterLineStatus[];
   readonly fulfillmentStatuses: readonly (number | null)[];
   readonly packageStatuses: readonly (number | null)[];
@@ -762,10 +763,19 @@ export function parseSellerCenterOrderPage(
       warnings.push('PROVIDER_STATUS_UNVERIFIED');
     }
     if (!items.length) warnings.push('ORDER_SKU_NOT_PRESENT');
+    const firstFulfillment = fulfillments[0] ?? null;
+    const shipByTimeRaw =
+      optionalText(firstFulfillment?.rts_sla_time) ??
+      optionalText(firstFulfillment?.tts_sla_time) ??
+      optionalText(firstFulfillment?.fulfillment_sla_time) ??
+      optionalText(trade?.rts_sla_time) ??
+      optionalText(trade?.fulfillment_sla_time) ??
+      null;
     orders.push({
       orderId,
       createTimeRaw: optionalText(trade?.create_time),
       updateTimeRaw: optionalText(trade?.update_time),
+      ...(shipByTimeRaw ? { shipByTimeRaw } : {}),
       lineStatuses,
       fulfillmentStatuses: fulfillments.map((f) => rawStatus(f.fulfillment_status_v2)),
       packageStatuses: deliveries.map((d) => rawStatus(d.package_sub_status)),

@@ -62,6 +62,7 @@ export interface WebhookRawOrderInput {
   readonly paymentMethod?: string;
   readonly paymentMethodRaw?: string;
   readonly paymentStatus?: string;
+  readonly shipByDate?: unknown;
   readonly providerCreatedAt?: unknown;
   readonly providerEventTimestamp?: unknown;
   readonly providerEventId?: string | null;
@@ -138,6 +139,8 @@ interface ExistingOrderSnapshot {
   readonly payment_method?: string | null;
   readonly payment_method_raw?: string | null;
   readonly payment_status?: string | null;
+  readonly ship_by_date?: number | null;
+  readonly internal_note?: string | null;
   readonly r2_payload_key?: string | null;
   readonly created_at?: number;
 }
@@ -211,6 +214,7 @@ export class WebhookIngestionService {
       typeof parsed.paymentStatus === 'string' && parsed.paymentStatus.trim()
         ? parsed.paymentStatus.trim().toUpperCase()
         : null;
+    const incomingShipByDateMs = parseAuthoritativeProviderTimestampMs(parsed.shipByDate);
 
     const selectCols = [
       'id',
@@ -227,6 +231,7 @@ export class WebhookIngestionService {
       ...(schemaCols.hasPaymentMethod ? ['payment_method'] : []),
       ...(schemaCols.hasPaymentMethodRaw ? ['payment_method_raw'] : []),
       ...(schemaCols.hasPaymentStatus ? ['payment_status'] : []),
+      ...(schemaCols.hasShipByDate ? ['ship_by_date'] : []),
     ].join(', ');
 
     const ingestSource: OrderEventIngestSource = options?.ingestSource ?? 'external_webhook';
@@ -483,6 +488,29 @@ export class WebhookIngestionService {
             // Best-effort repair guard when mock statement lacks .run()
           }
         }
+        if (
+          schemaCols.hasShipByDate &&
+          incomingShipByDateMs !== null &&
+          existingOrder?.id &&
+          evaluated.decision === 'ACK_DUPLICATE' &&
+          (existingOrder.ship_by_date == null || Number(existingOrder.ship_by_date) !== incomingShipByDateMs)
+        ) {
+          try {
+            const normalizedChannel = String(parsed.channel).trim().toLowerCase();
+            const deadlineStmt = db
+              .prepare('UPDATE orders SET ship_by_date = ? WHERE id = ? AND shop_id = ? AND LOWER(TRIM(channel)) = ?')
+              .bind(incomingShipByDateMs, existingOrder.id, String(parsed.shopId).trim(), normalizedChannel);
+            if (typeof (deadlineStmt as any)?.run === 'function') {
+              const runRes = await (deadlineStmt as any).run();
+              const rawChanges = (runRes as any)?.meta?.changes ?? (runRes as any)?.changes;
+              if (rawChanges === undefined || Number(rawChanges) > 0) {
+                invalidateOrderReadCache(db as unknown as object, parsed.shopId);
+              }
+            }
+          } catch (_) {
+            // Best-effort backfill guard when mock statement lacks .run()
+          }
+        }
         const shouldSuppressSkipLedger =
           ingestSource === 'cron_reconciler' &&
           options?.skipIfUnchanged === true &&
@@ -648,6 +676,13 @@ export class WebhookIngestionService {
         orderBinds.push(incomingPaymentStatus);
         extraConflictUpdates.push(
           "payment_status = CASE WHEN excluded.payment_status IS NOT NULL AND (orders.payment_status IS NULL OR orders.payment_status = 'UNKNOWN' OR excluded.payment_status != 'UNKNOWN') THEN excluded.payment_status ELSE orders.payment_status END"
+        );
+      }
+      if (schemaCols.hasShipByDate) {
+        insertColumns.push('ship_by_date');
+        orderBinds.push(incomingShipByDateMs);
+        extraConflictUpdates.push(
+          'ship_by_date = COALESCE(excluded.ship_by_date, orders.ship_by_date)'
         );
       }
 

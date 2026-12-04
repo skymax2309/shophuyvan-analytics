@@ -3750,6 +3750,21 @@ body[data-active-view="view-order-list"] .canvas-stage.mobile-frame-active .cont
     min-height: 44px;
     flex: 1 1 auto;
   }
+
+  .shv-ord-card .shv-deadline-row {
+    margin: 4px 0 6px;
+  }
+
+  .shv-ord-card .shv-order-note-pill {
+    max-width: 100%;
+    white-space: normal;
+    margin-bottom: 6px;
+  }
+
+  .shv-ord-card .shv-copy-btn {
+    min-height: 28px;
+    padding: 2px 8px;
+  }
 }
 
 

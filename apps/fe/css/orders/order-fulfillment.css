@@ -495,3 +495,109 @@ input:checked + .watermark-slider:before {
   border-radius: 4px;
   padding: 1px 6px;
 }
+
+/* R39 M5 Slice 1: Ship-by deadline, copy chips & internal note */
+.shv-copyable-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.shv-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #475569;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.shv-copy-btn:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+.shv-deadline-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 5px;
+  font-size: 11px;
+}
+
+.shv-deadline-date {
+  color: #475569;
+  font-weight: 600;
+}
+
+.shv-deadline-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.shv-deadline-badge.is-overdue,
+.shv-deadline-badge.is-urgent {
+  color: #b91c1c;
+  background: #fee2e2;
+  border: 1px solid #fecaca;
+}
+
+.shv-deadline-badge.is-soon {
+  color: #b45309;
+  background: #fef3c7;
+  border: 1px solid #fde68a;
+}
+
+.shv-deadline-badge.is-normal {
+  color: #1d4ed8;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+}
+
+.shv-order-note-wrap {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.shv-order-note-pill {
+  max-width: 240px;
+  font-size: 11px;
+  color: #92400e;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 5px;
+  padding: 2px 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shv-order-note-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #334155;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.shv-order-note-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}

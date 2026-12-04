@@ -455,6 +455,7 @@ export class CronReconcilerService {
                   paymentMethod: order.paymentMethod,
                   paymentMethodRaw: order.paymentMethodRaw,
                   paymentStatus: order.paymentStatus,
+                  ...(order.shipByDateIso ? { shipByDate: order.shipByDateIso } : {}),
                   providerCreatedAt,
                   providerEventTimestamp,
                   providerEventType: 'CRON_RECONCILE_POLL',

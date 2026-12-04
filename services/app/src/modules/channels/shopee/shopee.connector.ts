@@ -651,6 +651,9 @@ export class ShopeeConnector implements IChannelConnector {
         orderStatus: statusUpper,
       });
       const payTimeIso = toAuthoritativeIsoString(o.pay_time);
+      const shipByDateIso = toAuthoritativeIsoString(
+        o.ship_by_date ?? rawPkgList[0]?.package_ship_by_date
+      );
 
       normalizedOrders.push({
         externalOrderId: orderSn,
@@ -663,11 +666,12 @@ export class ShopeeConnector implements IChannelConnector {
         trackingNumber,
         ...(primaryPackageNumber ? { packageNumber: primaryPackageNumber } : {}),
         ...(packages.length > 0 ? { packages } : {}),
-        shippingCarrier: o.shipping_carrier ? String(o.shipping_carrier) : undefined,
+        shippingCarrier: o.shipping_carrier ? String(o.shipping_carrier).trim() : undefined,
         ...(payment.paymentMethod ? { paymentMethod: payment.paymentMethod } : {}),
         ...(payment.paymentMethodRaw ? { paymentMethodRaw: payment.paymentMethodRaw } : {}),
         ...(payment.paymentStatus ? { paymentStatus: payment.paymentStatus } : {}),
         ...(payTimeIso ? { payTimeIso } : {}),
+        ...(shipByDateIso ? { shipByDateIso } : {}),
         createdAtIso: toAuthoritativeIsoString(o.create_time),
         updatedAtIso: toAuthoritativeIsoString(o.update_time),
         items: Array.isArray(o.item_list)

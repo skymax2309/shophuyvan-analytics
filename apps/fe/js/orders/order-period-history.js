@@ -575,6 +575,7 @@
       'modal-assign-picking',
       'modal-thermal-barcode-config',
       'modal-order-advanced-filter',
+      'modal-order-internal-note',
     ];
     if (typeof document.getElementById === 'function') {
       for (var i = 0; i < modalIds.length; i++) {
@@ -1441,6 +1442,11 @@
         if (rowVd !== adv.videoStatus) return false;
       }
 
+      var enhApi = window.OmiHubOrderRowEnhancements;
+      if (enhApi && typeof enhApi.matchesExpandedOrderFilters === 'function') {
+        if (!enhApi.matchesExpandedOrderFilters(order, adv, pres.cls)) return false;
+      }
+
       if (q && !buildOrderSearchText(order, pres).includes(q)) {
         return false;
       }
@@ -1561,8 +1567,9 @@
     var isChecked = checkedSet.has(String(orderId));
 
     var carrierText = carrier ? ('' + esc(carrier)) : 'Chưa gán đơn vị VC';
+    var enh = window.OmiHubOrderRowEnhancements;
     var trackingText = cls.hasRealTracking
-      ? '<span class="shv-ord-mvd-val">' + esc(cls.tracking) + '</span>'
+      ? ('<span class="shv-ord-mvd-val">' + esc(cls.tracking) + '</span>' + (enh ? enh.renderCopyButtonHtml(cls.tracking, 'mã vận đơn') : ''))
       : '<span class="shv-ord-mvd-empty">Chưa có MVĐ</span>';
     var pkgHtml = cls.packageNumber && (!cls.hasRealTracking || cls.packageNumber !== cls.tracking)
       ? '<span class="shv-ord-pkg-tag">Kiện: ' + esc(cls.packageNumber) + '</span>'
@@ -1590,7 +1597,7 @@
 
         '<div class="shv-ord-hero-row">' +
           '<div class="shv-ord-sn-col">' +
-            '<div class="shv-ord-sn">' + (orderId ? ('#' + esc(orderId)) : 'Chưa có mã') + '</div>' +
+            '<div class="shv-ord-sn shv-copyable-line"><span>' + (orderId ? ('#' + esc(orderId)) : 'Chưa có mã') + '</span>' + (enh && orderId ? enh.renderCopyButtonHtml(orderId, 'mã đơn') : '') + '</div>' +
             (buyerNameRaw ? '<div class="shv-ord-buyer">' + esc(buyerNameRaw) + '</div>' : '<div class="shv-ord-buyer is-muted">Chưa có tên khách</div>') +
           '</div>' +
           '<div class="shv-ord-money-col">' +
@@ -1598,6 +1605,9 @@
             '<div class="shv-ord-pay">' + pres.pay.html + '</div>' +
           '</div>' +
         '</div>' +
+
+        (enh ? enh.renderDeadlineHtml(order, cls) : '') +
+        (enh ? enh.renderInternalNoteHtml(order, 'mobile') : '') +
 
         '<div class="shv-ord-status-row">' +
           '<div class="shv-ord-badges">' +
@@ -1618,7 +1628,7 @@
           '<div class="shv-ord-item-info">' +
             (variantName ? ('<div class="shv-ord-variant-pill">' + esc(variantName) + '</div>') : '') +
             '<div class="shv-ord-item-name">' + esc(itemName) + esc(extraItemsCount) + '</div>' +
-            '<div class="shv-ord-item-meta">SKU: <span>' + esc(itemSku) + '</span>' +
+            '<div class="shv-ord-item-meta shv-copyable-line">SKU: <span>' + esc(itemSku) + '</span>' + (enh ? enh.renderCopyButtonHtml(itemSku, 'SKU') : '') +
               (itemPrice > 0 ? (' · ' + itemPrice.toLocaleString('vi-VN') + ' đ') : '') +
               ' ' + qtyHtml +
             '</div>' +
@@ -1627,6 +1637,7 @@
 
         '<div class="shv-ord-card-actions">' +
           '<button type="button" class="r35-btn r35-btn-sm shv-ord-btn-detail" data-mob-action="detail" data-ordersn="' + esc(orderId) + '">Chi tiết &amp; Tài chính</button>' +
+          '<button type="button" class="r35-btn r35-btn-sm shv-order-note-btn" data-mob-action="note" data-ordersn="' + esc(orderId) + '">' + (order && order.internal_note ? 'Sửa ghi chú' : 'Ghi chú') + '</button>' +
           (cls.canPrepare ? '<button type="button" class="r35-btn r35-btn-sm r35-btn-primary shv-ord-btn-prep" data-mob-action="prepare" data-ordersn="' + esc(orderId) + '">Chuẩn bị</button>' : '') +
           (canPrint ? '<button type="button" class="r35-btn r35-btn-sm shv-ord-btn-print" data-mob-action="print" data-ordersn="' + esc(orderId) + '">In</button>' : '') +
         '</div>' +
@@ -1657,10 +1668,10 @@
 
   function countActiveFilters() {
     var adv = getAdvancedFilters();
-    var n = 0;
-    if (adv.channel && adv.channel !== 'all') n += 1;
-    if (adv.carrier && adv.carrier !== 'all') n += 1;
-    if (adv.videoStatus && adv.videoStatus !== 'all') n += 1;
+    var enh = window.OmiHubOrderRowEnhancements;
+    var n = enh && typeof enh.countActiveExpandedFilters === 'function'
+      ? enh.countActiveExpandedFilters(adv)
+      : ((adv.channel && adv.channel !== 'all' ? 1 : 0) + (adv.carrier && adv.carrier !== 'all' ? 1 : 0) + (adv.videoStatus && adv.videoStatus !== 'all' ? 1 : 0));
     if (getSelectedShopId() !== 'all') n += 1;
     if (isInstantFilterActive()) n += 1;
     return n;
@@ -2144,6 +2155,38 @@
                 '<option value="has-video"' + (adv.videoStatus === 'has-video' ? ' selected' : '') + '>Đã có video đóng gói</option>' +
                 '<option value="no-video"' + (adv.videoStatus === 'no-video' ? ' selected' : '') + '>Chưa có video đóng gói</option>' +
               '</select>' +
+            '</div>' +
+            '<div class="r35-form-group">' +
+              '<label class="r35-label" for="shv-ord-mob-qty-sel">Số lượng mặt hàng</label>' +
+              '<select id="shv-ord-mob-qty-sel" class="r35-select">' +
+                '<option value="all"' + ((adv.itemQtyScope || 'all') === 'all' ? ' selected' : '') + '>Tất cả</option>' +
+                '<option value="single"' + (adv.itemQtyScope === 'single' ? ' selected' : '') + '>Đơn 1 món</option>' +
+                '<option value="multi"' + (adv.itemQtyScope === 'multi' ? ' selected' : '') + '>Đơn từ 2 món trở lên</option>' +
+              '</select>' +
+            '</div>' +
+            '<div class="r35-form-group">' +
+              '<label class="r35-label" for="shv-ord-mob-deadline-sel">Hạn giao hàng</label>' +
+              '<select id="shv-ord-mob-deadline-sel" class="r35-select">' +
+                '<option value="all"' + ((adv.deadlineScope || 'all') === 'all' ? ' selected' : '') + '>Tất cả hạn giao</option>' +
+                '<option value="overdue"' + (adv.deadlineScope === 'overdue' ? ' selected' : '') + '>Đã quá hạn giao</option>' +
+                '<option value="due_6h"' + (adv.deadlineScope === 'due_6h' ? ' selected' : '') + '>Sắp hạn (&le; 6 giờ)</option>' +
+                '<option value="due_today"' + (adv.deadlineScope === 'due_today' ? ' selected' : '') + '>Hạn trong hôm nay</option>' +
+                '<option value="has_deadline"' + (adv.deadlineScope === 'has_deadline' ? ' selected' : '') + '>Có hạn giao sàn</option>' +
+              '</select>' +
+            '</div>' +
+            '<div class="r35-form-group">' +
+              '<label class="r35-label" for="shv-ord-mob-hour-sel">Khung giờ phát sinh</label>' +
+              '<select id="shv-ord-mob-hour-sel" class="r35-select">' +
+                '<option value="all"' + ((adv.hourSlot || 'all') === 'all' ? ' selected' : '') + '>Cả ngày</option>' +
+                '<option value="00_12"' + (adv.hourSlot === '00_12' ? ' selected' : '') + '>00:00 – 11:59 (Sáng)</option>' +
+                '<option value="12_18"' + (adv.hourSlot === '12_18' ? ' selected' : '') + '>12:00 – 17:59 (Chiều)</option>' +
+                '<option value="00_18"' + (adv.hourSlot === '00_18' ? ' selected' : '') + '>00:00 – 17:59</option>' +
+                '<option value="18_24"' + (adv.hourSlot === '18_24' ? ' selected' : '') + '>18:00 – 23:59 (Tối)</option>' +
+              '</select>' +
+            '</div>' +
+            '<div class="r35-form-group">' +
+              '<label class="r35-label" for="shv-ord-mob-sku-input">Lọc theo mã SKU / Tên SP</label>' +
+              '<input type="text" id="shv-ord-mob-sku-input" class="r35-input" value="' + esc(adv.skuFilter || '') + '" placeholder="Nhập mã SKU hoặc tên SP..." />' +
             '</div>' +
             '<label class="shv-ord-sheet-check">' +
               '<input type="checkbox" id="shv-ord-mob-instant-cb"' + (instantOn ? ' checked' : '') + ' />' +
@@ -2657,6 +2700,11 @@
           case 'detail':
             if (sn && typeof window.viewOrderDetail === 'function') window.viewOrderDetail(sn);
             return;
+          case 'note':
+            if (sn && window.OmiHubOrderRowEnhancements && typeof window.OmiHubOrderRowEnhancements.openNoteModal === 'function') {
+              window.OmiHubOrderRowEnhancements.openNoteModal(sn);
+            }
+            return;
           case 'prepare':
             if (sn && typeof window.singlePrepareOrder === 'function') window.singlePrepareOrder(sn, actionEl);
             return;
@@ -2688,6 +2736,10 @@
             var chSel = byId('shv-ord-mob-ch-sel');
             var crSel = byId('shv-ord-mob-carrier-sel');
             var vdSel = byId('shv-ord-mob-video-sel');
+            var qtySel = byId('shv-ord-mob-qty-sel');
+            var dlSel = byId('shv-ord-mob-deadline-sel');
+            var hrSel = byId('shv-ord-mob-hour-sel');
+            var skuInp = byId('shv-ord-mob-sku-input');
             var instCb = byId('shv-ord-mob-instant-cb');
             mobileState.shopId = shopSel ? (shopSel.value || 'all') : 'all';
             var deskShop = byId('filter-shop-select');
@@ -2699,6 +2751,10 @@
                 channel: chSel ? chSel.value : 'all',
                 carrier: crSel ? crSel.value : 'all',
                 videoStatus: vdSel ? vdSel.value : 'all',
+                itemQtyScope: qtySel ? qtySel.value : 'all',
+                deadlineScope: dlSel ? dlSel.value : 'all',
+                hourSlot: hrSel ? hrSel.value : 'all',
+                skuFilter: skuInp ? String(skuInp.value || '').trim() : '',
               });
             } else {
               sync();

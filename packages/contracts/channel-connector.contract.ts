@@ -84,6 +84,7 @@ export interface ExternalOrderPayload {
   readonly paymentStatus?: 'COD' | 'PAID' | 'UNPAID' | 'UNKNOWN';
   readonly payTimeIso?: string;
   readonly isExpress?: boolean;
+  readonly shipByDateIso?: string;
   readonly createdAtIso?: string;
   readonly updatedAtIso?: string;
   readonly items: ReadonlyArray<OrderItem>;

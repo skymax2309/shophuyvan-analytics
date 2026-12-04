@@ -65,6 +65,8 @@ export interface OrderEntity {
   readonly payment_method?: string | null;
   readonly payment_method_raw?: string | null;
   readonly payment_status?: string | null;
+  readonly ship_by_date?: number | null;
+  readonly internal_note?: string | null;
   readonly label_r2_key?: string | null;
   readonly pack_proof_video_key?: string | null;
   readonly r2_payload_key?: string | null;
@@ -1007,6 +1009,98 @@ export class OrderService {
 
     invalidateOrderReadCache(db as unknown as object, target.shop_id);
     return true;
+  }
+
+  /**
+   * Updates the operator internal note (`orders.internal_note`) with strict shop/tenant scoping.
+   */
+  async updateOrderInternalNote(
+    db: D1Database,
+    params: {
+      readonly orderSn: string;
+      readonly shopId?: string;
+      readonly allowedShopIds?: ReadonlyArray<string>;
+      readonly note: string | null;
+      readonly operatorId: string;
+    }
+  ): Promise<{
+    readonly ok: boolean;
+    readonly reason?: 'ORDER_NOT_FOUND' | 'FORBIDDEN_SHOP_SCOPE' | 'SCHEMA_NOT_READY' | 'NOTE_TOO_LONG';
+    readonly orderSn?: string;
+    readonly shopId?: string;
+    readonly internalNote?: string | null;
+    readonly updatedAt?: number;
+  }> {
+    const cleanOrderSn = String(params.orderSn || '').trim();
+    if (!cleanOrderSn) {
+      return { ok: false, reason: 'ORDER_NOT_FOUND' };
+    }
+    const cleanShopId = typeof params.shopId === 'string' && params.shopId.trim() ? params.shopId.trim() : undefined;
+    const rawNote = params.note === null || params.note === undefined ? '' : String(params.note).trim();
+    if (rawNote.length > 500) {
+      return { ok: false, reason: 'NOTE_TOO_LONG' };
+    }
+    const normalizedNote = rawNote.length > 0 ? rawNote : null;
+
+    const schemaCols = await inspectOrdersMetadataColumns(db);
+    if (!schemaCols.hasInternalNote) {
+      return { ok: false, reason: 'SCHEMA_NOT_READY' };
+    }
+
+    const res = cleanShopId
+      ? await db
+          .prepare('SELECT id, shop_id, channel, order_sn FROM orders WHERE order_sn = ? AND shop_id = ? LIMIT 1')
+          .bind(cleanOrderSn, cleanShopId)
+          .all<{ id: string; shop_id: string; channel: string; order_sn: string }>()
+      : await db
+          .prepare('SELECT id, shop_id, channel, order_sn FROM orders WHERE order_sn = ? LIMIT 2')
+          .bind(cleanOrderSn)
+          .all<{ id: string; shop_id: string; channel: string; order_sn: string }>();
+    const rows = res.results ?? [];
+    if (rows.length === 0) {
+      return { ok: false, reason: 'ORDER_NOT_FOUND' };
+    }
+    if (rows.length > 1 && !cleanShopId) {
+      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE' };
+    }
+
+    const target = rows[0];
+    if (params.allowedShopIds && params.allowedShopIds.length > 0 && !params.allowedShopIds.includes(target.shop_id)) {
+      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE' };
+    }
+
+    const now = Date.now();
+    await db
+      .prepare('UPDATE orders SET internal_note = ?, updated_at = ? WHERE id = ? AND shop_id = ? AND order_sn = ?')
+      .bind(normalizedNote, now, target.id, target.shop_id, target.order_sn)
+      .run();
+
+    try {
+      await db
+        .prepare(`
+          INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+          VALUES (?, ?, 'ORDER_INTERNAL_NOTE_UPDATE', 'ORDER', ?, ?, ?);
+        `)
+        .bind(
+          `aud_note_${target.order_sn}_${now}_${crypto.randomUUID().slice(0, 6)}`,
+          params.operatorId || 'operator',
+          target.order_sn,
+          normalizedNote
+            ? `Updated note (len=${normalizedNote.length}, shop=${target.shop_id})`
+            : `Cleared internal note (shop=${target.shop_id})`,
+          now
+        )
+        .run();
+    } catch (_) {}
+
+    invalidateOrderReadCache(db as unknown as object, target.shop_id);
+    return {
+      ok: true,
+      orderSn: target.order_sn,
+      shopId: target.shop_id,
+      internalNote: normalizedNote,
+      updatedAt: now,
+    };
   }
 
   /**

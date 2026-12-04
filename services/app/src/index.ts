@@ -1901,6 +1901,7 @@ app.post('/api/v1/shops/:shopId/sync-orders', async (c) => {
           paymentMethod: order.paymentMethod,
           paymentMethodRaw: order.paymentMethodRaw,
           paymentStatus: order.paymentStatus,
+          ...(order.shipByDateIso ? { shipByDate: order.shipByDateIso } : {}),
           providerCreatedAt: order.createdAtIso,
           providerEventTimestamp: order.updatedAtIso ?? order.createdAtIso,
           items: order.items.map((it) => ({
@@ -2768,6 +2769,71 @@ app.get('/api/v1/orders/:orderSn/logistics-timeline', async (c) => {
     }
     if (err instanceof OrderLogisticsTimelineError) {
       return c.json(createErrorResponse(err.code, err.message), err.httpStatus as any);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
+  }
+});
+
+// 4G. Scoped Order Internal Note Update
+app.patch('/api/v1/orders/:orderSn/note', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    const orderSn = c.req.param('orderSn');
+    let body: any = {};
+    try {
+      body = await c.req.json();
+    } catch {
+      body = {};
+    }
+    const shopId =
+      (typeof body?.shopId === 'string' && body.shopId.trim()) ||
+      (typeof body?.shop_id === 'string' && body.shop_id.trim()) ||
+      c.req.query('shop_id') ||
+      c.req.query('shopId') ||
+      undefined;
+    enforceStaffRbac(c, {
+      shopId,
+      allowedRoles: ['ADMIN', 'WAREHOUSE_LEAD', 'OPERATOR', 'CSKH'],
+    });
+
+    const claims = c.get('staffClaims');
+    const allowedShopIds =
+      claims && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*')
+        ? claims.allowedShopIds
+        : undefined;
+    if (allowedShopIds && allowedShopIds.length === 0) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+    }
+
+    const noteVal = body?.note === null || body?.note === undefined ? null : String(body.note);
+    const result = await orderService.updateOrderInternalNote(validatedEnv.DB, {
+      orderSn,
+      shopId,
+      allowedShopIds,
+      note: noteVal,
+      operatorId: claims?.sub || 'operator',
+    });
+
+    if (!result.ok) {
+      if (result.reason === 'ORDER_NOT_FOUND') {
+        return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `Order '${orderSn}' not found.`), 404);
+      }
+      if (result.reason === 'FORBIDDEN_SHOP_SCOPE') {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Order belongs to another shop scope.'), 403);
+      }
+      if (result.reason === 'NOTE_TOO_LONG') {
+        return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'NOTE_TOO_LONG: Note must not exceed 500 characters.'), 400);
+      }
+      if (result.reason === 'SCHEMA_NOT_READY') {
+        return c.json(createErrorResponse('SCHEMA_NOT_READY', 'Database migration 0020 (internal_note) has not been applied yet.'), 503);
+      }
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Unable to update internal note.'), 400);
+    }
+
+    return c.json(createSuccessResponse(result));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
     }
     return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
   }
