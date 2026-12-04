@@ -540,5 +540,213 @@ describe('R39 M5 Slice 1: Ship-by deadline, quick copy, internal note & expanded
 
     const mobileJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-period-history.js'), 'utf8');
     assert.ok(mobileJs.includes("'modal-order-internal-note'"), 'Auto-refresh guard must recognize open note modal');
+    assert.ok(mobileJs.includes("'modal-order-view-settings'"), 'Auto-refresh guard must recognize open view settings modal');
+  });
+
+  it('TC-T4-01: ShipXanh T4 ViewSettings (warehouse item name & unprinted SHIPPED alert), Unpaid tab mount & QR mini-tag SVG/HTML generation', () => {
+    const nowMs = Date.parse('2026-12-04T02:00:00.000Z');
+    const orders = [
+      {
+        order_sn: 'ORD_SHIPPED_UNPRINTED',
+        shop_id: '166563639',
+        channel: 'shopee',
+        status: 'SHIPPED',
+        warehouse_status: 'CHO_GIAO_HANG',
+        tracking_number: 'SPXVN888111',
+        shipping_carrier: 'SPX Express',
+        print_count: 0,
+        created_at: nowMs - 3600_000,
+        items: [{ sku: 'K162', item_name: 'Ten san Shopee K162', quantity: 1, price: 85000 }],
+      },
+      {
+        order_sn: 'ORD_SHIPPED_PRINTED',
+        shop_id: '166563639',
+        channel: 'shopee',
+        status: 'SHIPPED',
+        warehouse_status: 'DA_IN_DON',
+        tracking_number: 'SPXVN888222',
+        print_count: 1,
+        label_r2_key: 'labels/166563639/ORD_SHIPPED_PRINTED.pdf',
+        created_at: nowMs,
+        items: [{ sku: 'K162', item_name: 'Ten san Shopee K162', quantity: 1, price: 85000 }],
+      },
+    ];
+
+    const storageMap = new Map<string, string>();
+    const { windowObj, docObj } = createBootstrappedEnv(orders);
+    windowObj.__OMIHUB_LIVE_STATE__.products = [
+      { sku: 'K162', local_name: 'Keo Gosu Noi Bo Kho A' },
+    ];
+    windowObj.localStorage = {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => storageMap.set(k, String(v)),
+    };
+
+    const enhJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-row-enhancements.js'), 'utf8');
+    vm.runInNewContext(enhJs, { window: windowObj, document: docObj, navigator: {}, console, Date, Number, String, Array, Map, Set, Math, JSON });
+
+    const enh = windowObj.OmiHubOrderRowEnhancements;
+
+    // 1. Default view settings: warnShippedUnprinted = true, showWarehouseProductName = false
+    const warn1 = enh.renderUnprintedShippedWarningHtml(orders[0], { mainStatus: 'dang-giao' }, false);
+    assert.ok(warn1.includes('Chưa in phiếu!'));
+    const warn2 = enh.renderUnprintedShippedWarningHtml(orders[1], { mainStatus: 'dang-giao' }, true);
+    assert.equal(warn2, '');
+
+    // Toggle showWarehouseProductName ON & warnShippedUnprinted OFF
+    enh.saveViewSettings({ showWarehouseProductName: true, warnShippedUnprinted: false });
+    const whRes = enh.resolveOrderDisplayItemName(orders[0].items[0], 'fallback');
+    assert.equal(whRes.isWarehouseName, true);
+    assert.equal(whRes.displayName, 'Keo Gosu Noi Bo Kho A');
+    assert.equal(whRes.marketplaceName, 'Ten san Shopee K162');
+    assert.equal(enh.renderUnprintedShippedWarningHtml(orders[0], { mainStatus: 'dang-giao' }, false), '');
+
+    // 2. QR matrix 25x25 ISO/IEC 18004 format string (0x77c4 MSB->LSB) & 2-module quiet zone
+    const qrMat = enh.buildQrMatrixV2('SPXVN888111');
+    const c1Coords: Array<[number, number]> = [[8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8], [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8]];
+    const c1Bits = c1Coords.map(([r, c]) => qrMat[r][c]).join('');
+    assert.equal(c1Bits, '111011111000100', 'Format bits must be written MSB->LSB matching 0x77c4');
+
+    const qrSvg = enh.buildThermalQrSvg('SPXVN888111', 64);
+    assert.ok(qrSvg.startsWith('<svg ') && qrSvg.includes('viewBox="0 0 29 29"'));
+    assert.ok(qrSvg.includes('<rect x="'));
+    const tagsHtml = enh.buildThermalMiniTagsHtml(
+      [{ ...orders[0], items: [{ sku: '<img onerror=alert(1)>' }] }],
+      { widthMm: 50, heightMm: 30, useQr: true }
+    );
+    assert.ok(tagsHtml.includes('size:50mm 30mm'));
+    assert.ok(tagsHtml.includes('SPXVN888111'));
+    assert.equal(tagsHtml.includes('<img'), false);
+
+    // 3. Preset save/load/delete + sorting
+    const saved = enh.saveFilterPreset('Don Hoa Toc Chua In', { shippingType: 'express', printState: 'unprinted' });
+    assert.equal(saved.ok, true);
+    assert.equal(enh.getSavedFilterPresets().length, 1);
+    enh.deleteFilterPreset(saved.presets[0].id);
+    assert.equal(enh.getSavedFilterPresets().length, 0);
+
+    const sortedOldest = enh.sortOrdersList(orders, 'oldest');
+    assert.equal(sortedOldest[0].order_sn, 'ORD_SHIPPED_UNPRINTED');
+    const sortedNewest = enh.sortOrdersList(orders, 'newest');
+    assert.equal(sortedNewest[0].order_sn, 'ORD_SHIPPED_PRINTED');
+  });
+
+  it('TC-T4-02: expanded ShipXanh filters evaluate shippingType, printState, datePreset, qty ranges, note/pick/handover/preorder & PrintHistory CSV export sanitizes formulas', () => {
+    const nowMs = Date.parse('2026-12-04T09:00:00.000Z'); // 16:00 VN 2026-12-04
+    const todayOrder = {
+      order_sn: 'ORD_T4_TODAY',
+      shipping_carrier: 'SPX Instant',
+      print_count: 0,
+      created_at: Date.parse('2026-12-04T03:00:00.000Z'), // 10:00 VN 2026-12-04
+      warehouse_status: 'DA_NHAT',
+      internal_note: 'Goi gap',
+      is_pre_order: true,
+      items: [
+        { sku: 'A1', quantity: 2 },
+        { sku: 'B2', quantity: 3 },
+      ],
+    };
+    const yestOrder = {
+      order_sn: 'ORD_T4_YEST',
+      shipping_carrier: 'Giao Hàng Nhanh (GHN)',
+      print_count: 2,
+      printed_at: nowMs - 1000,
+      created_at: Date.parse('2026-12-03T05:00:00.000Z'), // 12:00 VN 2026-12-03
+      warehouse_status: 'DA_DONG_GOI',
+      status: 'PACKED',
+      handover_manifest_id: 'hm_1',
+      items: [{ sku: 'C3', quantity: 1 }],
+    };
+
+    const { windowObj, docObj } = createBootstrappedEnv([todayOrder, yestOrder]);
+    const enhJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-row-enhancements.js'), 'utf8');
+    vm.runInNewContext(enhJs, { window: windowObj, document: docObj, navigator: {}, console, Date, Number, String, Array, Map, Set, Math, JSON });
+    const enh = windowObj.OmiHubOrderRowEnhancements;
+
+    assert.equal(enh.matchesExpandedOrderFilters(todayOrder, { shippingType: 'express' }, {}, nowMs), true);
+    assert.equal(enh.matchesExpandedOrderFilters(yestOrder, { shippingType: 'express' }, {}, nowMs), false);
+    assert.equal(enh.matchesExpandedOrderFilters(yestOrder, { shippingType: 'fast24h' }, {}, nowMs), true);
+    assert.equal(enh.matchesExpandedOrderFilters(yestOrder, { shippingType: 'standard' }, {}, nowMs), false);
+    assert.equal(enh.matchesExpandedOrderFilters({ shipping_carrier: 'Van chuyen noi dia' }, { shippingType: 'standard' }, {}, nowMs), true);
+    assert.equal(enh.matchesExpandedOrderFilters(todayOrder, { printState: 'unprinted' }, {}, nowMs), true);
+    assert.equal(enh.matchesExpandedOrderFilters(yestOrder, { printState: 'printed' }, {}, nowMs), true);
+    assert.equal(enh.matchesExpandedOrderFilters(todayOrder, { createdDatePreset: 'today' }, {}, nowMs), true);
+    assert.equal(enh.matchesExpandedOrderFilters(yestOrder, { createdDatePreset: 'yesterday' }, {}, nowMs), true);
+    assert.equal(enh.matchesExpandedOrderFilters(todayOrder, { lineCountMin: '2', totalQtyMin: '5' }, {}, nowMs), true);
+    assert.equal(enh.matchesExpandedOrderFilters(yestOrder, { lineCountMin: '2' }, {}, nowMs), false);
+    assert.equal(enh.matchesExpandedOrderFilters(todayOrder, { pickState: 'assigned', noteState: 'has_shop_note', preOrderState: 'preorder' }, {}, nowMs), true);
+    assert.equal(enh.matchesExpandedOrderFilters(yestOrder, { packedState: 'packed', handoverState: 'handed', preOrderState: 'ready_stock' }, {}, nowMs), true);
+
+    // Check Print History Excel CSV export + formula injection guard
+    const prnJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-print-manager.js'), 'utf8');
+    vm.runInNewContext(prnJs, { window: windowObj, document: docObj, navigator: {}, console, Date, Number, String, Array, Map, Set, Math, JSON });
+    const csv = windowObj.OmiHubPrintManager.buildPrintJobsCsvContent([
+      {
+        job_code: 'IN-261204-0001',
+        created_at: nowMs,
+        status: 'COMPLETED',
+        success_count: 1,
+        total_orders: 1,
+        orders: [{ orderSn: '261204TEST' }],
+        source_summary: 'MARKETPLACE_PDF:1',
+        operator_id: 'admin',
+        note: '=cmd|calc',
+      },
+    ]);
+    assert.ok(csv.startsWith('\uFEFF'));
+    assert.ok(csv.includes('IN-261204-0001'));
+    assert.ok(csv.includes('"\'=cmd|calc"'), 'CSV export must neutralize leading formula characters');
+
+    // Contract checks: ViewSettings, Unpaid tab, QuickView order count, Export CSV
+    const fulfillJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-fulfillment.js'), 'utf8');
+    const mobileJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-period-history.js'), 'utf8');
+    assert.ok(fulfillJs.includes('openModalOrderViewSettings'));
+    assert.ok(fulfillJs.includes("currentOrderMainStatus === 'cho-thanh-toan'"));
+    assert.ok(fulfillJs.includes('shv-qv-order-cnt'));
+    assert.ok(prnJs.includes('data-prn-action="export-csv"'));
+    assert.ok(mobileJs.includes("key: 'cho-thanh-toan'"));
+    assert.ok(mobileJs.includes('shv-ord-mob-shiptype-sel'));
+  });
+
+  it('TC-T4-03: OmiHubOrderFulfillmentCore.setActiveAdvancedFilters preserves T4 filter/sort keys, syncs #order-quick-sort-select & re-renders on sort change', () => {
+    const orders = [
+      { order_sn: 'ORD_LOW_OLD', shop_id: '166563639', channel: 'shopee', status: 'READY_TO_SHIP', warehouse_status: 'CHO_XAC_NHAN', total_amount: 50000, created_at: 1000 },
+      { order_sn: 'ORD_HIGH_NEW', shop_id: '166563639', channel: 'shopee', status: 'READY_TO_SHIP', warehouse_status: 'CHO_XAC_NHAN', total_amount: 250000, created_at: 2000 },
+    ];
+    const { windowObj, docObj, makeEl, elements } = createBootstrappedEnv(orders);
+    const sortSel = makeEl('order-quick-sort-select');
+    sortSel.value = 'newest';
+    elements.set('order-quick-sort-select', sortSel);
+
+    const enhJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-row-enhancements.js'), 'utf8');
+    const fulfillJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-fulfillment.js'), 'utf8');
+    vm.runInNewContext(enhJs, { window: windowObj, document: docObj, navigator: {}, console, Date, Number, String, Array, Map, Set, Math, JSON });
+    vm.runInNewContext(fulfillJs, { window: windowObj, document: docObj, navigator: {}, console, Date, Number, String, Array, Map, Set, Math, JSON, URL });
+
+    let renderCalls = 0;
+    const origRender = windowObj.renderOrdersTable;
+    windowObj.renderOrdersTable = (pool: any[]) => {
+      renderCalls += 1;
+      return origRender ? origRender(pool) : undefined;
+    };
+
+    windowObj.OmiHubOrderFulfillmentCore.setActiveAdvancedFilters({
+      channel: 'shopee',
+      shippingType: 'express',
+      printState: 'unprinted',
+      createdDatePreset: 'today',
+      packedState: 'packed',
+      sortOrder: 'amount_desc',
+    });
+
+    const saved = windowObj.OmiHubOrderFulfillmentCore.getActiveAdvancedFilters();
+    assert.equal(saved.channel, 'shopee');
+    assert.equal(saved.shippingType, 'express');
+    assert.equal(saved.printState, 'unprinted');
+    assert.equal(saved.createdDatePreset, 'today');
+    assert.equal(saved.packedState, 'packed');
+    assert.equal(saved.sortOrder, 'amount_desc');
+    assert.equal(sortSel.value, 'amount_desc');
+    assert.equal(renderCalls, 1, 'Changing sortOrder via setActiveAdvancedFilters must re-render table');
   });
 });

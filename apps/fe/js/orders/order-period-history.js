@@ -612,6 +612,7 @@
       'modal-print-shipping-label',
       'modal-assign-picking',
       'modal-thermal-barcode-config',
+      'modal-order-view-settings',
       'modal-order-advanced-filter',
       'modal-order-internal-note',
       'modal-confirm-return-receipt',
@@ -1458,12 +1459,14 @@
     var adv = getAdvancedFilters();
     var selectedShop = getSelectedShopId();
 
-    return orders.filter(function (order) {
+    var filtered = orders.filter(function (order) {
       var pres = getPresentation(order, shopMap);
       var cls = pres.cls;
 
       if (mainStatus !== 'all') {
-        if (mainStatus === 'cho-lay-hang') {
+        if (mainStatus === 'cho-thanh-toan') {
+          if (cls.subStatus !== 'cho-thanh-toan') return false;
+        } else if (mainStatus === 'cho-lay-hang') {
           if (cls.mainStatus !== 'cho-lay-hang') return false;
           if (subStatus !== 'all' && cls.subStatus !== subStatus) return false;
         } else if (cls.mainStatus !== mainStatus) {
@@ -1504,6 +1507,11 @@
 
       return true;
     });
+    var enhSort = window.OmiHubOrderRowEnhancements;
+    if (enhSort && typeof enhSort.sortOrdersList === 'function') {
+      return enhSort.sortOrdersList(filtered, adv.sortOrder);
+    }
+    return filtered;
   }
 
   function getCheckedOrderSns() {
@@ -1592,7 +1600,7 @@
     return '<span class="shv-ord-ch-badge">Chưa rõ sàn</span>';
   }
 
-  function renderOrderCard(order, shopMap, checkedSet) {
+  function renderOrderCard(order, shopMap, checkedSet, prebuiltWhMap) {
     var pres = getPresentation(order, shopMap);
     var cls = pres.cls;
     var orderId = order.order_sn || order.id || '';
@@ -1625,6 +1633,12 @@
 
     var carrierText = carrier ? ('' + esc(carrier)) : 'Chưa gán đơn vị VC';
     var enh = window.OmiHubOrderRowEnhancements;
+    var resolvedMobItem = (enh && typeof enh.resolveOrderDisplayItemName === 'function')
+      ? enh.resolveOrderDisplayItemName(firstItem, itemName, prebuiltWhMap)
+      : { displayName: itemName, isWarehouseName: false, marketplaceName: itemName };
+    var unprintedMobWarn = (enh && typeof enh.renderUnprintedShippedWarningHtml === 'function')
+      ? enh.renderUnprintedShippedWarningHtml(order, cls, hasLabelPdf)
+      : '';
     var trackingText = cls.hasRealTracking
       ? ('<span class="shv-ord-mvd-val">' + esc(cls.tracking) + '</span>' + (enh ? enh.renderCopyButtonHtml(cls.tracking, 'mã vận đơn') : ''))
       : '<span class="shv-ord-mvd-empty">Chưa có MVĐ</span>';
@@ -1669,6 +1683,7 @@
         '<div class="shv-ord-status-row">' +
           '<div class="shv-ord-badges">' +
             cls.statusBadge +
+            unprintedMobWarn +
             '<span class="shv-ord-wh-badge">' + esc(whBadgeText) + '</span>' +
             (hasLabelPdf ? '<span class="shv-ord-label-badge">Đã in' + (printCount > 1 ? (' (' + printCount + ')') : '') + '</span>' : '') +
           '</div>' +
@@ -1684,7 +1699,7 @@
           '<div class="shv-ord-item-thumb">' + thumbHtml + '</div>' +
           '<div class="shv-ord-item-info">' +
             (variantName ? ('<div class="shv-ord-variant-pill">' + esc(variantName) + '</div>') : '') +
-            '<div class="shv-ord-item-name">' + esc(itemName) + esc(extraItemsCount) + '</div>' +
+            '<div class="shv-ord-item-name" title="' + esc(resolvedMobItem.marketplaceName) + '">' + (resolvedMobItem.isWarehouseName ? '<span class="shv-wh-name-badge">Kho</span> ' : '') + esc(resolvedMobItem.displayName) + esc(extraItemsCount) + '</div>' +
             '<div class="shv-ord-item-meta shv-copyable-line">SKU: <span>' + esc(itemSku) + '</span>' + (enh ? enh.renderCopyButtonHtml(itemSku, 'SKU') : '') +
               (itemPrice > 0 ? (' · ' + itemPrice.toLocaleString('vi-VN') + ' đ') : '') +
               ' ' + qtyHtml +
@@ -1927,6 +1942,7 @@
         { key: 'da-giao', label: 'Đã giao', cnt: counts.delivered },
         { key: 'hoan-thanh', label: 'Hoàn thành', cnt: counts.completed },
         { key: 'da-huy', label: 'Đã huỷ', cnt: counts.cancelled },
+        { key: 'cho-thanh-toan', label: 'Chờ TT', cnt: counts.unpaid },
         { key: 'tra-hang', label: 'Trả hàng', cnt: counts.returned },
       ];
       mainEl.innerHTML = defs.map(function (d) {
@@ -2128,8 +2144,10 @@
       return;
     }
 
+    var enhMob = window.OmiHubOrderRowEnhancements;
+    var whMap = (enhMob && typeof enhMob.buildWarehouseProductMap === 'function') ? enhMob.buildWarehouseProductMap() : null;
     listEl.innerHTML = errBannerHtml + filteredOrders.map(function (o) {
-      return renderOrderCard(o, shopMap, checkedSet);
+      return renderOrderCard(o, shopMap, checkedSet, whMap);
     }).join('');
   }
 
@@ -2247,6 +2265,41 @@
               '<label class="r35-label" for="shv-ord-mob-sku-input">Lọc theo mã SKU / Tên SP</label>' +
               '<input type="text" id="shv-ord-mob-sku-input" class="r35-input" value="' + esc(adv.skuFilter || '') + '" placeholder="Nhập mã SKU hoặc tên SP..." />' +
             '</div>' +
+            '<div class="r35-form-group">' +
+              '<label class="r35-label" for="shv-ord-mob-shiptype-sel">Loại vận chuyển</label>' +
+              '<select id="shv-ord-mob-shiptype-sel" class="r35-select">' +
+                '<option value="all"' + ((adv.shippingType || 'all') === 'all' ? ' selected' : '') + '>Tất cả</option>' +
+                '<option value="express"' + (adv.shippingType === 'express' ? ' selected' : '') + '>Hỏa tốc</option>' +
+                '<option value="fast24h"' + (adv.shippingType === 'fast24h' ? ' selected' : '') + '>Giao nhanh 24h</option>' +
+                '<option value="standard"' + (adv.shippingType === 'standard' ? ' selected' : '') + '>Đơn thường</option>' +
+              '</select>' +
+            '</div>' +
+            '<div class="r35-form-group">' +
+              '<label class="r35-label" for="shv-ord-mob-printstate-sel">Trạng thái in đơn</label>' +
+              '<select id="shv-ord-mob-printstate-sel" class="r35-select">' +
+                '<option value="all"' + ((adv.printState || 'all') === 'all' ? ' selected' : '') + '>Tất cả</option>' +
+                '<option value="unprinted"' + (adv.printState === 'unprinted' ? ' selected' : '') + '>Chưa in phiếu</option>' +
+                '<option value="printed"' + (adv.printState === 'printed' ? ' selected' : '') + '>Đã in phiếu</option>' +
+              '</select>' +
+            '</div>' +
+            '<div class="r35-form-group">' +
+              '<label class="r35-label" for="shv-ord-mob-datepreset-sel">Ngày phát sinh đơn</label>' +
+              '<select id="shv-ord-mob-datepreset-sel" class="r35-select">' +
+                '<option value="all"' + ((adv.createdDatePreset || 'all') === 'all' ? ' selected' : '') + '>Tất cả trong kỳ</option>' +
+                '<option value="today"' + (adv.createdDatePreset === 'today' ? ' selected' : '') + '>Hôm nay</option>' +
+                '<option value="yesterday"' + (adv.createdDatePreset === 'yesterday' ? ' selected' : '') + '>Hôm qua</option>' +
+                '<option value="last7d"' + (adv.createdDatePreset === 'last7d' ? ' selected' : '') + '>7 ngày gần đây</option>' +
+              '</select>' +
+            '</div>' +
+            '<div class="r35-form-group">' +
+              '<label class="r35-label" for="shv-ord-mob-sort-sel">Sắp xếp đơn hàng</label>' +
+              '<select id="shv-ord-mob-sort-sel" class="r35-select">' +
+                '<option value="newest"' + ((adv.sortOrder || 'newest') === 'newest' ? ' selected' : '') + '>Mới nhất trước</option>' +
+                '<option value="oldest"' + (adv.sortOrder === 'oldest' ? ' selected' : '') + '>Cũ nhất trước</option>' +
+                '<option value="deadline_asc"' + (adv.sortOrder === 'deadline_asc' ? ' selected' : '') + '>Hạn giao gấp nhất trước</option>' +
+                '<option value="amount_desc"' + (adv.sortOrder === 'amount_desc' ? ' selected' : '') + '>Giá trị đơn cao nhất</option>' +
+              '</select>' +
+            '</div>' +
             '<label class="shv-ord-sheet-check">' +
               '<input type="checkbox" id="shv-ord-mob-instant-cb"' + (instantOn ? ' checked' : '') + ' />' +
               '<span>Chỉ hiển thị đơn HỎA TỐC</span>' +
@@ -2276,7 +2329,8 @@
             '<button type="button" class="r35-btn" data-mob-action="act-view-items">Xem sản phẩm cần nhặt</button>' +
             '<button type="button" class="r35-btn" data-mob-action="act-assign-pick">Phân công nhặt hàng</button>' +
             '<button type="button" class="r35-btn" data-mob-action="act-batch-pack">Đóng gói hàng loạt</button>' +
-            '<button type="button" class="r35-btn" data-mob-action="act-thermal-cfg">Cài đặt tem &amp; in QR</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="act-thermal-cfg">In tem QR mini</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="act-view-settings">Cài đặt hiển thị đơn</button>' +
             '<button type="button" class="r35-btn" data-mob-action="act-export-csv">Xuất Excel (CSV)</button>' +
             '<button type="button" class="r35-btn" data-mob-action="act-archive">Lưu trữ &gt;60 ngày</button>' +
             '<button type="button" class="r35-btn" data-mob-action="sync-tiktok-orders"' + (mobileState.tiktokSyncInFlight ? ' disabled' : '') + '>' + (mobileState.tiktokSyncInFlight ? 'Đang đồng bộ TikTok...' : 'Đồng bộ đơn TikTok') + '</button>' +
@@ -2417,11 +2471,11 @@
     var core = coreApi();
     var adv = getAdvancedFilters();
     if (core && typeof core.setActiveAdvancedFilters === 'function') {
-      core.setActiveAdvancedFilters({
+      core.setActiveAdvancedFilters(Object.assign({}, adv, {
         channel: clean,
         carrier: adv.carrier || 'all',
         videoStatus: adv.videoStatus || 'all',
-      });
+      }));
     } else if (typeof window.applyOrderFilters === 'function') {
       window.applyOrderFilters();
     } else {
@@ -2854,6 +2908,10 @@
             var deskInstant = byId('cb-filter-instant');
             if (deskInstant && instCb) deskInstant.checked = Boolean(instCb.checked);
             if (core && typeof core.setActiveAdvancedFilters === 'function') {
+              var shipSel = byId('shv-ord-mob-shiptype-sel');
+              var prnSel = byId('shv-ord-mob-printstate-sel');
+              var dateSel = byId('shv-ord-mob-datepreset-sel');
+              var sortSel = byId('shv-ord-mob-sort-sel');
               core.setActiveAdvancedFilters({
                 channel: chSel ? chSel.value : 'all',
                 carrier: crSel ? crSel.value : 'all',
@@ -2862,6 +2920,10 @@
                 deadlineScope: dlSel ? dlSel.value : 'all',
                 hourSlot: hrSel ? hrSel.value : 'all',
                 skuFilter: skuInp ? String(skuInp.value || '').trim() : '',
+                shippingType: shipSel ? shipSel.value : 'all',
+                printState: prnSel ? prnSel.value : 'all',
+                createdDatePreset: dateSel ? dateSel.value : 'all',
+                sortOrder: sortSel ? sortSel.value : 'newest',
               });
             } else {
               sync();
@@ -2941,6 +3003,11 @@
           case 'act-thermal-cfg':
             closeActionsSheet();
             if (typeof window.openModalThermalConfig === 'function') window.openModalThermalConfig();
+            return;
+          case 'act-view-settings':
+            closeActionsSheet();
+            if (typeof window.openModalOrderViewSettings === 'function') window.openModalOrderViewSettings();
+            else if (window.OmiHubOrderRowEnhancements && typeof window.OmiHubOrderRowEnhancements.openViewSettingsModal === 'function') window.OmiHubOrderRowEnhancements.openViewSettingsModal();
             return;
           case 'act-export-csv':
             closeActionsSheet();

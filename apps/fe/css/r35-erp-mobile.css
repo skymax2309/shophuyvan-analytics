@@ -3830,6 +3830,11 @@ body[data-active-view="view-order-list"] .canvas-stage.mobile-frame-active .cont
     min-height: 44px;
     font-weight: 700;
   }
+
+  .shv-warn-unprinted-badge,
+  .shv-wh-name-badge {
+    font-size: 10px;
+  }
 }
 
 

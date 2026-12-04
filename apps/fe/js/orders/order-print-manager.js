@@ -457,18 +457,19 @@
           var ttShopId = _pair[0];
           var ttSns = Array.from(new Set(_pair[1])).slice(0, 20);
           if (ttSns.length === 0) continue;
+          var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          var tmr = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (_) {} }, 8000) : null;
           try {
-            var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-            var tmr = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (_) {} }, 8000) : null;
             await window.fetch('http://127.0.0.1:19510/api/local/tiktok/fetch-labels', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ shopId: ttShopId, orderSns: ttSns }),
               ...(ctrl ? { signal: ctrl.signal } : {}),
             });
-            if (tmr) clearTimeout(tmr);
           } catch (_) {
             // Local PC bridge unavailable or pre-TTS error: print-labels falls back to R2/Code128 A6 cleanly
+          } finally {
+            if (tmr) clearTimeout(tmr);
           }
         }
       }
@@ -499,7 +500,7 @@
       var okCount = results.filter(function (r) { return r && r.ok; }).length;
       if (typeof window.showToast === 'function') {
         window.showToast(
-          'Đã chuẩn bị ' + okCount + '/' + results.length + ' tem A6' + (job && job.job_code ? ' (Lô ' + job.job_code + ')' : ''),
+          'Đã chuẩn bị ' + okCount + '/' + results.length + ' tem A6' + (job && job.job_code ? ' (Lô ' + esc(job.job_code) + ')' : ''),
           3200
         );
       }
@@ -702,6 +703,7 @@
           '<div style="font-size:12px; color:#64748b; margin-top:2px;">Lưu vết mọi lô in tem nhiệt A6; bấm từng mã đơn hoặc cả lô để mở lại bản PDF từ R2.</div>' +
         '</div>' +
         '<div style="display:flex; gap:8px; flex-wrap:wrap;">' +
+          '<button type="button" class="btn btn-outline" data-prn-action="export-csv">Xuất Excel</button>' +
           '<button type="button" class="btn btn-primary" data-prn-action="refresh">Làm mới</button>' +
           '<button type="button" class="btn btn-outline" data-prn-action="close">Quay lại đơn hàng</button>' +
         '</div>' +
@@ -750,6 +752,8 @@
         closePrintHistoryWorkspace();
       } else if (action === 'refresh') {
         loadPrintJobs();
+      } else if (action === 'export-csv') {
+        exportPrintJobsCsv();
       } else if (action === 'view-order-label') {
         var orderSn = btn.getAttribute('data-ordersn') || '';
         var shopId = btn.getAttribute('data-shopid') || '';
@@ -962,6 +966,56 @@
     return { activeCount: activeOrders.length, activeOrders: activeOrders };
   }
 
+  function sanitizeCsvCell(v) {
+    var s = String(v === undefined || v === null ? '' : v);
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+
+  function buildPrintJobsCsvContent(jobsList) {
+    var list = Array.isArray(jobsList) ? jobsList : state.jobs;
+    var headers = ['Mã lô in', 'Thời gian (VN)', 'Trạng thái', 'Thành công', 'Tổng đơn', 'Danh sách mã đơn', 'Nguồn tem R2', 'Nhân viên', 'Ghi chú'];
+    var rows = [headers.map(sanitizeCsvCell).join(',')];
+    for (var i = 0; i < list.length; i++) {
+      var job = list[i] || {};
+      var ordSns = (Array.isArray(job.orders) ? job.orders : []).map(function (o) { return o && o.orderSn ? o.orderSn : ''; }).filter(Boolean).join('; ');
+      rows.push([
+        job.job_code || job.id || '',
+        formatTimeVn(job.created_at),
+        job.status || '',
+        Number(job.success_count || 0),
+        Number(job.total_orders || 0),
+        ordSns,
+        job.source_summary || '',
+        job.operator_id || '',
+        job.note || '',
+      ].map(sanitizeCsvCell).join(','));
+    }
+    return '\uFEFF' + rows.join('\r\n');
+  }
+
+  function exportPrintJobsCsv() {
+    var jobs = Array.isArray(state.jobs) ? state.jobs : [];
+    if (jobs.length === 0) {
+      if (typeof window.showToast === 'function') window.showToast('Chưa có lịch sử in đơn để xuất Excel.', 2400);
+      return '';
+    }
+    var csv = buildPrintJobsCsvContent(jobs);
+    if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && document && document.body && typeof document.createElement === 'function') {
+      var blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      var dlUrl = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = dlUrl;
+      a.download = 'lich-su-in-don-' + new Date().toISOString().slice(0, 10) + '.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { try { URL.revokeObjectURL(dlUrl); } catch (_) {} }, 1000);
+    }
+    if (typeof window.showToast === 'function') window.showToast('Đã xuất file Excel lịch sử in đơn (' + jobs.length + ' lô).', 2500);
+    return csv;
+  }
+
   window.OmiHubPrintManager = {
     hasOrderPrinted: hasOrderPrinted,
     getOrderPrintCount: getOrderPrintCount,
@@ -970,6 +1024,8 @@
     openPdfViewer: openPdfViewer,
     openPrintHistoryWorkspace: openPrintHistoryWorkspace,
     closePrintHistoryWorkspace: closePrintHistoryWorkspace,
+    exportPrintJobsCsv: exportPrintJobsCsv,
+    buildPrintJobsCsvContent: buildPrintJobsCsvContent,
     isPrintHistoryOpen: function () { return state.open; },
     resetModalGroupSelection: resetModalGroupSelection,
     getModalCheckedPrintableOrders: getModalCheckedPrintableOrders,
