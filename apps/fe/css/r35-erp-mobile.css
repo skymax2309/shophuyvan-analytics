@@ -3770,10 +3770,23 @@ body[data-active-view="view-order-list"] .canvas-stage.mobile-frame-active .cont
     display: none !important;
   }
 
+  .shv-ret-workspace .shv-ret-type-tabs,
+  .shv-prn-workspace .shv-ret-type-tabs {
+    display: flex !important;
+    overflow-x: auto;
+    gap: 6px;
+    padding-bottom: 6px;
+    -webkit-overflow-scrolling: touch;
+  }
+
   .shv-ret-mob-cards {
     display: flex !important;
     flex-direction: column;
     gap: 10px;
+  }
+
+  #shv-a6-pdf-iframe {
+    height: 340px !important;
   }
 
   .shv-ret-mob-card {

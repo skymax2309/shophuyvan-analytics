@@ -609,6 +609,9 @@
   }
 
   function openReturnsWorkspace() {
+    if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.isPrintHistoryOpen === 'function' && window.OmiHubPrintManager.isPrintHistoryOpen()) {
+      window.OmiHubPrintManager.closePrintHistoryWorkspace();
+    }
     state.open = true;
     toggleNormalOrderContainers(true);
     ensureWorkspaceRoot();

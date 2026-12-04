@@ -1104,35 +1104,136 @@ export class ShopeeConnector implements IChannelConnector {
     };
   }
 
-  async downloadShippingLabelPdf(auth: ChannelAuthContext, orderIds: ReadonlyArray<string>): Promise<Uint8Array> {
+  async downloadShippingLabelPdf(
+    auth: ChannelAuthContext,
+    orderIds: ReadonlyArray<string | { readonly orderSn: string; readonly packageNumber?: string | null; readonly trackingNumber?: string | null }>
+  ): Promise<Uint8Array> {
     const { partnerId, partnerKey, shopId, accessToken, baseUrl } = this.requireShopAuth(auth);
-    const path = '/api/v2/logistics/download_shipping_document';
-    const timestamp = Math.floor(Date.now() / 1000);
-    const sign = await signShopeeShopApi({
-      partnerId,
-      partnerKey,
-      path,
-      timestamp,
-      accessToken,
-      shopId,
-    });
+    const specs = orderIds
+      .map((entry) =>
+        typeof entry === 'string'
+          ? { orderSn: entry.trim() }
+          : {
+              orderSn: String(entry.orderSn || '').trim(),
+              ...(entry.packageNumber ? { packageNumber: String(entry.packageNumber).trim() } : {}),
+              ...(entry.trackingNumber ? { trackingNumber: String(entry.trackingNumber).trim() } : {}),
+            }
+      )
+      .filter((s) => Boolean(s.orderSn));
 
-    const url = `${baseUrl}${path}?partner_id=${encodeURIComponent(partnerId)}&timestamp=${timestamp}&access_token=${encodeURIComponent(accessToken)}&shop_id=${encodeURIComponent(shopId)}&sign=${sign}`;
-    const response = await this.fetcher(url, {
+    if (specs.length === 0) {
+      throw new Error('SHOPEE_DOWNLOAD_LABEL_FAILED: EMPTY_ORDER_LIST');
+    }
+
+    const buildSignedUrl = async (apiPath: string): Promise<string> => {
+      const timestamp = Math.floor(Date.now() / 1000);
+      const sign = await signShopeeShopApi({
+        partnerId,
+        partnerKey,
+        path: apiPath,
+        timestamp,
+        accessToken,
+        shopId,
+      });
+      return `${baseUrl}${apiPath}?partner_id=${encodeURIComponent(partnerId)}&timestamp=${timestamp}&access_token=${encodeURIComponent(accessToken)}&shop_id=${encodeURIComponent(shopId)}&sign=${sign}`;
+    };
+
+    const isPdfBytes = (bytes: Uint8Array): boolean =>
+      bytes.length >= 4 &&
+      bytes[0] === 0x25 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x44 &&
+      bytes[3] === 0x46;
+
+    const callDownload = async (): Promise<{ okPdf: boolean; bytes?: Uint8Array; errorMsg?: string }> => {
+      const dlUrl = await buildSignedUrl('/api/v2/logistics/download_shipping_document');
+      const response = await this.fetcher(dlUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          shipping_document_type: 'THERMAL_AIR_WAYBILL',
+          order_list: specs.map((s) => ({
+            order_sn: s.orderSn,
+            ...(s.packageNumber ? { package_number: s.packageNumber } : {}),
+          })),
+        }),
+      });
+
+      if (!response.ok) {
+        return { okPdf: false, errorMsg: `HTTP ${response.status}` };
+      }
+      const buffer = await response.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      if (isPdfBytes(bytes)) {
+        return { okPdf: true, bytes };
+      }
+      try {
+        const text = new TextDecoder().decode(bytes.slice(0, 1024));
+        const parsed = JSON.parse(text) as { error?: string; message?: string };
+        return {
+          okPdf: false,
+          errorMsg: parsed.message || parsed.error || 'SHOPEE_NON_PDF_RESPONSE',
+        };
+      } catch {
+        return { okPdf: false, errorMsg: 'SHOPEE_NON_PDF_RESPONSE' };
+      }
+    };
+
+    const firstAttempt = await callDownload();
+    if (firstAttempt.okPdf && firstAttempt.bytes) {
+      return firstAttempt.bytes;
+    }
+
+    // Per Shopee V2 Playbook: create_shipping_document -> get_shipping_document_result -> download_shipping_document
+    const createUrl = await buildSignedUrl('/api/v2/logistics/create_shipping_document');
+    const createResp = await this.fetcher(createUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        shipping_document_type: 'THERMAL_AIR_WAYBILL',
-        order_list: orderIds.map((orderSn) => ({ order_sn: orderSn })),
+        order_list: specs.map((s) => ({
+          order_sn: s.orderSn,
+          ...(s.packageNumber ? { package_number: s.packageNumber } : {}),
+          ...(s.trackingNumber ? { tracking_number: s.trackingNumber } : {}),
+          shipping_document_type: 'THERMAL_AIR_WAYBILL',
+        })),
       }),
     });
 
-    if (!response.ok) {
-      throw new Error(`SHOPEE_DOWNLOAD_LABEL_FAILED: HTTP ${response.status}`);
+    if (!createResp.ok) {
+      throw new Error(`SHOPEE_DOWNLOAD_LABEL_FAILED: ${firstAttempt.errorMsg || `CREATE_HTTP_${createResp.status}`}`);
+    }
+    try {
+      const createData = (await createResp.json()) as { error?: string; message?: string };
+      if (createData?.error) {
+        throw new Error(`SHOPEE_DOWNLOAD_LABEL_FAILED: ${createData.message || createData.error}`);
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message.startsWith('SHOPEE_DOWNLOAD_LABEL_FAILED:')) {
+        throw e;
+      }
     }
 
-    const buffer = await response.arrayBuffer();
-    return new Uint8Array(buffer);
+    const resultUrl = await buildSignedUrl('/api/v2/logistics/get_shipping_document_result');
+    await this.fetcher(resultUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        order_list: specs.map((s) => ({
+          order_sn: s.orderSn,
+          ...(s.packageNumber ? { package_number: s.packageNumber } : {}),
+          shipping_document_type: 'THERMAL_AIR_WAYBILL',
+        })),
+      }),
+    }).catch(() => null);
+
+    const secondAttempt = await callDownload();
+    if (secondAttempt.okPdf && secondAttempt.bytes) {
+      return secondAttempt.bytes;
+    }
+
+    throw new Error(
+      `SHOPEE_DOWNLOAD_LABEL_FAILED: ${secondAttempt.errorMsg || firstAttempt.errorMsg || 'DOCUMENT_NOT_READY'}`
+    );
   }
 
   async pushInventory(auth: ChannelAuthContext, updates: ReadonlyArray<SkuStockUpdate>): Promise<BatchSyncResult> {

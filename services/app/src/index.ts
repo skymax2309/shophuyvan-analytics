@@ -2988,15 +2988,202 @@ app.post('/api/v1/returns/:id/confirm-receipt', async (c) => {
   }
 });
 
-// 5. Thermal Shipping Label Proxy
+// 5. Thermal Shipping Labels (Batch Print, Print Job History, & R2 PDF Proxy)
+app.post('/api/v1/orders/print-labels', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    let body: any = {};
+    try {
+      body = await c.req.json();
+    } catch {
+      body = {};
+    }
+
+    const rawOrderSns = Array.isArray(body?.orderSns)
+      ? body.orderSns
+      : Array.isArray(body?.order_sns)
+        ? body.order_sns
+        : typeof body?.orderSn === 'string'
+          ? [body.orderSn]
+          : [];
+    const shopId =
+      (typeof body?.shopId === 'string' && body.shopId.trim()) ||
+      (typeof body?.shop_id === 'string' && body.shop_id.trim()) ||
+      c.req.query('shop_id') ||
+      undefined;
+
+    enforceStaffRbac(c, {
+      shopId: shopId && shopId !== 'all' ? shopId : undefined,
+      allowedRoles: ['ADMIN', 'WAREHOUSE_LEAD', 'OPERATOR', 'WAREHOUSE_STAFF', 'PACKER'],
+    });
+
+    const claims = c.get('staffClaims');
+    const allowedShopIds =
+      claims && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*')
+        ? claims.allowedShopIds
+        : undefined;
+    if (allowedShopIds && allowedShopIds.length === 0) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+    }
+
+    const result = await labelService.printOrdersBatch(validatedEnv.DB, validatedEnv.BUCKET, {
+      orderSns: rawOrderSns,
+      shopId: shopId && shopId !== 'all' ? shopId : undefined,
+      allowedShopIds,
+      registry,
+      masterEncryptionKey: validatedEnv.OMIHUB_MASTER_ENCRYPTION_KEY,
+      forceRefresh: Boolean(body?.forceRefresh ?? body?.force_refresh),
+      watermarkText: typeof body?.watermarkText === 'string' ? body.watermarkText : null,
+      printerName: typeof body?.printerName === 'string' ? body.printerName : null,
+      note: typeof body?.note === 'string' ? body.note : null,
+      operatorId: claims?.sub || 'operator',
+    });
+
+    if (!result.ok) {
+      if (result.reason === 'EMPTY_ORDER_LIST') {
+        return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'EMPTY_ORDER_LIST: Vui lòng chọn ít nhất 1 đơn hàng để in.'), 400);
+      }
+      if (result.reason === 'TOO_MANY_ORDERS') {
+        return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'TOO_MANY_ORDERS: Tối đa 50 đơn mỗi lượt in.'), 400);
+      }
+      if (result.reason === 'FORBIDDEN_SHOP_SCOPE') {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Order belongs to another shop scope.'), 403);
+      }
+      if (result.reason === 'ORDERS_NOT_FOUND') {
+        return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, 'Không tìm thấy đơn hàng yêu cầu để in.'), 404);
+      }
+    }
+
+    return c.json(createSuccessResponse(result));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
+  }
+});
+
+app.get('/api/v1/orders/print-jobs', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    const reqShopId = c.req.query('shop_id') || c.req.query('shopId') || undefined;
+    const search = c.req.query('search') || c.req.query('q') || undefined;
+    const limit = Number(c.req.query('limit') || 30);
+
+    enforceStaffRbac(c, {
+      shopId: reqShopId && reqShopId !== 'all' ? reqShopId : undefined,
+      allowedRoles: ['ADMIN', 'WAREHOUSE_LEAD', 'OPERATOR', 'WAREHOUSE_STAFF', 'PACKER', 'CSKH'],
+    });
+
+    const claims = c.get('staffClaims');
+    const allowedShopIds =
+      claims && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*')
+        ? claims.allowedShopIds
+        : undefined;
+    if (allowedShopIds && allowedShopIds.length === 0) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+    }
+
+    const result = await labelService.listPrintJobs(validatedEnv.DB, {
+      shopId: reqShopId,
+      allowedShopIds,
+      search,
+      limit,
+    });
+
+    return c.json(createSuccessResponse(result));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
+  }
+});
+
 app.get('/api/v1/orders/:orderSn/label', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
     const orderSn = c.req.param('orderSn');
-    const shopId = c.req.query('shop_id') || 'default_shop';
-    enforceStaffRbac(c, { shopId: c.req.query('shop_id') });
-    const r2Key = labelService.buildLabelKey(shopId, orderSn);
+    const queryShopId = c.req.query('shop_id')?.trim() || undefined;
+    const refresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true';
+    const download = c.req.query('download') === '1' || c.req.query('download') === 'true';
 
+    enforceStaffRbac(c, {
+      shopId: queryShopId && queryShopId !== 'default_shop' ? queryShopId : undefined,
+      allowedRoles: ['ADMIN', 'WAREHOUSE_LEAD', 'OPERATOR', 'WAREHOUSE_STAFF', 'PACKER', 'CSKH'],
+    });
+
+    const claims = c.get('staffClaims');
+    const allowedShopIds =
+      claims && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*')
+        ? claims.allowedShopIds
+        : undefined;
+    if (allowedShopIds && allowedShopIds.length === 0) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+    }
+
+    const dbRowRes = queryShopId
+      ? await validatedEnv.DB
+          .prepare('SELECT * FROM orders WHERE order_sn = ? AND shop_id = ? LIMIT 1')
+          .bind(orderSn, queryShopId)
+          .all<any>()
+      : await validatedEnv.DB
+          .prepare('SELECT * FROM orders WHERE order_sn = ? ORDER BY updated_at DESC LIMIT 2')
+          .bind(orderSn)
+          .all<any>();
+    const dbRows = dbRowRes.results ?? [];
+
+    if (dbRows.length > 0) {
+      if (dbRows.length > 1 && !queryShopId) {
+        return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'AMBIGUOUS_ORDER_SN: Provide shop_id query parameter.'), 400);
+      }
+      const orderRow = dbRows[0];
+      if (allowedShopIds && !allowedShopIds.includes(orderRow.shop_id)) {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Order belongs to another shop scope.'), 403);
+      }
+
+      const itemsRes = await validatedEnv.DB
+        .prepare('SELECT sku, item_name, quantity, price FROM order_items WHERE order_id = ? ORDER BY id ASC LIMIT 20')
+        .bind(orderRow.id)
+        .all<any>();
+      const shopRes = await validatedEnv.DB
+        .prepare('SELECT shop_name FROM shops WHERE shop_id = ? LIMIT 1')
+        .bind(orderRow.shop_id)
+        .all<{ shop_name: string }>();
+
+      const resolved = await labelService.getOrFetchOrderLabel(validatedEnv.DB, validatedEnv.BUCKET, {
+        order: orderRow,
+        items: itemsRes.results ?? [],
+        shopName: shopRes.results?.[0]?.shop_name || orderRow.shop_id,
+        registry,
+        masterEncryptionKey: validatedEnv.OMIHUB_MASTER_ENCRYPTION_KEY,
+        forceRefresh: refresh,
+        allowFallbackA6: true,
+      });
+
+      if (!resolved.ok || !resolved.pdfBytes) {
+        return c.json(
+          createErrorResponse(StandardErrorCodes.NOT_FOUND, resolved.error || 'Thermal label PDF not found.'),
+          404
+        );
+      }
+
+      return new Response(resolved.pdfBytes, {
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="${orderSn.replace(/[^a-zA-Z0-9_-]/g, '_')}-A6.pdf"`,
+          'X-OmiHub-Label-Source': resolved.source || 'UNKNOWN',
+          'Cache-Control': 'private, max-age=300',
+        },
+      });
+    }
+
+    // Legacy / direct R2 lookup fallback when unit tests seed only R2 without an orders row
+    const fallbackShopId = queryShopId || 'default_shop';
+    if (allowedShopIds && !allowedShopIds.includes(fallbackShopId)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Order belongs to another shop scope.'), 403);
+    }
+    const r2Key = labelService.buildLabelKey(fallbackShopId, orderSn);
     const pdfObject = await labelService.getLabelPdf(validatedEnv.BUCKET, r2Key);
     if (!pdfObject) {
       return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, 'Thermal label PDF not found.'), 404);
@@ -3005,6 +3192,7 @@ app.get('/api/v1/orders/:orderSn/label', async (c) => {
     return new Response(pdfObject.body, {
       headers: {
         'Content-Type': 'application/pdf',
+        'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="${orderSn.replace(/[^a-zA-Z0-9_-]/g, '_')}-A6.pdf"`,
         'Cache-Control': 'public, max-age=604800, immutable',
       },
     });

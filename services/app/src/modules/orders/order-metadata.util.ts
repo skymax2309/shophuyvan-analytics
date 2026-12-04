@@ -13,6 +13,8 @@ export interface OrdersMetadataColumnsState {
   readonly hasPaymentStatus: boolean;
   readonly hasShipByDate: boolean;
   readonly hasInternalNote: boolean;
+  readonly hasPrintedAt: boolean;
+  readonly hasPrintCount: boolean;
   readonly hasAllMetadataColumns: boolean;
 }
 
@@ -65,6 +67,8 @@ const EMPTY_METADATA_COLUMNS: OrdersMetadataColumnsState = {
   hasPaymentStatus: false,
   hasShipByDate: false,
   hasInternalNote: false,
+  hasPrintedAt: false,
+  hasPrintCount: false,
   hasAllMetadataColumns: false,
 };
 
@@ -325,6 +329,8 @@ export async function inspectOrdersMetadataColumns(db: any): Promise<OrdersMetad
     const hasPaymentStatus = colNames.has('payment_status');
     const hasShipByDate = colNames.has('ship_by_date');
     const hasInternalNote = colNames.has('internal_note');
+    const hasPrintedAt = colNames.has('printed_at');
+    const hasPrintCount = colNames.has('print_count');
     const state: OrdersMetadataColumnsState = {
       hasPackageNumber,
       hasPaymentMethod,
@@ -332,13 +338,17 @@ export async function inspectOrdersMetadataColumns(db: any): Promise<OrdersMetad
       hasPaymentStatus,
       hasShipByDate,
       hasInternalNote,
+      hasPrintedAt,
+      hasPrintCount,
       hasAllMetadataColumns:
         hasPackageNumber &&
         hasPaymentMethod &&
         hasPaymentMethodRaw &&
         hasPaymentStatus &&
         hasShipByDate &&
-        hasInternalNote,
+        hasInternalNote &&
+        hasPrintedAt &&
+        hasPrintCount,
     };
     ordersSchemaCache.set(db, {
       expiresAtMs: now + SCHEMA_CACHE_TTL_MS,

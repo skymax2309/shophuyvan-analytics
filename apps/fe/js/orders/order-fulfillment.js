@@ -195,9 +195,12 @@
 
   function getSelectedOrders() {
     const orders = getActiveOrdersPool();
-    const cbs = Array.from(document.querySelectorAll('.order-cb:checked'));
+    const cbs = Array.from(document.querySelectorAll('.order-cb:checked, .shv-ord-mob-cb:checked'));
     const selectedSns = Array.from(new Set(
-      cbs.map(cb => (typeof cb?.getAttribute === 'function' ? cb.getAttribute('data-ordersn') : null) || cb?.closest?.('tr')?.getAttribute?.('data-ordersn')).filter(Boolean)
+      cbs.map(cb =>
+        (typeof cb?.getAttribute === 'function' ? (cb.getAttribute('data-ordersn') || cb.getAttribute('data-mob-ordersn')) : null) ||
+        cb?.closest?.('tr')?.getAttribute?.('data-ordersn')
+      ).filter(Boolean)
     ));
     return orders.filter(o => selectedSns.includes(o.order_sn));
   }
@@ -460,18 +463,14 @@
     singlePrepareOrder(targetOrder.order_sn, btn);
   }
 
-  // 5. PRINT SHIPPING LABELS (HONEST CONTRACT — NO FAKE SUCCESS OR CLIENT-ONLY STATUS)
+  // 5. PRINT SHIPPING LABELS (CONNECTED TO OMIHUB CLOUD CORE & R2)
   function printInstantOrders() {
     const instantRows = Array.from(document.querySelectorAll('tr[data-isexpress="true"]'));
     openModalPrintLabel();
     const summaryEl = document.getElementById('print-modal-summary-box');
-    const bannerEl = document.getElementById('print-out-of-scope-banner');
-    if (bannerEl) {
-      bannerEl.style.display = 'block';
-    }
     if (instantRows.length === 0) {
       if (summaryEl) {
-        summaryEl.innerHTML = 'Hiện tại không có đơn hàng hỏa tốc trong danh sách (0 đơn hỏa tốc). Tính năng in tem A6 thuộc phạm vi OUT_OF_SCOPE_NOT_ACCEPTED trong R30.';
+        summaryEl.innerHTML = 'Hiện tại không có đơn hàng hỏa tốc nào trong danh sách đang hiển thị (0 đơn hỏa tốc).';
       }
       window.showToast('Hiện tại không có đơn hàng hỏa tốc trong danh sách.');
       return;
@@ -479,19 +478,31 @@
     window.showToast(`Đang chuẩn bị in ${instantRows.length} đơn hỏa tốc...`);
   }
 
-  function openModalPrintLabel() {
-    if (!document.getElementById('modal-print-shipping-label')) {
-      mountOrderFulfillmentModals();
+  let currentPrintFilterTab = 'unprinted';
+
+  function filterSelectedOrdersForPrint(selected, tab) {
+    const pm = window.OmiHubPrintManager;
+    const isPrintedFn = (o) => (pm && typeof pm.hasOrderPrinted === 'function')
+      ? pm.hasOrderPrinted(o)
+      : Boolean(o && (o.printed_at || Number(o.print_count || 0) > 0 || (o.label_r2_key && String(o.label_r2_key).trim())));
+    if (tab === 'unprinted') {
+      return selected.filter((o) => !isOrderIncomplete(o).incomplete && !isPrintedFn(o));
     }
+    if (tab === 'printed') {
+      return selected.filter((o) => !isOrderIncomplete(o).incomplete && isPrintedFn(o));
+    }
+    return selected.filter((o) => !isOrderIncomplete(o).incomplete);
+  }
+
+  function refreshPrintModalSummary() {
     const selected = getSelectedOrders();
     const count = selected.length;
     const incompleteSelected = selected.filter(o => isOrderIncomplete(o).incomplete);
-    const printableCount = count - incompleteSelected.length;
+    const printableList = filterSelectedOrdersForPrint(selected, currentPrintFilterTab);
+    const printableCount = printableList.length;
     const countEl = document.getElementById('print-selected-count');
     const willPrintEl = document.getElementById('print-will-print-count');
     const summaryEl = document.getElementById('print-modal-summary-box');
-    const bannerEl = document.getElementById('print-out-of-scope-banner');
-    if (bannerEl) bannerEl.style.display = 'block';
     if (countEl) countEl.innerText = count;
     if (willPrintEl) willPrintEl.innerText = printableCount;
     const scopeSummary = getPartialPageSelectionSummary();
@@ -502,11 +513,20 @@
       if (count === 0) {
         summaryEl.innerHTML = 'Chưa có đơn hàng nào được chọn. Hãy chọn ít nhất 1 đơn hàng để in phiếu.';
       } else if (incompleteSelected.length > 0) {
-        summaryEl.innerHTML = `Có <strong>${incompleteSelected.length}</strong>/${count} đơn chưa đủ dữ liệu (sản phẩm/trạng thái/tiền Core) sẽ bị bỏ qua. Sẵn sàng in <strong>${printableCount}</strong> đơn hợp lệ.${partialScopeNote}`;
+        summaryEl.innerHTML = `Có <strong>${incompleteSelected.length}</strong>/${count} đơn chưa đủ dữ liệu (sản phẩm/trạng thái/tiền Core) sẽ bị bỏ qua. Đủ điều kiện in theo bộ lọc: <strong>${printableCount}</strong> đơn.${partialScopeNote}`;
+      } else if (printableCount === 0 && currentPrintFilterTab === 'unprinted') {
+        summaryEl.innerHTML = `Cả <strong>${count}</strong> đơn đã chọn đều đã in trước đó. Chọn tab <strong>Đã in</strong> / <strong>Tất cả</strong> hoặc bấm <strong>In lại</strong> để lấy PDF từ R2.${partialScopeNote}`;
       } else {
-        summaryEl.innerHTML = `Bạn đang chọn <strong>${count}</strong> đơn hàng. Hệ thống sẽ in tem A6 kèm Watermark & Hotline đã lưu.${partialScopeNote}`;
+        summaryEl.innerHTML = `Bạn đang chọn <strong>${count}</strong> đơn. Sẵn sàng kết xuất &amp; lưu R2 cho <strong>${printableCount}</strong> đơn A6.${partialScopeNote}`;
       }
     }
+  }
+
+  function openModalPrintLabel() {
+    if (!document.getElementById('modal-print-shipping-label')) {
+      mountOrderFulfillmentModals();
+    }
+    switchPrintFilterTab(currentPrintFilterTab || 'unprinted');
     window.openModal('modal-print-shipping-label');
   }
 
@@ -701,9 +721,11 @@
   }
 
   function switchPrintFilterTab(tab) {
+    currentPrintFilterTab = tab || 'unprinted';
     document.querySelectorAll('#modal-print-shipping-label .feature-tab-btn').forEach(b => b.classList.remove('active'));
-    const btn = document.getElementById('print-tab-' + tab);
+    const btn = document.getElementById('print-tab-' + currentPrintFilterTab);
     if (btn) btn.classList.add('active');
+    refreshPrintModalSummary();
   }
 
   function executePrintShippingLabels(isReprint) {
@@ -713,7 +735,21 @@
       window.showToast('Không có đơn hàng nào được chọn để in.');
       return;
     }
-    window.showToast('Tính năng in phiếu giao hàng chuẩn sàn A6 đang kết nối ShippingLabelService (Chưa kết nối Core). Không thay đổi trạng thái.');
+    const tabForRun = isReprint ? 'all' : currentPrintFilterTab;
+    const printable = filterSelectedOrdersForPrint(selected, tabForRun);
+    if (printable.length === 0) {
+      window.showToast(
+        currentPrintFilterTab === 'unprinted'
+          ? 'Các đơn đã chọn đều đã in trước đó. Hãy bấm "In lại" hoặc chuyển tab "Tất cả".'
+          : 'Không có đơn hàng đủ dữ liệu để in phiếu.'
+      );
+      return;
+    }
+    if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.executeBatchPrint === 'function') {
+      window.OmiHubPrintManager.executeBatchPrint(printable, { isReprint: Boolean(isReprint) });
+    } else {
+      window.showToast('Module in phiếu A6 chưa sẵn sàng. Vui lòng tải lại trang.');
+    }
   }
 
   // 6. WATERMARK DRAWER CONTROLLER
@@ -2142,9 +2178,11 @@
     }
     const row = document.querySelector(`tr[data-ordersn="${orderId}"]`);
     const cb = row?.querySelector('.order-cb');
-    if (cb) {
-      document.querySelectorAll('.order-cb').forEach(c => { c.checked = false; });
-      cb.checked = true;
+    const mobCb = document.querySelector(`.shv-ord-mob-cb[data-mob-ordersn="${orderId}"]`);
+    if (cb || mobCb) {
+      document.querySelectorAll('.order-cb, .shv-ord-mob-cb').forEach(c => { c.checked = false; });
+      if (cb) cb.checked = true;
+      if (mobCb) mobCb.checked = true;
       if (typeof window.updateSelectedOrdersCount === 'function') {
         window.updateSelectedOrdersCount();
       }
@@ -2642,6 +2680,18 @@
   function renderOrdersTable(orders) {
     const tbody = document.getElementById('orders-table-tbody');
     if (!tbody) return;
+    if (!tbody.__shvPreviewLabelBound && typeof tbody.addEventListener === 'function') {
+      tbody.__shvPreviewLabelBound = true;
+      tbody.addEventListener('click', (ev) => {
+        const previewBtn = ev?.target?.closest?.('.shv-btn-preview-label');
+        if (!previewBtn) return;
+        const orderSn = previewBtn.getAttribute('data-ordersn') || '';
+        const shopId = previewBtn.getAttribute('data-shopid') || '';
+        if (orderSn && window.OmiHubPrintManager && typeof window.OmiHubPrintManager.previewOrderLabel === 'function') {
+          window.OmiHubPrintManager.previewOrderLabel(orderSn, shopId);
+        }
+      });
+    }
     ensureOrdersTimelineColumnHeader(tbody);
 
     const existingRows = tbody.querySelectorAll('tr:not(#empty-orders-row):not(#filter-empty-orders-row):not(#orders-auth-error-row)');
@@ -2784,7 +2834,13 @@
       const qtyHtml = Number(itemQty) > 1
         ? `<span class="shv-ord-qty-hot">× ${escapeHtml(itemQty)}</span>`
         : `× ${escapeHtml(itemQty)}`;
-      const hasLabelPdf = Boolean(order.label_r2_key && String(order.label_r2_key).trim()) || String(order.warehouse_status || '').toUpperCase() === 'DA_IN_DON';
+      const pm = window.OmiHubPrintManager;
+      const hasLabelPdf = pm && typeof pm.hasOrderPrinted === 'function'
+        ? pm.hasOrderPrinted(order)
+        : (Boolean(order.label_r2_key && String(order.label_r2_key).trim()) || String(order.warehouse_status || '').toUpperCase() === 'DA_IN_DON');
+      const printCount = pm && typeof pm.getOrderPrintCount === 'function'
+        ? pm.getOrderPrintCount(order)
+        : (hasLabelPdf ? 1 : 0);
 
       const actionButtonsHtml = `
         <div style="display:flex; gap:4px; justify-content:flex-end; align-items:center; flex-wrap:wrap;">
@@ -2792,7 +2848,10 @@
             ? `<button class="btn btn-primary" style="padding:4px 10px; font-size:11.5px; font-weight:700; border-radius:6px;" onclick="singlePrepareOrder('${escapeHtml(orderId)}', this)">Chuẩn bị</button>`
             : ''}
           ${(!cls.isIncomplete && cls.hasRealTracking && cls.mainStatus !== 'da-huy')
-            ? `<button class="btn btn-outline" style="padding:4px 8px; font-size:11.5px; font-weight:600;" onclick="openSingleOrderPrint('${escapeHtml(orderId)}')">In</button>`
+            ? `<button class="btn btn-outline" style="padding:4px 8px; font-size:11.5px; font-weight:600;" onclick="openSingleOrderPrint('${escapeHtml(orderId)}')">${hasLabelPdf ? 'In lại' : 'In'}</button>`
+            : ''}
+          ${(hasLabelPdf && order.label_r2_key)
+            ? `<button type="button" class="btn btn-outline shv-btn-preview-label" style="padding:4px 8px; font-size:11.5px; font-weight:600; color:#15803d; border-color:#86efac;" data-ordersn="${escapeHtml(orderId)}" data-shopid="${escapeHtml(order.shop_id || '')}">Xem tem</button>`
             : ''}
           <button class="btn btn-secondary" style="padding:4px 8px; font-size:11.5px;" onclick="viewOrderDetail('${escapeHtml(orderId)}')">Chi tiết</button>
         </div>
@@ -2822,7 +2881,7 @@
           <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap; margin-top:4px;">
             ${expressBadge}
             <span style="font-size:10.5px; color:#475569; background:#f1f5f9; padding:1px 6px; border-radius:4px;">${escapeHtml(cls.warehouseLabel)}</span>
-            ${hasLabelPdf ? '<span class="shv-ord-label-badge">Có phiếu</span>' : ''}
+            ${hasLabelPdf ? `<span class="shv-ord-label-badge">Đã in${printCount > 1 ? ` (${printCount})` : ''}</span>` : ''}
             ${hasPackVideo ? '<span style="font-size:10.5px; color:#047857; background:#ecfdf5; padding:1px 6px; border-radius:4px;">Video</span>' : ''}
           </div>
           ${enh ? enh.renderInternalNoteHtml(order, 'desktop') : ''}
@@ -3125,16 +3184,16 @@
             <button class="modal-close-btn" onclick="window.closeModal('modal-print-shipping-label')">✕</button>
           </div>
           <div class="modal-body" style="padding:20px;">
-            <div id="print-out-of-scope-banner" data-scope-status="OUT_OF_SCOPE_A6_PRINT" style="background:#fff7ed; border:1px solid #fed7aa; border-radius:8px; padding:12px; margin-bottom:14px; font-size:12px; color:#9a3412;">
-              <div style="font-weight:700; margin-bottom:4px;">Trạng thái phạm vi R30: OUT_OF_SCOPE_NOT_ACCEPTED (OUT_OF_SCOPE_A6_PRINT)</div>
-              <div>Tính năng kết xuất &amp; in tem nhiệt chuẩn sàn A6 (ShippingLabelService) nằm ngoài phạm vi nghiệm thu R30. Hệ thống giữ nguyên trạng thái đơn hàng và không tự động giả lập hoàn tất in.</div>
+            <div id="print-live-core-banner" data-scope-status="LIVE_CORE_A6_PRINT" style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:12px; margin-bottom:14px; font-size:12px; color:#166534;">
+              <div style="font-weight:700; margin-bottom:4px;">In tem nhiệt chuẩn sàn A6 (OmiHub Cloud &amp; R2 Archive)</div>
+              <div>Tự động tải tem A6 chính thức từ Shopee / Lazada hoặc kết xuất chuẩn A6 (TikTok Shop), lưu kho R2 và ghi nhận lịch sử in theo lô.</div>
             </div>
             <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px; margin-bottom:16px;">
               <div style="font-size:11.5px; color:#64748b; margin-bottom:4px;">
                 Hỗ trợ: <strong style="color:#0f172a;">038.797.6660</strong> — <strong style="color:#0f172a;">032.880.3015</strong>
               </div>
               <div style="font-size:12.5px; color:#1e293b; font-weight:600;">
-                Để có thể in lại đơn hàng trong 45 ngày, hãy in đơn sàn bằng OmiHub Cloud.
+                Tem đã in được lưu trên R2 để xem/in lại tức thì từ Lịch sử in đơn.
               </div>
             </div>
             <div class="feature-tabs" style="margin-bottom:14px; background:#f1f5f9; padding:3px; border-radius:8px; display:flex;">
@@ -3154,8 +3213,9 @@
             </div>
           </div>
           <div class="modal-footer" style="padding:12px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:space-between; align-items:center; background:#f8fafc;">
-            <div style="display:flex; gap:14px; font-size:12px;">
+            <div style="display:flex; gap:14px; font-size:12px; flex-wrap:wrap;">
               <a href="javascript:void(0)" onclick="window.closeModal('modal-print-shipping-label'); openDrawerWatermark();" style="color:#0284c7; text-decoration:none; font-weight:700;">Tuỳ chỉnh phiếu giao hàng</a>
+              <a href="javascript:void(0)" onclick="window.closeModal('modal-print-shipping-label'); if(window.OmiHubPrintManager) window.OmiHubPrintManager.openPrintHistoryWorkspace();" style="color:#0f172a; text-decoration:none; font-weight:700;">Lịch sử in đơn</a>
             </div>
             <button class="btn btn-outline" style="font-size:12px;" onclick="window.closeModal('modal-print-shipping-label')">Đóng</button>
           </div>

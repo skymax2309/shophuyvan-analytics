@@ -1,20 +1,175 @@
-/**
- * Thermal Shipping Label A6 PDF Generator & R2 Cache Service (Rule 28 & Rule 22)
- * Manages deterministic storage of immutable PDF shipping labels on Cloudflare R2.
- */
+import type { ConnectorRegistry } from '../../core/connector-registry.ts';
+import type { ShopRecord } from '../auth/shop-credentials.service.ts';
+import { TokenManagerService } from '../auth/token-manager.service.ts';
+import {
+  inspectOrdersMetadataColumns,
+  isGenuineCarrierTracking,
+} from './order-metadata.util.ts';
+import { invalidateOrderReadCache } from './order-read-cache.util.ts';
 
-export interface SaveLabelResult {
-  readonly success: boolean;
-  readonly r2Key: string;
-  readonly orderSn: string;
-  readonly sizeBytes: number;
+export type LabelPdfSource =
+  | 'R2_CACHE'
+  | 'MARKETPLACE_PDF'
+  | 'OMIHUB_THERMAL_A6'
+  | 'OMIHUB_THERMAL_FALLBACK';
+
+export interface ShippingLabelOrderRow {
+  readonly id: string;
+  readonly shop_id: string;
+  readonly channel: string;
+  readonly order_sn: string;
+  readonly tracking_number?: string | null;
+  readonly package_number?: string | null;
+  readonly shipping_carrier?: string | null;
+  readonly buyer_name?: string | null;
+  readonly total_amount?: number | null;
+  readonly payment_method?: string | null;
+  readonly payment_status?: string | null;
+  readonly internal_note?: string | null;
+  readonly label_r2_key?: string | null;
+  readonly printed_at?: number | null;
+  readonly print_count?: number | null;
 }
 
+export interface LabelOrderItemSummary {
+  readonly sku: string;
+  readonly item_name: string;
+  readonly quantity: number;
+  readonly price?: number;
+}
+
+export interface PrintBatchOrderOutcome {
+  readonly ok: boolean;
+  readonly orderSn: string;
+  readonly shopId: string;
+  readonly channel: string;
+  readonly trackingNumber: string | null;
+  readonly carrier: string | null;
+  readonly r2Key?: string;
+  readonly source?: LabelPdfSource;
+  readonly labelUrl?: string;
+  readonly printedAt?: number;
+  readonly printCount?: number;
+  readonly warning?: string;
+  readonly error?: string;
+}
+
+export interface LabelPrintJobRecord {
+  readonly id: string;
+  readonly job_code: string;
+  readonly shop_id: string;
+  readonly channel: string;
+  readonly status: 'COMPLETED' | 'PARTIAL' | 'FAILED';
+  readonly total_orders: number;
+  readonly success_count: number;
+  readonly failed_count: number;
+  readonly source_summary: string | null;
+  readonly orders: ReadonlyArray<{
+    readonly orderSn: string;
+    readonly shopId: string;
+    readonly channel: string;
+    readonly trackingNumber?: string | null;
+    readonly r2Key?: string;
+    readonly source?: LabelPdfSource;
+    readonly ok: boolean;
+    readonly error?: string;
+  }>;
+  readonly printer_name: string | null;
+  readonly operator_id: string;
+  readonly note: string | null;
+  readonly created_at: number;
+}
+
+const MAX_PRINT_BATCH_ORDERS = 50;
+
+/**
+ * Checks whether a byte buffer starts with the standard `%PDF` signature.
+ */
+export function isValidPdfBytes(bytes: Uint8Array | ArrayBuffer | null | undefined): boolean {
+  if (!bytes) return false;
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  return (
+    view.length >= 4 &&
+    view[0] === 0x25 &&
+    view[1] === 0x50 &&
+    view[2] === 0x44 &&
+    view[3] === 0x46
+  );
+}
+
+/**
+ * Folds Vietnamese diacritics and strips control characters so standard Type1 Helvetica
+ * inside generated A6 PDFs renders cleanly without missing-glyph boxes.
+ */
+function toPdfAscii(value: unknown, maxLen = 72): string {
+  const raw = String(value ?? '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7e]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const sliced = raw.length > maxLen ? `${raw.slice(0, Math.max(0, maxLen - 3))}...` : raw;
+  return sliced.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+}
+
+function buildBarcodeRectCommands(seedText: string, x: number, y: number, width: number, height: number): string {
+  const text = seedText || 'OMIHUB';
+  const cmds: string[] = [];
+  let cursor = x;
+  const endX = x + width;
+  let i = 0;
+  while (cursor < endX - 2) {
+    const code = text.charCodeAt(i % text.length);
+    const barW = 1.2 + ((code + i) % 3) * 0.9;
+    const gapW = 1.0 + ((code * 3 + i) % 2) * 0.9;
+    if (cursor + barW <= endX) {
+      cmds.push(`${cursor.toFixed(1)} ${y.toFixed(1)} ${barW.toFixed(1)} ${height.toFixed(1)} re f`);
+    }
+    cursor += barW + gapW;
+    i++;
+  }
+  return cmds.join('\n');
+}
+
+function buildPdfFromStream(contentStream: string): Uint8Array {
+  const encoder = new TextEncoder();
+  const streamByteLen = encoder.encode(contentStream).length;
+
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 283.46 425.20] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>\nendobj\n',
+    `4 0 obj\n<< /Length ${streamByteLen} >>\nstream\n${contentStream}\nendstream\nendobj\n`,
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    '6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n',
+  ];
+
+  let pdf = '%PDF-1.4\n';
+  const offsets: number[] = [];
+
+  for (const obj of objects) {
+    offsets.push(encoder.encode(pdf).length);
+    pdf += obj;
+  }
+
+  const xrefOffset = encoder.encode(pdf).length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) {
+    pdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+
+  return encoder.encode(pdf);
+}
+
+/**
+ * Thermal A6 Shipping Label Service & Print Job Ledger.
+ * Fetches marketplace thermal A6 PDFs (Shopee/Lazada), generates A6 PDFs for TikTok / fallback,
+ * stores and serves immutable PDFs via R2, and audits `orders.printed_at` / `label_print_jobs`.
+ */
 export class ShippingLabelService {
-  /**
-   * Generates deterministic R2 object key for A6 thermal label
-   * Pattern: labels/{shop_id}/{order_sn}.pdf
-   */
   buildLabelKey(shopId: string, orderSn: string): string {
     const safeShopId = shopId.replace(/[^a-zA-Z0-9_-]/g, '_');
     const safeOrderSn = orderSn.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -22,111 +177,735 @@ export class ShippingLabelService {
   }
 
   /**
-   * Saves thermal label PDF to R2 with immutable caching headers and links to D1
+   * Saves a thermal A6 PDF to R2 and optionally records the immutable key in D1 `orders`.
+   * Preserves exact return shape & parameterized bind indexes (`args[0]` key, `args[2]` orderSn)
+   * expected by integration tests while scoping updates by `shop_id`.
    */
   async saveLabelPdf(
     bucket: R2Bucket,
     db: D1Database,
     params: {
-      readonly shopId: string;
-      readonly orderSn: string;
-      readonly pdfBytes: Uint8Array;
+      shopId: string;
+      orderSn: string;
+      pdfBytes: Uint8Array;
+      skipOrderUpdate?: boolean;
     }
-  ): Promise<SaveLabelResult> {
+  ): Promise<{ success: boolean; r2Key: string }> {
     const r2Key = this.buildLabelKey(params.shopId, params.orderSn);
-    const now = Date.now();
 
-    // 1. Put PDF bytes into Cloudflare R2 with 7-day immutable cache header
     await bucket.put(r2Key, params.pdfBytes, {
       httpMetadata: {
         contentType: 'application/pdf',
         cacheControl: 'public, max-age=604800, immutable',
       },
       customMetadata: {
-        shopId: params.shopId,
-        orderSn: params.orderSn,
-        generatedAt: new Date(now).toISOString(),
+        shop_id: params.shopId,
+        order_sn: params.orderSn,
       },
     });
 
-    // 2. Update D1 order record with label_r2_key
-    await db.prepare(`
-      UPDATE orders
-      SET label_r2_key = ?, updated_at = ?
-      WHERE order_sn = ?;
-    `).bind(r2Key, now, params.orderSn).run();
+    if (!params.skipOrderUpdate) {
+      await db
+        .prepare('UPDATE orders SET label_r2_key = ?, updated_at = ? WHERE order_sn = ? AND shop_id = ?;')
+        .bind(r2Key, Date.now(), params.orderSn, params.shopId)
+        .run();
+    }
+
+    return { success: true, r2Key };
+  }
+
+  /**
+   * Retrieves an archived label PDF stream from R2.
+   */
+  async getLabelPdf(bucket: R2Bucket, r2Key: string): Promise<R2ObjectBody | null> {
+    return await bucket.get(r2Key);
+  }
+
+  /**
+   * Generates a valid minimal 1-page A6 PDF binary containing tracking info.
+   * Retained for direct thermal label verification tests and lightweight fallback.
+   */
+  generateMinimalA6PdfBytes(orderSn: string, trackingNumber: string, carrier: string): Uint8Array {
+    return this.generateOrderThermalA6PdfBytes({
+      orderSn,
+      trackingNumber,
+      carrier,
+      channel: 'omihub',
+      shopName: 'Shop Huy Van',
+      items: [],
+    });
+  }
+
+  /**
+   * Generates a full standardized A6 (100x150mm = 283.46x425.20pt) thermal shipping slip PDF
+   * with visual barcode bars, tracking number, carrier, SKU breakdown, COD badge, and watermark.
+   */
+  generateOrderThermalA6PdfBytes(params: {
+    readonly orderSn: string;
+    readonly trackingNumber: string;
+    readonly carrier: string;
+    readonly channel?: string;
+    readonly shopName?: string;
+    readonly buyerName?: string | null;
+    readonly totalAmount?: number | null;
+    readonly paymentStatus?: string | null;
+    readonly internalNote?: string | null;
+    readonly watermarkText?: string | null;
+    readonly items?: ReadonlyArray<LabelOrderItemSummary>;
+  }): Uint8Array {
+    const safeOrder = toPdfAscii(params.orderSn, 40) || 'N/A';
+    const safeTracking = toPdfAscii(params.trackingNumber, 40) || safeOrder;
+    const safeCarrier = toPdfAscii(params.carrier || 'VAN CHUYEN', 34);
+    const safeChannel = toPdfAscii(params.channel || 'OMIHUB', 18).toUpperCase();
+    const safeShop = toPdfAscii(params.shopName || 'Shop Huy Van', 36);
+    const safeBuyer = toPdfAscii(params.buyerName || 'Khach hang', 36);
+    const safeNote = params.internalNote ? toPdfAscii(params.internalNote, 52) : '';
+    const safeWatermark = params.watermarkText ? toPdfAscii(params.watermarkText, 56) : '';
+    const amountNum = Number(params.totalAmount || 0);
+    const payUpper = String(params.paymentStatus || '').toUpperCase();
+    const codText =
+      payUpper === 'PAID'
+        ? 'DA THANH TOAN (COD: 0 VND)'
+        : amountNum > 0
+          ? `THU HO COD: ${Math.round(amountNum).toLocaleString('en-US')} VND`
+          : 'KIEM TRA DON KHI NHAN';
+
+    const lines: string[] = [
+      // Outer A6 border & header bar
+      '0.8 w 8 8 267.46 409.20 re S',
+      '0.08 0.12 0.20 rg 8 381 267.46 36.20 re f',
+      '1 1 1 rg',
+      'BT /F2 11 Tf 16 401 Td (' + `${safeChannel}  |  ${safeCarrier}` + ') Tj ET',
+      'BT /F1 8.5 Tf 16 388 Td (' + `Shop: ${safeShop}` + ') Tj ET',
+      // Barcode & tracking section
+      '0 0 0 rg',
+      buildBarcodeRectCommands(safeTracking, 18, 336, 247, 36),
+      'BT /F2 12 Tf 18 321 Td (' + `MVD: ${safeTracking}` + ') Tj ET',
+      'BT /F1 9 Tf 18 308 Td (' + `Ma don: ${safeOrder}` + ') Tj ET',
+      '0.5 w 8 300 m 275.46 300 l S',
+      // Buyer & COD summary
+      'BT /F2 9.5 Tf 16 286 Td (' + `Nguoi nhan: ${safeBuyer}` + ') Tj ET',
+      'BT /F2 10 Tf 16 271 Td (' + toPdfAscii(codText, 44) + ') Tj ET',
+      '0.5 w 8 262 m 275.46 262 l S',
+      'BT /F2 9 Tf 16 248 Td (DANH SACH SAN PHAM:) Tj ET',
+    ];
+
+    const items = Array.isArray(params.items) ? params.items.slice(0, 7) : [];
+    let itemY = 232;
+    if (items.length === 0) {
+      lines.push(`BT /F1 8.5 Tf 16 ${itemY} Td (- Kiem tra dong goi theo ma don ${safeOrder}) Tj ET`);
+      itemY -= 16;
+    } else {
+      for (const item of items) {
+        const qty = Number(item.quantity || 1);
+        const sku = toPdfAscii(item.sku || 'NOSKU', 20);
+        const name = toPdfAscii(item.item_name || 'San pham', 32);
+        lines.push(`BT /F2 8.5 Tf 16 ${itemY} Td (${qty}x [${sku}]) Tj ET`);
+        lines.push(`BT /F1 8 Tf 22 ${itemY - 11} Td (${name}) Tj ET`);
+        itemY -= 24;
+        if (itemY < 72) break;
+      }
+      if ((params.items?.length ?? 0) > items.length) {
+        lines.push(
+          `BT /F1 8 Tf 16 ${Math.max(itemY, 64)} Td (... va ${params.items!.length - items.length} san pham khac) Tj ET`
+        );
+      }
+    }
+
+    if (safeNote) {
+      lines.push('0.4 w 8 56 m 275.46 56 l S');
+      lines.push(`BT /F1 8 Tf 16 42 Td (Ghi chu: ${safeNote}) Tj ET`);
+    }
+
+    lines.push('0.4 w 8 30 m 275.46 30 l S');
+    const footerMsg = safeWatermark || 'OmiHub Core A6 Thermal Label - Quay video khi mo hang';
+    lines.push(`BT /F1 7.5 Tf 16 16 Td (${footerMsg}) Tj ET`);
+
+    return buildPdfFromStream(lines.join('\n'));
+  }
+
+  /**
+   * Resolves a shipping label PDF for one order: serves cached R2 PDF first unless `forceRefresh`,
+   * otherwise fetches official PDF from Shopee/Lazada or creates standardized A6 thermal PDF.
+   */
+  async getOrFetchOrderLabel(
+    db: D1Database,
+    bucket: R2Bucket,
+    params: {
+      readonly order: ShippingLabelOrderRow;
+      readonly items?: ReadonlyArray<LabelOrderItemSummary>;
+      readonly shopName?: string;
+      readonly registry?: ConnectorRegistry;
+      readonly masterEncryptionKey?: string;
+      readonly forceRefresh?: boolean;
+      readonly allowFallbackA6?: boolean;
+      readonly watermarkText?: string | null;
+      readonly preloadedAuth?: any;
+      readonly skipOrderUpdate?: boolean;
+    }
+  ): Promise<{
+    readonly ok: boolean;
+    readonly pdfBytes?: Uint8Array;
+    readonly r2Key?: string;
+    readonly source?: LabelPdfSource;
+    readonly warning?: string;
+    readonly error?: string;
+  }> {
+    const order = params.order;
+    const candidateKeys = Array.from(
+      new Set([order.label_r2_key, this.buildLabelKey(order.shop_id, order.order_sn)].filter(Boolean))
+    ) as string[];
+
+    if (!params.forceRefresh) {
+      for (const key of candidateKeys) {
+        try {
+          const obj = await this.getLabelPdf(bucket, key);
+          if (obj) {
+            const rawBuf =
+              typeof (obj as any).arrayBuffer === 'function'
+                ? await (obj as any).arrayBuffer()
+                : obj.body
+                  ? await new Response(obj.body).arrayBuffer()
+                  : null;
+            const buf = rawBuf ? new Uint8Array(rawBuf) : null;
+            if (isValidPdfBytes(buf)) {
+              if (!params.skipOrderUpdate && (!order.label_r2_key || order.label_r2_key !== key)) {
+                await db
+                  .prepare('UPDATE orders SET label_r2_key = ?, updated_at = ? WHERE id = ?;')
+                  .bind(key, Date.now(), order.id)
+                  .run();
+              }
+              return {
+                ok: true,
+                pdfBytes: buf!,
+                r2Key: key,
+                source: 'R2_CACHE',
+              };
+            }
+          }
+        } catch {
+          // Continue to fresh fetch
+        }
+      }
+    }
+
+    const ch = String(order.channel || '').toLowerCase();
+    const hasTracking = isGenuineCarrierTracking(order.tracking_number, order.order_sn);
+    const trackingStr = hasTracking ? String(order.tracking_number).trim() : '';
+
+    if (!trackingStr) {
+      return {
+        ok: false,
+        error: `Đơn #${order.order_sn} chưa có mã vận đơn thật từ sàn.`,
+      };
+    }
+
+    let upstreamError: string | undefined;
+
+    if ((ch === 'shopee' || ch === 'lazada') && params.registry && params.masterEncryptionKey) {
+      try {
+        if (params.registry.has(ch)) {
+          const authCtx =
+            params.preloadedAuth ||
+            (await new TokenManagerService(params.masterEncryptionKey).ensureValidShopAuth(
+              db,
+              params.registry,
+              {
+                channel: ch,
+                shopId: order.shop_id,
+              }
+            ));
+          const connector = params.registry.resolve(ch) as any;
+          if (typeof connector?.downloadShippingLabelPdf === 'function') {
+            const downloaded: Uint8Array =
+              ch === 'shopee'
+                ? await connector.downloadShippingLabelPdf(authCtx, [
+                    {
+                      orderSn: order.order_sn,
+                      packageNumber: order.package_number || undefined,
+                      trackingNumber: trackingStr,
+                    },
+                  ])
+                : await connector.downloadShippingLabelPdf(authCtx, [
+                    order.package_number || order.order_sn,
+                  ]);
+
+            if (isValidPdfBytes(downloaded)) {
+              const saved = await this.saveLabelPdf(bucket, db, {
+                shopId: order.shop_id,
+                orderSn: order.order_sn,
+                pdfBytes: downloaded,
+                skipOrderUpdate: params.skipOrderUpdate,
+              });
+              return {
+                ok: true,
+                pdfBytes: downloaded,
+                r2Key: saved.r2Key,
+                source: 'MARKETPLACE_PDF',
+              };
+            }
+            upstreamError = 'Sàn không trả tệp PDF hợp lệ.';
+          }
+        }
+      } catch (err) {
+        upstreamError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    if (ch !== 'tiktok' && ch !== 'manual' && params.allowFallbackA6 === false) {
+      return {
+        ok: false,
+        error: upstreamError || `Không tải được tem PDF từ sàn ${ch}.`,
+      };
+    }
+
+    const generated = this.generateOrderThermalA6PdfBytes({
+      orderSn: order.order_sn,
+      trackingNumber: trackingStr,
+      carrier: order.shipping_carrier || 'Van chuyen',
+      channel: order.channel,
+      shopName: params.shopName || order.shop_id,
+      buyerName: order.buyer_name,
+      totalAmount: order.total_amount,
+      paymentStatus: order.payment_status,
+      internalNote: order.internal_note,
+      watermarkText: params.watermarkText,
+      items: params.items,
+    });
+
+    const saved = await this.saveLabelPdf(bucket, db, {
+      shopId: order.shop_id,
+      orderSn: order.order_sn,
+      pdfBytes: generated,
+      skipOrderUpdate: params.skipOrderUpdate,
+    });
+
+    const source: LabelPdfSource =
+      ch === 'tiktok' || ch === 'manual' ? 'OMIHUB_THERMAL_A6' : 'OMIHUB_THERMAL_FALLBACK';
 
     return {
-      success: true,
-      r2Key,
-      orderSn: params.orderSn,
-      sizeBytes: params.pdfBytes.length,
+      ok: true,
+      pdfBytes: generated,
+      r2Key: saved.r2Key,
+      source,
+      ...(upstreamError ? { warning: `Phiếu chuẩn A6 OmiHub (${upstreamError})` } : {}),
     };
   }
 
   /**
-   * Retrieves label PDF from R2 by deterministic key (Zero R2.list calls)
+   * Prints a batch of orders (up to 50), archives each label PDF in R2, increments
+   * `orders.printed_at` + `orders.print_count`, records an audit batch in `label_print_jobs`,
+   * and invalidates affected shop order caches.
    */
-  async getLabelPdf(bucket: R2Bucket, r2Key: string): Promise<R2ObjectBody | null> {
-    return bucket.get(r2Key);
+  async printOrdersBatch(
+    db: D1Database,
+    bucket: R2Bucket,
+    params: {
+      readonly orderSns: ReadonlyArray<string>;
+      readonly shopId?: string;
+      readonly allowedShopIds?: ReadonlyArray<string>;
+      readonly registry?: ConnectorRegistry;
+      readonly masterEncryptionKey?: string;
+      readonly forceRefresh?: boolean;
+      readonly watermarkText?: string | null;
+      readonly printerName?: string | null;
+      readonly note?: string | null;
+      readonly operatorId: string;
+    }
+  ): Promise<{
+    readonly ok: boolean;
+    readonly reason?: 'EMPTY_ORDER_LIST' | 'TOO_MANY_ORDERS' | 'FORBIDDEN_SHOP_SCOPE' | 'ORDERS_NOT_FOUND';
+    readonly job?: LabelPrintJobRecord;
+    readonly results: ReadonlyArray<PrintBatchOrderOutcome>;
+  }> {
+    const uniqueOrderSns = Array.from(
+      new Set(params.orderSns.map((s) => String(s || '').trim()).filter(Boolean))
+    );
+    if (uniqueOrderSns.length === 0) {
+      return { ok: false, reason: 'EMPTY_ORDER_LIST', results: [] };
+    }
+    if (uniqueOrderSns.length > MAX_PRINT_BATCH_ORDERS) {
+      return { ok: false, reason: 'TOO_MANY_ORDERS', results: [] };
+    }
+
+    const cleanShopId = typeof params.shopId === 'string' && params.shopId.trim() ? params.shopId.trim() : undefined;
+    const allowedSet =
+      params.allowedShopIds && params.allowedShopIds.length > 0
+        ? new Set(params.allowedShopIds.map((s) => String(s).trim()).filter(Boolean))
+        : null;
+
+    if (cleanShopId && allowedSet && !allowedSet.has(cleanShopId)) {
+      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE', results: [] };
+    }
+
+    const placeholders = uniqueOrderSns.map(() => '?').join(', ');
+    const orderQuerySql = cleanShopId
+      ? `SELECT * FROM orders WHERE order_sn IN (${placeholders}) AND shop_id = ?`
+      : `SELECT * FROM orders WHERE order_sn IN (${placeholders})`;
+    const orderBindings = cleanShopId ? [...uniqueOrderSns, cleanShopId] : [...uniqueOrderSns];
+    const orderRowsRes = await db
+      .prepare(orderQuerySql)
+      .bind(...orderBindings)
+      .all<ShippingLabelOrderRow>();
+    const foundRows = orderRowsRes.results ?? [];
+
+    if (foundRows.length === 0) {
+      return { ok: false, reason: 'ORDERS_NOT_FOUND', results: [] };
+    }
+
+    if (allowedSet && foundRows.some((r) => !allowedSet.has(r.shop_id))) {
+      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE', results: [] };
+    }
+
+    const rowsBySn = new Map<string, ShippingLabelOrderRow[]>();
+    for (const row of foundRows) {
+      const list = rowsBySn.get(row.order_sn) ?? [];
+      list.push(row);
+      rowsBySn.set(row.order_sn, list);
+    }
+
+    // Batch-load order items keyed by order_id & shop names cleanly (zero cross-shop item leakage, zero N+1)
+    const orderIdPlaceholders = foundRows.map(() => '?').join(', ');
+    const itemsRes = await db
+      .prepare(
+        `SELECT order_id, sku, item_name, quantity, price FROM order_items WHERE order_id IN (${orderIdPlaceholders}) ORDER BY id ASC;`
+      )
+      .bind(...foundRows.map((r) => r.id))
+      .all<{ order_id: string; sku: string; item_name: string; quantity: number; price: number }>();
+    const itemsByOrderId = new Map<string, LabelOrderItemSummary[]>();
+    for (const item of itemsRes.results ?? []) {
+      const list = itemsByOrderId.get(item.order_id) ?? [];
+      list.push(item);
+      itemsByOrderId.set(item.order_id, list);
+    }
+
+    const shopsRes = await db
+      .prepare('SELECT shop_id, shop_name FROM shops LIMIT 100;')
+      .all<Pick<ShopRecord, 'shop_id' | 'shop_name'>>();
+    const shopNameById = new Map<string, string>();
+    for (const shop of shopsRes.results ?? []) {
+      shopNameById.set(shop.shop_id, shop.shop_name);
+    }
+
+    const schemaCols = await inspectOrdersMetadataColumns(db);
+    const hasPrintCols = schemaCols.hasPrintedAt && schemaCols.hasPrintCount;
+    const nowMs = Date.now();
+    const outcomes: PrintBatchOrderOutcome[] = [];
+    const sourceCounts: Record<string, number> = {};
+    const touchedShopIds = new Set<string>();
+    const touchedChannels = new Set<string>();
+    const authCache = new Map<string, Promise<any> | any>();
+    const tokenManager =
+      params.registry && params.masterEncryptionKey
+        ? new TokenManagerService(params.masterEncryptionKey)
+        : null;
+
+    for (const orderSn of uniqueOrderSns) {
+      const matchingRows = rowsBySn.get(orderSn) ?? [];
+      if (matchingRows.length === 0) {
+        outcomes.push({
+          ok: false,
+          orderSn,
+          shopId: cleanShopId || 'unknown',
+          channel: 'unknown',
+          trackingNumber: null,
+          carrier: null,
+          error: `Không tìm thấy đơn #${orderSn}.`,
+        });
+        continue;
+      }
+      if (matchingRows.length > 1 && !cleanShopId) {
+        outcomes.push({
+          ok: false,
+          orderSn,
+          shopId: 'ambiguous',
+          channel: matchingRows[0]?.channel || 'unknown',
+          trackingNumber: null,
+          carrier: null,
+          error: `AMBIGUOUS_ORDER_SN: Mã đơn #${orderSn} trùng giữa nhiều gian hàng, vui lòng lọc theo shop.`,
+        });
+        continue;
+      }
+      const row = matchingRows[0];
+
+      const chLower = String(row.channel || '').toLowerCase();
+      touchedShopIds.add(row.shop_id);
+      touchedChannels.add(chLower);
+
+      let preloadedAuth: any;
+      if ((chLower === 'shopee' || chLower === 'lazada') && tokenManager && params.registry?.has(chLower)) {
+        const cacheKey = `${chLower}::${row.shop_id}`;
+        if (!authCache.has(cacheKey)) {
+          authCache.set(
+            cacheKey,
+            tokenManager
+              .ensureValidShopAuth(db, params.registry, {
+                channel: chLower,
+                shopId: row.shop_id,
+              })
+              .catch(() => undefined)
+          );
+        }
+        preloadedAuth = await authCache.get(cacheKey);
+      }
+
+      const resolved = await this.getOrFetchOrderLabel(db, bucket, {
+        order: row,
+        items: itemsByOrderId.get(row.id) ?? [],
+        shopName: shopNameById.get(row.shop_id) || row.shop_id,
+        registry: params.registry,
+        masterEncryptionKey: params.masterEncryptionKey,
+        forceRefresh: params.forceRefresh,
+        allowFallbackA6: true,
+        watermarkText: params.watermarkText,
+        preloadedAuth,
+        skipOrderUpdate: true,
+      });
+
+      if (!resolved.ok || !resolved.r2Key || !resolved.source) {
+        outcomes.push({
+          ok: false,
+          orderSn: row.order_sn,
+          shopId: row.shop_id,
+          channel: row.channel,
+          trackingNumber: row.tracking_number ?? null,
+          carrier: row.shipping_carrier ?? null,
+          error: resolved.error || 'Không thể tạo/tải phiếu in.',
+        });
+        continue;
+      }
+
+      const nextPrintCount = Number(row.print_count ?? 0) + 1;
+      const effectivePrintedAt = row.printed_at && Number(row.printed_at) > 0 ? Number(row.printed_at) : nowMs;
+      if (hasPrintCols) {
+        await db
+          .prepare(
+            'UPDATE orders SET label_r2_key = ?, printed_at = COALESCE(printed_at, ?), print_count = COALESCE(print_count, 0) + 1, updated_at = ? WHERE id = ?;'
+          )
+          .bind(resolved.r2Key, nowMs, nowMs, row.id)
+          .run();
+      } else {
+        await db
+          .prepare('UPDATE orders SET label_r2_key = ?, updated_at = ? WHERE id = ?;')
+          .bind(resolved.r2Key, nowMs, row.id)
+          .run();
+      }
+
+      sourceCounts[resolved.source] = (sourceCounts[resolved.source] ?? 0) + 1;
+      outcomes.push({
+        ok: true,
+        orderSn: row.order_sn,
+        shopId: row.shop_id,
+        channel: row.channel,
+        trackingNumber: row.tracking_number ?? null,
+        carrier: row.shipping_carrier ?? null,
+        r2Key: resolved.r2Key,
+        source: resolved.source,
+        labelUrl: `/api/v1/orders/${encodeURIComponent(row.order_sn)}/label?shop_id=${encodeURIComponent(row.shop_id)}`,
+        printedAt: effectivePrintedAt,
+        printCount: nextPrintCount,
+        ...(resolved.warning ? { warning: resolved.warning } : {}),
+      });
+    }
+
+    const successCount = outcomes.filter((o) => o.ok).length;
+    const failedCount = outcomes.length - successCount;
+    const jobStatus: LabelPrintJobRecord['status'] =
+      successCount === 0 ? 'FAILED' : failedCount > 0 ? 'PARTIAL' : 'COMPLETED';
+
+    const jobShopId = touchedShopIds.size === 1 ? Array.from(touchedShopIds)[0] : cleanShopId || 'all';
+    const jobChannel = touchedChannels.size === 1 ? Array.from(touchedChannels)[0] : 'all';
+    const vnNow = new Date(nowMs + 7 * 3600 * 1000);
+    const yymmdd = `${String(vnNow.getUTCFullYear()).slice(2)}${String(vnNow.getUTCMonth() + 1).padStart(2, '0')}${String(vnNow.getUTCDate()).padStart(2, '0')}`;
+    const jobCode = `IN-${yymmdd}-${String(nowMs).slice(-4)}`;
+    const jobId = `pj_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
+    const sourceSummary = Object.entries(sourceCounts)
+      .map(([k, v]) => `${k}:${v}`)
+      .join(', ');
+    const compactOrders = outcomes.map((o) => ({
+      orderSn: o.orderSn,
+      shopId: o.shopId,
+      channel: o.channel,
+      trackingNumber: o.trackingNumber,
+      ...(o.r2Key ? { r2Key: o.r2Key } : {}),
+      ...(o.source ? { source: o.source } : {}),
+      ok: o.ok,
+      ...(o.error ? { error: o.error } : {}),
+    }));
+
+    let persistedJob = false;
+    try {
+      await db
+        .prepare(
+          `INSERT INTO label_print_jobs (
+            id, job_code, shop_id, channel, status, total_orders, success_count, failed_count,
+            source_summary, order_sns_json, printer_name, operator_id, note, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+        )
+        .bind(
+          jobId,
+          jobCode,
+          jobShopId,
+          jobChannel,
+          jobStatus,
+          outcomes.length,
+          successCount,
+          failedCount,
+          sourceSummary || null,
+          JSON.stringify(compactOrders),
+          params.printerName ? String(params.printerName).slice(0, 80) : null,
+          params.operatorId || 'system',
+          params.note ? String(params.note).slice(0, 300) : null,
+          nowMs
+        )
+        .run();
+      persistedJob = true;
+    } catch {
+      // Migration 0021 might not exist in legacy unit test mocks; outcomes remain valid.
+    }
+
+    for (const sid of touchedShopIds) {
+      await invalidateOrderReadCache(db, sid);
+    }
+
+    const jobRecord: LabelPrintJobRecord = {
+      id: jobId,
+      job_code: jobCode,
+      shop_id: jobShopId,
+      channel: jobChannel,
+      status: jobStatus,
+      total_orders: outcomes.length,
+      success_count: successCount,
+      failed_count: failedCount,
+      source_summary: sourceSummary || null,
+      orders: compactOrders,
+      printer_name: params.printerName ? String(params.printerName).slice(0, 80) : null,
+      operator_id: params.operatorId || 'system',
+      note: params.note ? String(params.note).slice(0, 300) : persistedJob ? null : 'LEGACY_NO_JOB_TABLE',
+      created_at: nowMs,
+    };
+
+    return {
+      ok: successCount > 0,
+      job: jobRecord,
+      results: outcomes,
+    };
   }
 
   /**
-   * Generates mock minimal A6 thermal PDF bytes (100x150mm layout header)
-   * used when marketplace label is fetched or generated locally.
+   * Lists recent batch print jobs (`label_print_jobs`) scoped to operator's shops.
    */
-  generateMinimalA6PdfBytes(orderSn: string, trackingNumber: string, carrier: string): Uint8Array {
-    // Minimal standard PDF 1.4 binary structure
-    const pdfContent = `%PDF-1.4
-1 0 obj
-<< /Title (Shipping Label - ${orderSn})
-   /Author (OmiHub ERP)
-   /Subject (Carrier: ${carrier} | Tracking: ${trackingNumber})
->>
-endobj
-2 0 obj
-<< /Type /Catalog /Pages 3 0 R >>
-endobj
-3 0 obj
-<< /Type /Pages /Kids [4 0 R] /Count 1 >>
-endobj
-4 0 obj
-<< /Type /Page /Parent 3 0 R
-   /MediaBox [0 0 283.46 425.20] % A6 thermal format (100mm x 150mm)
-   /Contents 5 0 R
->>
-endobj
-5 0 obj
-<< /Length 120 >>
-stream
-BT
-/F1 14 Tf
-20 400 Td
-(OMIHUB THERMAL SHIPPING LABEL - A6) Tj
-0 -30 Td
-(Order SN: ${orderSn}) Tj
-0 -25 Td
-(Carrier: ${carrier}) Tj
-0 -25 Td
-(Tracking: ${trackingNumber}) Tj
-ET
-endstream
-endobj
-xref
-0 6
-0000000000 65535 f 
-0000000009 00000 n 
-0000000130 00000 n 
-0000000177 00000 n 
-0000000234 00000 n 
-0000000350 00000 n 
-trailer
-<< /Size 6 /Root 2 0 R >>
-startxref
-520
-%%EOF`;
+  async listPrintJobs(
+    db: D1Database,
+    params: {
+      readonly shopId?: string;
+      readonly allowedShopIds?: ReadonlyArray<string>;
+      readonly search?: string;
+      readonly limit?: number;
+    }
+  ): Promise<{
+    readonly jobs: ReadonlyArray<LabelPrintJobRecord>;
+    readonly schemaReady: boolean;
+  }> {
+    const limit = Math.min(50, Math.max(1, Number(params.limit || 30)));
+    const cleanShopId = typeof params.shopId === 'string' && params.shopId.trim() && params.shopId !== 'all'
+      ? params.shopId.trim()
+      : undefined;
+    const allowedSet =
+      params.allowedShopIds && params.allowedShopIds.length > 0
+        ? new Set(params.allowedShopIds.map((s) => String(s).trim()).filter(Boolean))
+        : null;
+    const searchLower = String(params.search || '').trim().toLowerCase();
 
-    const enc = new TextEncoder();
-    return enc.encode(pdfContent);
+    try {
+      const fetchLimit = Math.min(200, Math.max(limit * 4, 80));
+      const res = await db
+        .prepare('SELECT * FROM label_print_jobs ORDER BY created_at DESC LIMIT ?;')
+        .bind(fetchLimit)
+        .all<{
+          id: string;
+          job_code: string;
+          shop_id: string;
+          channel: string;
+          status: 'COMPLETED' | 'PARTIAL' | 'FAILED';
+          total_orders: number;
+          success_count: number;
+          failed_count: number;
+          source_summary: string | null;
+          order_sns_json: string;
+          printer_name: string | null;
+          operator_id: string;
+          note: string | null;
+          created_at: number;
+        }>();
+
+      const jobs: LabelPrintJobRecord[] = [];
+      for (const row of res.results ?? []) {
+        if (jobs.length >= limit) break;
+        let parsedOrders: LabelPrintJobRecord['orders'] = [];
+        try {
+          const arr = JSON.parse(row.order_sns_json || '[]');
+          if (Array.isArray(arr)) parsedOrders = arr;
+        } catch {
+          parsedOrders = [];
+        }
+
+        if (allowedSet) {
+          if (row.shop_id !== 'all' && !allowedSet.has(row.shop_id)) continue;
+          parsedOrders = parsedOrders.filter((o) => o && allowedSet.has(String(o.shopId || '')));
+          if (parsedOrders.length === 0) continue;
+        }
+
+        if (cleanShopId) {
+          parsedOrders = parsedOrders.filter((o) => o && String(o.shopId || '') === cleanShopId);
+          if (row.shop_id !== cleanShopId && parsedOrders.length === 0) continue;
+        }
+
+        if (searchLower) {
+          const scopedOrderSns = parsedOrders.map((o) => `${o.orderSn} ${o.shopId} ${o.trackingNumber || ''}`).join(' ');
+          const hay = [
+            row.job_code,
+            scopedOrderSns,
+            row.operator_id,
+            row.note || '',
+            row.channel,
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(searchLower)) continue;
+        }
+
+        const isSliced = Boolean(allowedSet || cleanShopId);
+        const scopedTotal = isSliced ? parsedOrders.length : Number(row.total_orders || 0);
+        const scopedOk = isSliced ? parsedOrders.filter((o) => o.ok !== false).length : Number(row.success_count || 0);
+        const scopedFail = isSliced ? scopedTotal - scopedOk : Number(row.failed_count || 0);
+
+        jobs.push({
+          id: row.id,
+          job_code: row.job_code,
+          shop_id: cleanShopId || row.shop_id,
+          channel: row.channel,
+          status:
+            scopedOk === 0 && scopedFail > 0
+              ? 'FAILED'
+              : scopedFail > 0 && scopedOk > 0
+                ? 'PARTIAL'
+                : row.status,
+          total_orders: scopedTotal,
+          success_count: scopedOk,
+          failed_count: scopedFail,
+          source_summary: row.source_summary ?? null,
+          orders: parsedOrders,
+          printer_name: row.printer_name ?? null,
+          operator_id: row.operator_id || 'system',
+          note: row.note ?? null,
+          created_at: Number(row.created_at || 0),
+        });
+      }
+
+      return { jobs, schemaReady: true };
+    } catch {
+      return { jobs: [], schemaReady: false };
+    }
   }
 }

@@ -803,6 +803,145 @@ input:checked + .watermark-slider:before {
   cursor: pointer;
 }
 
+.shv-ret-desk-card {
+  overflow-x: auto;
+}
+
 .shv-ret-mob-cards {
   display: none;
+}
+
+.shv-ord-label-badge {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #15803d;
+  background: #dcfce7;
+  border: 1px solid #bbf7d0;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.shv-prn-order-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.shv-prn-order-chip {
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: monospace;
+  cursor: pointer;
+}
+
+.shv-prn-order-chip:hover {
+  background: #dbeafe;
+}
+
+.shv-prn-order-chip.is-fail {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.shv-prn-more-txt {
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.shv-prn-src-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: #f1f5f9;
+  color: #334155;
+}
+
+.shv-prn-src-badge.is-market {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.shv-prn-src-badge.is-r2 {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.shv-prn-src-badge.is-a6,
+.shv-prn-src-badge.is-fallback {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.shv-prn-status {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.shv-prn-status.is-ok {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.shv-prn-status.is-partial {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.shv-prn-status.is-fail {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.shv-a6-viewer-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.shv-a6-tab-pill {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-family: monospace;
+  cursor: pointer;
+}
+
+.shv-a6-tab-pill.active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+.shv-a6-tab-pill.is-fail {
+  border-color: #fca5a5;
+  color: #b91c1c;
+}
+
+.shv-a6-viewer-status {
+  padding: 32px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: #475569;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
 }

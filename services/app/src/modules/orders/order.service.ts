@@ -68,6 +68,8 @@ export interface OrderEntity {
   readonly ship_by_date?: number | null;
   readonly internal_note?: string | null;
   readonly label_r2_key?: string | null;
+  readonly printed_at?: number | null;
+  readonly print_count?: number | null;
   readonly pack_proof_video_key?: string | null;
   readonly r2_payload_key?: string | null;
   readonly created_at: number;

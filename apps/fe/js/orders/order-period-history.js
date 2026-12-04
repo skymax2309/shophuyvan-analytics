@@ -344,6 +344,9 @@
             '<button type="button" class="period-btn" id="btn-period-returns">' +
               'Quản lý trả hàng <span class="period-badge" id="badge-returns-count">0</span>' +
             '</button>' +
+            '<button type="button" class="period-btn" id="btn-period-print-history">' +
+              'Lịch sử in đơn' +
+            '</button>' +
           '</div>' +
           '<button type="button" class="btn btn-outline" id="btn-toggle-monthly-archive" style="font-size:12px;">Lưu trữ >60 ngày</button>' +
         '</div>' +
@@ -373,6 +376,11 @@
       document.getElementById('btn-period-returns')?.addEventListener('click', function () {
         if (window.OmiHubReturnsManager && typeof window.OmiHubReturnsManager.openReturnsWorkspace === 'function') {
           window.OmiHubReturnsManager.openReturnsWorkspace();
+        }
+      });
+      document.getElementById('btn-period-print-history')?.addEventListener('click', function () {
+        if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.openPrintHistoryWorkspace === 'function') {
+          window.OmiHubPrintManager.openPrintHistoryWorkspace();
         }
       });
       document.getElementById('order-period-month-picker')?.addEventListener('change', function (ev) {
@@ -486,6 +494,9 @@
   async function selectPeriod(scope, monthValue) {
     if (window.OmiHubReturnsManager && typeof window.OmiHubReturnsManager.closeReturnsWorkspace === 'function') {
       window.OmiHubReturnsManager.closeReturnsWorkspace();
+    }
+    if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.closePrintHistoryWorkspace === 'function') {
+      window.OmiHubPrintManager.closePrintHistoryWorkspace();
     }
     ensureToolbarMounted();
     var reqSeq = ++activeState.requestSeq;
@@ -1575,7 +1586,13 @@
     var qtyHtml = Number(itemQty) > 1
       ? ('<span class="shv-ord-qty-hot">× ' + esc(itemQty) + '</span>')
       : ('× ' + esc(itemQty));
-    var hasLabelPdf = Boolean(order.label_r2_key && String(order.label_r2_key).trim()) || String(order.warehouse_status || '').toUpperCase() === 'DA_IN_DON';
+    var pm = window.OmiHubPrintManager;
+    var hasLabelPdf = (pm && typeof pm.hasOrderPrinted === 'function')
+      ? pm.hasOrderPrinted(order)
+      : (Boolean(order.label_r2_key && String(order.label_r2_key).trim()) || String(order.warehouse_status || '').toUpperCase() === 'DA_IN_DON');
+    var printCount = (pm && typeof pm.getOrderPrintCount === 'function')
+      ? pm.getOrderPrintCount(order)
+      : (hasLabelPdf ? 1 : 0);
     var thumbHtml = typeof window.renderSafeOrderThumbHtml === 'function'
       ? window.renderSafeOrderThumbHtml(firstItem && firstItem.image_url, 18)
       : '<span style="font-size:18px;"></span>';
@@ -1628,7 +1645,7 @@
           '<div class="shv-ord-badges">' +
             cls.statusBadge +
             '<span class="shv-ord-wh-badge">' + esc(whBadgeText) + '</span>' +
-            (hasLabelPdf ? '<span class="shv-ord-label-badge">Đã có phiếu</span>' : '') +
+            (hasLabelPdf ? '<span class="shv-ord-label-badge">Đã in' + (printCount > 1 ? (' (' + printCount + ')') : '') + '</span>' : '') +
           '</div>' +
           '<div class="shv-ord-logistics-line">' +
             trackingText + pkgHtml +
@@ -1654,7 +1671,8 @@
           '<button type="button" class="r35-btn r35-btn-sm shv-ord-btn-detail" data-mob-action="detail" data-ordersn="' + esc(orderId) + '">Chi tiết &amp; Tài chính</button>' +
           '<button type="button" class="r35-btn r35-btn-sm shv-order-note-btn" data-mob-action="note" data-ordersn="' + esc(orderId) + '">' + (order && order.internal_note ? 'Sửa ghi chú' : 'Ghi chú') + '</button>' +
           (cls.canPrepare ? '<button type="button" class="r35-btn r35-btn-sm r35-btn-primary shv-ord-btn-prep" data-mob-action="prepare" data-ordersn="' + esc(orderId) + '">Chuẩn bị</button>' : '') +
-          (canPrint ? '<button type="button" class="r35-btn r35-btn-sm shv-ord-btn-print" data-mob-action="print" data-ordersn="' + esc(orderId) + '">In</button>' : '') +
+          (canPrint ? '<button type="button" class="r35-btn r35-btn-sm shv-ord-btn-print" data-mob-action="print" data-ordersn="' + esc(orderId) + '">' + (hasLabelPdf ? 'In lại' : 'In') + '</button>' : '') +
+          (hasLabelPdf && order.label_r2_key ? '<button type="button" class="r35-btn r35-btn-sm" data-mob-action="view-label" data-ordersn="' + esc(orderId) + '" data-shopid="' + esc(order.shop_id || '') + '">Xem tem</button>' : '') +
         '</div>' +
       '</article>'
     );
@@ -2226,6 +2244,7 @@
           '<div class="shv-fin-sheet-body shv-fin-sheet-actions">' +
             '<button type="button" class="r35-btn r35-btn-primary" data-mob-action="act-prepare-batch">Chuẩn bị hàng loạt</button>' +
             '<button type="button" class="r35-btn" data-mob-action="act-print-label">In phiếu sàn (A6)</button>' +
+            '<button type="button" class="r35-btn" data-mob-action="open-print-history">Lịch sử in đơn</button>' +
             '<button type="button" class="r35-btn" data-mob-action="act-print-instant">In đơn hỏa tốc</button>' +
             '<button type="button" class="r35-btn" data-mob-action="act-view-items">Xem sản phẩm cần nhặt</button>' +
             '<button type="button" class="r35-btn" data-mob-action="act-assign-pick">Phân công nhặt hàng</button>' +
@@ -2244,6 +2263,9 @@
 
   function sync() {
     if (window.OmiHubReturnsManager && typeof window.OmiHubReturnsManager.isReturnsWorkspaceOpen === 'function' && window.OmiHubReturnsManager.isReturnsWorkspaceOpen()) {
+      return;
+    }
+    if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.isPrintHistoryOpen === 'function' && window.OmiHubPrintManager.isPrintHistoryOpen()) {
       return;
     }
     var root = ensureMountedRoot();
@@ -2700,6 +2722,21 @@
               } else {
                 window.OmiHubReturnsManager.openReturnsWorkspace();
               }
+            }
+            return;
+          case 'open-print-history':
+            closeActionsSheet();
+            if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.openPrintHistoryWorkspace === 'function') {
+              if (window.OmiHubPrintManager.isPrintHistoryOpen && window.OmiHubPrintManager.isPrintHistoryOpen()) {
+                window.OmiHubPrintManager.closePrintHistoryWorkspace();
+              } else {
+                window.OmiHubPrintManager.openPrintHistoryWorkspace();
+              }
+            }
+            return;
+          case 'view-label':
+            if (sn && window.OmiHubPrintManager && typeof window.OmiHubPrintManager.previewOrderLabel === 'function') {
+              window.OmiHubPrintManager.previewOrderLabel(sn, actionEl.getAttribute('data-shopid') || '');
             }
             return;
           case 'clear-search': {

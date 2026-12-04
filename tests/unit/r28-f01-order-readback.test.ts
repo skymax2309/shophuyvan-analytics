@@ -595,8 +595,10 @@ describe('R28-F01 Order Readback, Query Filtering & Anti-Duplicate Booking', () 
       'Server-gated shell part1 O19 must wire onclick="openModalOrderFilter()"'
     );
     assert.ok(
-      feJs.includes('id="print-out-of-scope-banner"') && feJs.includes('data-scope-status="OUT_OF_SCOPE_A6_PRINT"'),
-      'order-fulfillment.js must include #print-out-of-scope-banner with OUT_OF_SCOPE_A6_PRINT'
+      feJs.includes('id="print-live-core-banner"') &&
+        feJs.includes('data-scope-status="LIVE_CORE_A6_PRINT"') &&
+        !feJs.includes('OUT_OF_SCOPE_A6_PRINT'),
+      'order-fulfillment.js must mount live Core #print-live-core-banner (LIVE_CORE_A6_PRINT) with OUT_OF_SCOPE_A6_PRINT removed'
     );
     assert.ok(
       feJs.includes('id="modal-order-advanced-filter"'),
