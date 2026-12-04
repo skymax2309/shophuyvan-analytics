@@ -89,6 +89,7 @@ const {
   TIKTOK_SELLER_STOCK_SKU_LIST,
   TIKTOK_SELLER_ORDER_LIST,
   TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+  SELLER_CENTER_SYNC_BATCH_CAP,
   buildSellerCenterEndpointAttestation,
   resolveVerifiedSellerCenterOmsStatus,
 } = readmodelMod;
@@ -1637,8 +1638,8 @@ export function createTikTokLocalLauncher({
 
       if (cmd.type === 'SYNC_ORDERS') {
         const tabSession = await ensureOpenTab();
-        const maxPages = Math.min(3, Math.max(1, Number(cmd.maxPages || 2)));
-        const maxOrders = Math.min(50, Math.max(1, Number(cmd.limit || 20)));
+        const maxPages = Math.min(5, Math.max(1, Number(cmd.maxPages || 2)));
+        const maxOrders = Math.min(100, Math.max(1, Number(cmd.limit || 20)));
         let batch;
         try {
           batch = await readOrdersBounded({
@@ -1657,24 +1658,20 @@ export function createTikTokLocalLauncher({
           throw ordErr;
         }
         const orders = Array.isArray(batch?.orders) ? batch.orders : [];
-        const rawPage = {
+        const identity = batch?.identity || { sellerId: shopId, region: 'VN', shopName: null, isVisible: true };
+        const reportedTotal = Number.isFinite(Number(batch?.sellerReportedTotalCount))
+          ? Number(batch.sellerReportedTotalCount)
+          : orders.length;
+        const fullRawPage = {
           source: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
-          sellerId: batch?.identity?.sellerId || shopId,
+          sellerId: identity.sellerId || shopId,
           endpoint: TIKTOK_SELLER_ORDER_LIST,
-          totalCount: Number.isFinite(Number(batch?.sellerReportedTotalCount))
-            ? Number(batch.sellerReportedTotalCount)
-            : orders.length,
+          totalCount: reportedTotal,
           pageCount: orders.length,
           hasMore: Boolean(batch?.hasMore),
           nextCursorToken: null,
           orders,
         };
-        const orderAttestation = buildSellerCenterEndpointAttestation({
-          identity: batch?.identity || { sellerId: shopId, region: 'VN', shopName: null, isVisible: true },
-          page: rawPage,
-          verifiedAtEpochMs: Date.now(),
-          nonce: randomBytes(16).toString('hex'),
-        });
 
         const activeOrderIds = [];
         const seenActiveOrderIds = new Set();
@@ -1724,25 +1721,60 @@ export function createTikTokLocalLauncher({
           }
         }
 
-        const postData = await postOrdersBatchToCore({
-          shopId,
-          commandId: cmd.id,
-          rawPage,
-          sellerCenterEndpointAttestation: orderAttestation,
-          rawSellerCenterLogisticDetails,
-        });
-        registry.recordVerified(shopId, orderAttestation.maskedAccountIdentity);
-        lastAttestedByShopId.set(shopId, Date.now());
+        const chunkCap = Math.max(1, Math.min(50, Number(SELLER_CENTER_SYNC_BATCH_CAP) || 50));
+        const orderChunks = [];
+        if (orders.length === 0) {
+          orderChunks.push([]);
+        } else {
+          for (let i = 0; i < orders.length; i += chunkCap) {
+            orderChunks.push(orders.slice(i, i + chunkCap));
+          }
+        }
 
-        const syncedOrdersCount = Number(postData.syncedOrdersCount ?? 0);
-        const skippedUnchangedCount = Number(postData.skippedUnchangedCount ?? 0);
-        const verifiedOrdersCount = Number(postData.verifiedOrdersCount ?? orders.length);
-        const timelinesRefreshedCount = Number(postData.timelinesRefreshedCount ?? 0);
-        const timelinesUpdatedCount = Number(postData.timelinesUpdatedCount ?? 0);
+        let syncedOrdersCount = 0;
+        let skippedUnchangedCount = 0;
+        let verifiedOrdersCount = 0;
+        let timelinesRefreshedCount = 0;
+        let timelinesUpdatedCount = 0;
+
+        for (let chunkIdx = 0; chunkIdx < orderChunks.length; chunkIdx++) {
+          const chunk = orderChunks[chunkIdx];
+          const isLastChunk = chunkIdx === orderChunks.length - 1;
+          const chunkRawPage = {
+            source: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+            sellerId: fullRawPage.sellerId,
+            endpoint: TIKTOK_SELLER_ORDER_LIST,
+            totalCount: reportedTotal,
+            pageCount: chunk.length,
+            hasMore: isLastChunk ? Boolean(batch?.hasMore) : true,
+            nextCursorToken: null,
+            orders: chunk,
+          };
+          const chunkAttestation = buildSellerCenterEndpointAttestation({
+            identity,
+            page: chunkRawPage,
+            verifiedAtEpochMs: Date.now(),
+            nonce: randomBytes(16).toString('hex'),
+          });
+          const postData = await postOrdersBatchToCore({
+            shopId,
+            commandId: cmd.id,
+            rawPage: chunkRawPage,
+            sellerCenterEndpointAttestation: chunkAttestation,
+            rawSellerCenterLogisticDetails: chunkIdx === 0 ? rawSellerCenterLogisticDetails : [],
+          });
+          registry.recordVerified(shopId, chunkAttestation.maskedAccountIdentity);
+          lastAttestedByShopId.set(shopId, Date.now());
+          syncedOrdersCount += Number(postData.syncedOrdersCount ?? 0);
+          skippedUnchangedCount += Number(postData.skippedUnchangedCount ?? 0);
+          verifiedOrdersCount += Number(postData.verifiedOrdersCount ?? chunk.length);
+          timelinesRefreshedCount += Number(postData.timelinesRefreshedCount ?? 0);
+          timelinesUpdatedCount += Number(postData.timelinesUpdatedCount ?? 0);
+        }
 
         const completeAttestation = buildSellerCenterEndpointAttestation({
-          identity: batch?.identity || { sellerId: shopId, region: 'VN', shopName: null, isVisible: true },
-          page: rawPage,
+          identity,
+          page: fullRawPage,
           verifiedAtEpochMs: Date.now(),
           nonce: randomBytes(16).toString('hex'),
         });

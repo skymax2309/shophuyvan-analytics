@@ -625,8 +625,8 @@ export class TikTokRemoteQueueService {
     } else if (params.type === 'SYNC_ORDERS') {
       if (params.maxPages !== undefined) {
         const n = Number(params.maxPages);
-        if (!Number.isInteger(n) || n < 1 || n > 3) {
-          throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'maxPages for SYNC_ORDERS must be an integer between 1 and 3.');
+        if (!Number.isInteger(n) || n < 1 || n > 5) {
+          throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'maxPages for SYNC_ORDERS must be an integer between 1 and 5.');
         }
         cleanMaxPages = n;
       } else {
@@ -635,11 +635,21 @@ export class TikTokRemoteQueueService {
     }
 
     let cleanFinanceLimit: number | undefined;
-    if (params.type === 'SYNC_FINANCE' || params.type === 'SYNC_ORDERS') {
+    if (params.type === 'SYNC_FINANCE') {
       if (params.limit !== undefined) {
         const n = Number(params.limit);
         if (!Number.isInteger(n) || n < 1 || n > 50) {
           throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'limit must be an integer between 1 and 50.');
+        }
+        cleanFinanceLimit = n;
+      } else {
+        cleanFinanceLimit = 20;
+      }
+    } else if (params.type === 'SYNC_ORDERS') {
+      if (params.limit !== undefined) {
+        const n = Number(params.limit);
+        if (!Number.isInteger(n) || n < 1 || n > 100) {
+          throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'limit for SYNC_ORDERS must be an integer between 1 and 100.');
         }
         cleanFinanceLimit = n;
       } else {

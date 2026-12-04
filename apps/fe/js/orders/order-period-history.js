@@ -2513,8 +2513,8 @@
           shopId: shopId,
           type: 'SYNC_ORDERS',
           requestedFrom: 'orders_ui',
-          maxPages: 2,
-          limit: 30,
+          maxPages: 5,
+          limit: 100,
         },
       });
       if (!enqRes || !enqRes.ok || !enqRes.json || !enqRes.json.data || !enqRes.json.data.command || !enqRes.json.data.command.id) {

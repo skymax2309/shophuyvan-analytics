@@ -2054,11 +2054,16 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
       const observedBatchAttNonces: string[] = [];
       const observedCompleteAttNonces: string[] = [];
       let logisticErrorToThrow: { code: string; message: string } | null = null;
+      let customOrdersOverride: any[] | null = null;
+      let observedMaxPages = 0;
+      let observedMaxOrders = 0;
+      const observedBatchSizes: number[] = [];
       const syncProfilesRoot = mkdtempSync(path.join(os.tmpdir(), 'shv-dh2-orders-'));
       const launcherFetcher = async (url: string, init: any) => {
         const parsed = new URL(String(url));
         if (parsed.pathname === '/api/internal/tiktok-bridge/orders-batch' && typeof init?.body === 'string') {
           const parsedBody = JSON.parse(init.body);
+          observedBatchSizes.push(Array.isArray(parsedBody?.rawPage?.orders) ? parsedBody.rawPage.orders.length : 0);
           if (parsedBody?.sellerCenterEndpointAttestation?.nonce) {
             observedBatchAttNonces.push(parsedBody.sellerCenterEndpointAttestation.nonce);
           }
@@ -2096,27 +2101,39 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
           const a = makeSellerAttestation(shopId, 'Shop Huy Van');
           return { verified: true, sellerId: shopId, maskedAccountIdentity: a.maskedAccountIdentity, attestation: a.attestation };
         },
-        readOrdersBounded: async ({ expectedShopId }: any) => ({
-          identity: { sellerId: expectedShopId, region: 'VN', shopName: 'Shop Huy Van', isVisible: true },
-          sellerReportedTotalCount: 2,
-          hasMore: false,
-          orders: [
-            {
-              ...rawOrders[0],
-              orderId: '577112233445599001',
-              trackingNumbers: ['JT990001'],
-              deliveryPackages: [{ fulfillUnitId: 'fu_a', trackingNumber: 'JT990001', shippingCarrier: 'J&T Express', packageSubStatus: 15000 }],
-              packageIds: ['fu_a'],
-            },
-            {
-              ...rawOrders[0],
-              orderId: '577112233445599002',
-              trackingNumbers: ['JT990002'],
-              deliveryPackages: [{ fulfillUnitId: 'fu_b', trackingNumber: 'JT990002', shippingCarrier: 'J&T Express', packageSubStatus: 15000 }],
-              packageIds: ['fu_b'],
-            },
-          ],
-        }),
+        readOrdersBounded: async ({ expectedShopId, maxPages, maxOrders }: any) => {
+          observedMaxPages = maxPages;
+          observedMaxOrders = maxOrders;
+          if (customOrdersOverride) {
+            return {
+              identity: { sellerId: expectedShopId, region: 'VN', shopName: 'Shop Huy Van', isVisible: true },
+              sellerReportedTotalCount: customOrdersOverride.length,
+              hasMore: false,
+              orders: customOrdersOverride,
+            };
+          }
+          return {
+            identity: { sellerId: expectedShopId, region: 'VN', shopName: 'Shop Huy Van', isVisible: true },
+            sellerReportedTotalCount: 2,
+            hasMore: false,
+            orders: [
+              {
+                ...rawOrders[0],
+                orderId: '577112233445599001',
+                trackingNumbers: ['JT990001'],
+                deliveryPackages: [{ fulfillUnitId: 'fu_a', trackingNumber: 'JT990001', shippingCarrier: 'J&T Express', packageSubStatus: 15000 }],
+                packageIds: ['fu_a'],
+              },
+              {
+                ...rawOrders[0],
+                orderId: '577112233445599002',
+                trackingNumbers: ['JT990002'],
+                deliveryPackages: [{ fulfillUnitId: 'fu_b', trackingNumber: 'JT990002', shippingCarrier: 'J&T Express', packageSubStatus: 15000 }],
+                packageIds: ['fu_b'],
+              },
+            ],
+          };
+        },
         readLogisticDetailsBounded: async ({ orderIds }: any) => {
           observedLauncherDetailCalls.push([...orderIds]);
           if (logisticErrorToThrow) {
@@ -2180,6 +2197,39 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
         assert.equal(observedBatchAttNonces.length, 1);
         assert.equal(observedCompleteAttNonces.length, 1);
         assert.notEqual(observedBatchAttNonces[0], observedCompleteAttNonces[0], '/commands/complete must use a distinct nonce from /orders-batch');
+
+        // T2: Full 5-page / 100-limit chunked SYNC_ORDERS + 101:1:111 READY_TO_SHIP ingestion
+        customOrdersOverride = Array.from({ length: 65 }, (_, idx) => ({
+          ...rawOrders[0],
+          orderId: `57711223344660${String(idx + 1).padStart(4, '0')}`,
+          shipByTimeRaw: '1796489999',
+          lineStatuses: [{ orderLineId: `L_${idx}`, mainOrderStatus: 101, mainSubOrderStatus: 1, skuDisplayStatus: 111 }],
+          trackingNumbers: [],
+          deliveryPackages: [{ fulfillUnitId: `fu_rts_${idx}`, trackingNumber: null, shippingCarrier: 'J&T Express', packageSubStatus: 11000 }],
+          packageIds: [],
+        }));
+        const enqBulk101 = (await (
+          await app.fetch(
+            new Request('https://omihub.test/api/v1/channels/tiktok/bridge/commands', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${opJwt}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ shopId: SHOP_ID, type: 'SYNC_ORDERS', maxPages: 5, limit: 100 }),
+            }),
+            env
+          )
+        ).json()) as any;
+        assert.equal(enqBulk101.success, true);
+        observedBatchSizes.length = 0;
+        observedBatchAttNonces.length = 0;
+        const tickBulk = await syncLauncher.runRemotePollerTick();
+        assert.equal(tickBulk.processed, 1);
+        assert.equal(observedMaxPages, 5);
+        assert.equal(observedMaxOrders, 100);
+        assert.deepEqual(observedBatchSizes, [50, 15], 'Orders >50 must chunk cleanly into <=50 attested batches');
+        assert.equal(new Set(observedBatchAttNonces).size, 2, 'Each chunked batch must sign a fresh attestation nonce');
+        const rtsRowCount = raw.prepare(`SELECT COUNT(*) AS c FROM orders WHERE shop_id = ? AND status = 'READY_TO_SHIP' AND ship_by_date = 1796489999000`).get(SHOP_ID) as any;
+        assert.equal(Number(rtsRowCount?.c ?? 0), 65);
+        customOrdersOverride = null;
 
         // Verify SELLER_IDENTITY_MISMATCH and LOGIN_REDIRECT propagate -> REAUTH_REQUIRED (never swallowed as COMPLETED/FAILED)
         for (const errCase of [

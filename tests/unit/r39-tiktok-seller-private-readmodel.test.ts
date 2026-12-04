@@ -263,6 +263,38 @@ describe('R39 TikTok authenticated Seller Center private response contract, read
     assert.equal(unverified101.omsStatus, null);
     assert.equal(unverified101.reason, 'PROVIDER_STATUS_UNVERIFIED');
 
+    // T2: Live-verified 101 tuples (101:1:111 READY_TO_SHIP, 101:2:112 / 101:202:115 PROCESSED)
+    const rts = resolveVerifiedSellerCenterOmsStatus({
+      lineStatuses: [{ orderLineId: 'L1', mainOrderStatus: 101, mainSubOrderStatus: 1, skuDisplayStatus: 111 }],
+    });
+    assert.equal(rts.verified, true);
+    assert.equal(rts.omsStatus, 'READY_TO_SHIP');
+    assert.equal(rts.tupleKey, '101:1:111');
+
+    const atp = resolveVerifiedSellerCenterOmsStatus({
+      lineStatuses: [{ orderLineId: 'L1', mainOrderStatus: 101, mainSubOrderStatus: 2, skuDisplayStatus: 112 }],
+    });
+    assert.equal(atp.verified, true);
+    assert.equal(atp.omsStatus, 'PROCESSED');
+
+    const atpV2 = resolveVerifiedSellerCenterOmsStatus({
+      lineStatuses: [{ orderLineId: 'L1', mainOrderStatus: 101, mainSubOrderStatus: 202, skuDisplayStatus: 115 }],
+    });
+    assert.equal(atpV2.verified, true);
+    assert.equal(atpV2.omsStatus, 'PROCESSED');
+
+    // Verify latest_tts_time maps through parseSellerCenterOrderPage -> shipByDate
+    const rawRts = sourceOrder() as any;
+    rawRts.main_order_id = 'TT-RTS-101-SLA';
+    rawRts.trade_order_module.latest_tts_time = '1796489999';
+    rawRts.order_status_module = [{ order_line_id: 'L1', main_order_status: 101, main_sub_order_status: 1, sku_display_status: 111 }];
+    rawRts.sku_module[0].quantity = 1;
+    rawRts.sku_module[0].sku_total_price = { price_val: '12345', currency: 'VND' };
+    const rtsMapped = mapSellerCenterPageToVerifiedCoreOrders(parseSellerCenterOrderPage(payload([rawRts]), sellerId, [sellerId]), sellerId);
+    assert.equal(rtsMapped.verifiedOrders.length, 1);
+    assert.equal(rtsMapped.verifiedOrders[0].status, 'READY_TO_SHIP');
+    assert.equal(rtsMapped.verifiedOrders[0].shipByDate, 1796489999 * 1000);
+
     // Mixed multi-line statuses MUST fail closed
     const mixed = resolveVerifiedSellerCenterOmsStatus({
       lineStatuses: [

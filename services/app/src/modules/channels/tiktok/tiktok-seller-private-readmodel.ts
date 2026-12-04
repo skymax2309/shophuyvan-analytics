@@ -769,7 +769,10 @@ export function parseSellerCenterOrderPage(
       optionalText(firstFulfillment?.tts_sla_time) ??
       optionalText(firstFulfillment?.fulfillment_sla_time) ??
       optionalText(trade?.rts_sla_time) ??
+      optionalText(trade?.latest_tts_time) ??
+      optionalText(trade?.latest_rts_time) ??
       optionalText(trade?.fulfillment_sla_time) ??
+      optionalText(trade?.close_sla_time) ??
       null;
     orders.push({
       orderId,
@@ -804,6 +807,8 @@ export function parseSellerCenterOrderPage(
 }
 
 export type VerifiedSellerCenterOmsStatus =
+  | 'READY_TO_SHIP'
+  | 'PROCESSED'
   | 'SHIPPED'
   | 'DELIVERED'
   | 'COMPLETED'
@@ -877,6 +882,42 @@ export const PROVIDER_STATUS_MAPPING_EVIDENCE: readonly ProviderStatusMappingRul
     coreOmsStatus: 'CANCELLED',
     verified: true,
     provenance: 'LIVE_PER_ORDER_MATCH_20261123: 587***7717, 587***0687, 587***0958, 587***0508, 587***0159',
+  },
+  {
+    tupleKey: '101:1:111',
+    mainOrderStatus: 101,
+    mainSubOrderStatus: 1,
+    skuDisplayStatus: 111,
+    fulfillmentStatusV2: 11000,
+    packageSubStatus: 11000,
+    providerUiLabel: 'Chờ lấy hàng',
+    coreOmsStatus: 'READY_TO_SHIP',
+    verified: true,
+    provenance: 'LIVE_PER_ORDER_MATCH_20261204: 587575103102682211, 587572358630507695 (Seller Center AWAITING_SHIPMENT)',
+  },
+  {
+    tupleKey: '101:2:112',
+    mainOrderStatus: 101,
+    mainSubOrderStatus: 2,
+    skuDisplayStatus: 112,
+    fulfillmentStatusV2: 11000,
+    packageSubStatus: 11000,
+    providerUiLabel: 'Chờ bàn giao',
+    coreOmsStatus: 'PROCESSED',
+    verified: true,
+    provenance: 'LIVE_BUNDLE_ENUM_MATCH_20261204: jhdstk79.js MAIN_ORDER_SUB_ATP=2, SKU_DISPLAY_STATUS_AWAITING_COLLECTION=112',
+  },
+  {
+    tupleKey: '101:202:115',
+    mainOrderStatus: 101,
+    mainSubOrderStatus: 202,
+    skuDisplayStatus: 115,
+    fulfillmentStatusV2: 11000,
+    packageSubStatus: 11000,
+    providerUiLabel: 'Chờ bàn giao',
+    coreOmsStatus: 'PROCESSED',
+    verified: true,
+    provenance: 'LIVE_BUNDLE_ENUM_MATCH_20261204: jhdstk79.js MAIN_ORDER_SUB_AWAITING_COLLECTION_V2=202, SKU_DISPLAY_STATUS_AWAITING_COLLECTION_V2=115',
   },
   {
     tupleKey: '101:*:*',
@@ -995,6 +1036,7 @@ export interface VerifiedCoreIngestOrder {
   readonly paymentMethod?: string;
   readonly paymentMethodRaw?: string;
   readonly paymentStatus?: CanonicalPaymentStatus;
+  readonly shipByDate?: number;
   readonly providerCreatedAt: number;
   readonly providerEventTimestamp: number;
   readonly lineStatuses: readonly SellerCenterLineStatus[];
@@ -1133,6 +1175,8 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
       orderStatus: resolved.omsStatus,
     });
 
+    const shipByDateMs = parseAuthoritativeProviderTimestampMs(order.shipByTimeRaw);
+
     verifiedOrders.push({
       orderSn: order.orderId,
       shopId: page.sellerId,
@@ -1147,6 +1191,7 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
       ...(payment.paymentMethod ? { paymentMethod: payment.paymentMethod } : {}),
       ...(payment.paymentMethodRaw ? { paymentMethodRaw: payment.paymentMethodRaw } : {}),
       ...(payment.paymentStatus ? { paymentStatus: payment.paymentStatus } : {}),
+      ...(shipByDateMs !== null ? { shipByDate: shipByDateMs } : {}),
       providerCreatedAt: createdAtMs,
       providerEventTimestamp: normalizedEventTs,
       lineStatuses: order.lineStatuses,
