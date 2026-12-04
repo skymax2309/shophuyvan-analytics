@@ -45,14 +45,19 @@ describe('R26 Behavioral Fulfillment E2E & Anti-Mock Verification', () => {
     );
   });
 
-  it('TC-R26-04: confirmBatchPrepareOrders requires explicit single selection (rejects 0 or >1 selected)', () => {
+  it('TC-R26-04: confirmBatchPrepareOrders requires explicit selection (rejects 0) and delegates grouped batch prepare to OmiHubWarehouseOps', () => {
+    const whSrc = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-warehouse-ops.js'),
+      'utf8'
+    );
     assert.ok(
-      moduleJs.includes('selected.length === 0'),
+      moduleJs.includes('selected.length === 0') && whSrc.includes('selected.length === 0'),
       'Must check if no orders are selected'
     );
     assert.ok(
-      moduleJs.includes('selected.length > 1'),
-      'Must restrict to single order per batch preparation in R26'
+      moduleJs.includes('OmiHubWarehouseOps.confirmBatchPrepareOrders') &&
+        whSrc.includes('/api/v1/orders/arrange-shipment'),
+      'Must delegate grouped multi-order batch preparation to OmiHubWarehouseOps'
     );
     assert.ok(
       !moduleJs.includes("document.querySelector('tr[data-substatus=\"chua-xu-ly\"]')"),

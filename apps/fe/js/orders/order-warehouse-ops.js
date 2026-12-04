@@ -523,15 +523,31 @@
     return wrap;
   }
 
-  function openCreateHandoverModal() {
+  function openCreateHandoverModal(overrideOrderSns) {
     var modal = ensureHandoverCreateModalMounted();
-    var selected = getSelectedOrderPool();
-    if (selected.length === 0 && window.__OMIHUB_LIVE_STATE__ && Array.isArray(window.__OMIHUB_LIVE_STATE__.orders)) {
-      selected = window.__OMIHUB_LIVE_STATE__.orders.filter(function (o) {
-        return o && o.tracking_number && !/^(N\/A|CHUA|NONE|-)/i.test(o.tracking_number) && String(o.status || '').toUpperCase() !== 'CANCELLED';
-      }).slice(0, 10);
+    var overrideList = Array.isArray(overrideOrderSns)
+      ? overrideOrderSns.map(function (s) { return String(s || '').trim(); }).filter(Boolean)
+      : [];
+    var pool = (window.__OMIHUB_LIVE_STATE__ && Array.isArray(window.__OMIHUB_LIVE_STATE__.orders))
+      ? window.__OMIHUB_LIVE_STATE__.orders
+      : [];
+    var selected = [];
+    if (overrideList.length > 0) {
+      var overrideSet = new Set(overrideList);
+      selected = pool.filter(function (o) {
+        return o && (overrideSet.has(o.order_sn) || (o.tracking_number && overrideSet.has(o.tracking_number)));
+      });
+    } else {
+      selected = getSelectedOrderPool();
+      if (selected.length === 0 && pool.length > 0) {
+        selected = pool.filter(function (o) {
+          return o && o.tracking_number && !/^(N\/A|CHUA|NONE|-)/i.test(o.tracking_number) && String(o.status || '').toUpperCase() !== 'CANCELLED';
+        }).slice(0, 10);
+      }
     }
-    var sns = selected.map(function (o) { return o.order_sn; }).filter(Boolean);
+    var sns = overrideList.length > 0
+      ? (selected.length > 0 ? Array.from(new Set(selected.map(function (o) { return o.order_sn; }).filter(Boolean))) : overrideList)
+      : selected.map(function (o) { return o.order_sn; }).filter(Boolean);
     var firstCarrier = (selected.find(function (o) { return o && o.shipping_carrier; }) || {}).shipping_carrier || 'SPX Express';
     var cntEl = document.getElementById('shv-ho-order-count');
     var carrierInp = document.getElementById('shv-ho-carrier-input');
@@ -778,6 +794,295 @@
     }
   }
 
+  var batchPrepareInFlight = false;
+  var batchPackInFlight = false;
+
+  function checkOrderIncompleteBasic(order) {
+    if (typeof window.isOrderIncomplete === 'function') {
+      return Boolean(window.isOrderIncomplete(order)?.incomplete);
+    }
+    if (!order || typeof order !== 'object') return true;
+    var items = Array.isArray(order.items) ? order.items : [];
+    var st = String(order.status || '').trim().toUpperCase();
+    return items.length === 0 || !st || st === 'PENDING_SOURCE_VERIFICATION' || st === 'UNVERIFIED';
+  }
+
+  function refreshOrderViewsAfterBatchMutation() {
+    var pool = (window.__OMIHUB_LIVE_STATE__ && Array.isArray(window.__OMIHUB_LIVE_STATE__.orders))
+      ? window.__OMIHUB_LIVE_STATE__.orders
+      : [];
+    if (typeof window.renderOrdersTable === 'function') {
+      window.renderOrdersTable(pool);
+    } else if (typeof window.renderOrdersRows === 'function') {
+      window.renderOrdersRows(pool);
+    }
+    if (typeof window.updateOrderTabCounters === 'function') {
+      window.updateOrderTabCounters(pool);
+    }
+    if (window.OmiHubOrdersMobile && typeof window.OmiHubOrdersMobile.sync === 'function') {
+      window.OmiHubOrdersMobile.sync();
+    }
+  }
+
+  async function confirmBatchPrepareOrders(selectedOrders) {
+    var reqFn = requester();
+    var selected = Array.isArray(selectedOrders) ? selectedOrders : [];
+    if (typeof window.closeModal === 'function') window.closeModal('modal-prepare-orders');
+
+    if (selected.length === 0) {
+      if (typeof window.showToast === 'function') window.showToast('Vui lòng chọn ít nhất 1 đơn hàng để chuẩn bị.');
+      return null;
+    }
+    if (!reqFn) {
+      if (typeof window.showToast === 'function') window.showToast('API Client OmiHub chưa được khởi tạo.');
+      return null;
+    }
+    if (batchPrepareInFlight) {
+      if (typeof window.showToast === 'function') window.showToast('Đang thực hiện chuẩn bị hàng loạt, vui lòng đợi...');
+      return null;
+    }
+
+    var excludePreorder = Boolean(document.getElementById('prep-opt-preorder')?.checked);
+    var singleItemOnly = Boolean(document.getElementById('prep-opt-single')?.checked);
+    var nowMs = Date.now();
+    var skipped = [];
+    var groupMap = new Map();
+
+    for (var i = 0; i < selected.length; i++) {
+      var ord = selected[i];
+      if (!ord || !ord.order_sn) continue;
+      var sn = String(ord.order_sn).trim();
+      var shopId = String(ord.shop_id || ord.shopId || '').trim();
+      var channelId = String(ord.channel || ord.channelId || '').trim().toLowerCase();
+
+      if (!shopId || !channelId) {
+        skipped.push({ orderSn: sn, reason: 'Thiếu Shop ID hoặc Sàn TMĐT' });
+        continue;
+      }
+      if (checkOrderIncompleteBasic(ord)) {
+        skipped.push({ orderSn: sn, reason: 'Chưa đủ dữ liệu đối soát' });
+        continue;
+      }
+      var trk = ord.tracking_number ? String(ord.tracking_number).trim() : '';
+      var hasGenuineTrack = Boolean(trk && !/^OFG/i.test(trk) && trk !== 'MVD_OK');
+      var whUpper = String(ord.warehouse_status || '').toUpperCase();
+      var mktUpper = String(ord.status || '').toUpperCase();
+      if (['CANCELLED', 'CANCELED', 'IN_CANCEL', 'UNPAID', 'RETURNED', 'REFUNDED', 'COMPLETED', 'SHIPPED', 'DELIVERED'].indexOf(mktUpper) >= 0) {
+        skipped.push({ orderSn: sn, reason: 'Trạng thái đơn (' + mktUpper + ') không thể chuẩn bị' });
+        continue;
+      }
+      if (hasGenuineTrack || (whUpper && whUpper !== 'CHO_XAC_NHAN')) {
+        skipped.push({ orderSn: sn, reason: 'Đã có MVĐ hoặc đã qua bước chuẩn bị' });
+        continue;
+      }
+      if (excludePreorder && (ord.is_preorder === true || ord.pre_order === true || (Number(ord.ship_by_date || 0) > nowMs + 5 * 86400 * 1000))) {
+        skipped.push({ orderSn: sn, reason: 'Bỏ qua đơn Đặt trước (Pre-order)' });
+        continue;
+      }
+      if (singleItemOnly) {
+        var items = Array.isArray(ord.items) ? ord.items : [];
+        var qtySum = items.reduce(function (acc, it) { return acc + Number(it && it.quantity ? it.quantity : 1); }, 0);
+        if (items.length > 1 || qtySum > 1) {
+          skipped.push({ orderSn: sn, reason: 'Bỏ qua đơn nhiều hơn 1 sản phẩm' });
+          continue;
+        }
+      }
+
+      var gk = shopId + '::' + channelId;
+      if (!groupMap.has(gk)) groupMap.set(gk, { shopId: shopId, channelId: channelId, orderSns: [] });
+      groupMap.get(gk).orderSns.push(sn);
+    }
+
+    var groups = Array.from(groupMap.values());
+    var eligibleTotal = groups.reduce(function (s, g) { return s + g.orderSns.length; }, 0);
+    if (eligibleTotal === 0) {
+      var skipHint = skipped[0] ? (' (' + skipped[0].reason + ')') : '';
+      if (typeof window.showToast === 'function') {
+        window.showToast('Không có đơn hợp lệ để chuẩn bị hàng' + skipHint, 3500);
+      }
+      return { succeeded: [], failed: [], skipped: skipped };
+    }
+
+    batchPrepareInFlight = true;
+    var allSucceeded = [];
+    var allFailed = [];
+    if (typeof window.showToast === 'function') {
+      window.showToast('Đang gọi API sàn chuẩn bị ' + eligibleTotal + ' đơn (' + groups.length + ' gian hàng)...', 2600);
+    }
+
+    try {
+      for (var gIdx = 0; gIdx < groups.length; gIdx++) {
+        var grp = groups[gIdx];
+        for (var offset = 0; offset < grp.orderSns.length; offset += 25) {
+          var chunk = grp.orderSns.slice(offset, offset + 25);
+          var res = await reqFn('POST', '/api/v1/orders/arrange-shipment', {
+            body: { shopId: grp.shopId, channelId: grp.channelId, orderSns: chunk },
+          });
+          if (res && res.ok && res.json && res.json.success && res.json.data) {
+            var succ = Array.isArray(res.json.data.succeeded) ? res.json.data.succeeded : [];
+            var fail = Array.isArray(res.json.data.failed) ? res.json.data.failed : [];
+            succ.forEach(function (it) { allSucceeded.push({ ...it, shopId: grp.shopId }); });
+            fail.forEach(function (it) { allFailed.push(it); });
+          } else {
+            var errMsg = (res && res.json && res.json.error && res.json.error.message) || 'Lỗi gọi API chuẩn bị hàng';
+            chunk.forEach(function (sn) { allFailed.push({ orderSn: sn, reason: errMsg }); });
+          }
+        }
+      }
+
+      if (allSucceeded.length > 0 && window.__OMIHUB_LIVE_STATE__ && Array.isArray(window.__OMIHUB_LIVE_STATE__.orders)) {
+        var succByKey = new Map();
+        allSucceeded.forEach(function (s) { succByKey.set(String(s.orderSn || '') + '::' + String(s.shopId || ''), s); });
+        window.__OMIHUB_LIVE_STATE__.orders.forEach(function (o) {
+          if (!o) return;
+          var hit = succByKey.get(String(o.order_sn || '') + '::' + String(o.shop_id || o.shopId || ''));
+          if (!hit) return;
+          if (hit.trackingNumber) o.tracking_number = hit.trackingNumber;
+          if (hit.carrier) o.shipping_carrier = hit.carrier;
+          o.warehouse_status = 'CHO_IN_DON';
+        });
+        refreshOrderViewsAfterBatchMutation();
+      }
+
+      if (typeof window.showToast === 'function') {
+        window.showToast(
+          'Chuẩn bị hàng loạt: ' + allSucceeded.length + ' thành công' +
+          (allFailed.length > 0 ? ', ' + allFailed.length + ' lỗi' : '') +
+          (skipped.length > 0 ? ', ' + skipped.length + ' bỏ qua' : ''),
+          4200
+        );
+      }
+      return { succeeded: allSucceeded, failed: allFailed, skipped: skipped };
+    } finally {
+      batchPrepareInFlight = false;
+    }
+  }
+
+  function resolveBatchPackActiveTab() {
+    var activeBtn = document.querySelector('#drawer-batch-packing .batch-tab-btn.active');
+    if (activeBtn && activeBtn.id === 'batch-tab-tao-phieu') return 'tao-phieu';
+    if (activeBtn && activeBtn.id === 'batch-tab-hoan-hang') return 'hoan-hang';
+    return 'dong-goi';
+  }
+
+  function renderBatchPackResultBox(html) {
+    var box = document.getElementById('shv-batch-pack-result');
+    var drawerBody = document.querySelector('#drawer-batch-packing textarea#batch-pack-textarea')?.closest('div');
+    if (!box && drawerBody && drawerBody.parentElement) {
+      box = document.createElement('div');
+      box.id = 'shv-batch-pack-result';
+      box.style.cssText = 'margin-top:12px; padding:10px 12px; border-radius:8px; font-size:12px; border:1px solid #cbd5e1; background:#f8fafc;';
+      drawerBody.parentElement.appendChild(box);
+    }
+    if (box) {
+      box.style.display = html ? 'block' : 'none';
+      box.innerHTML = html || '';
+    }
+  }
+
+  function getActiveShopFilterSafe() {
+    var sel = document.getElementById('filter-shop-select');
+    var v = sel ? String(sel.value || '').trim() : '';
+    if (!v && window.activeGlobalShopId) {
+      v = String(window.activeGlobalShopId).trim();
+    }
+    return v && v !== 'all' ? v : undefined;
+  }
+
+  function resolveCodesToOrderSns(codes) {
+    var pool = (window.__OMIHUB_LIVE_STATE__ && Array.isArray(window.__OMIHUB_LIVE_STATE__.orders))
+      ? window.__OMIHUB_LIVE_STATE__.orders
+      : [];
+    var resolved = [];
+    codes.forEach(function (c) {
+      var found = pool.find(function (o) {
+        return o && (o.order_sn === c || (o.tracking_number && String(o.tracking_number).trim() === c));
+      });
+      if (found && found.order_sn) resolved.push(String(found.order_sn));
+      else if (c) resolved.push(String(c));
+    });
+    return Array.from(new Set(resolved));
+  }
+
+  async function executeBatchPacking(options) {
+    var opts = options || {};
+    var tab = opts.tab || resolveBatchPackActiveTab();
+    var ta = document.getElementById('batch-pack-textarea');
+    var rawText = opts.codesText !== undefined ? String(opts.codesText) : (ta ? String(ta.value || '') : '');
+    var codes = Array.from(new Set(rawText.split(/[\r\n,;]+/).map(function (s) { return s.trim(); }).filter(Boolean)));
+
+    if (tab === 'tao-phieu') {
+      if (typeof window.closeDrawerBatchPacking === 'function') window.closeDrawerBatchPacking();
+      var resolvedSns = resolveCodesToOrderSns(codes);
+      openCreateHandoverModal(resolvedSns);
+      return { mode: 'tao-phieu', codes: codes, orderSns: resolvedSns };
+    }
+    if (tab === 'hoan-hang') {
+      if (typeof window.closeDrawerBatchPacking === 'function') window.closeDrawerBatchPacking();
+      if (window.OmiHubReturnsManager && typeof window.OmiHubReturnsManager.openReturnsWorkspace === 'function') {
+        window.OmiHubReturnsManager.openReturnsWorkspace();
+      } else if (typeof window.showToast === 'function') {
+        window.showToast('Mở Quản lý trả hàng để đối soát đơn hoàn.', 2800);
+      }
+      return { mode: 'hoan-hang', codes: codes };
+    }
+
+    if (codes.length === 0) {
+      if (typeof window.showToast === 'function') window.showToast('Vui lòng nhập hoặc chọn ít nhất 1 mã đơn / MVĐ.');
+      return null;
+    }
+    var reqFn = requester();
+    if (!reqFn) {
+      if (typeof window.showToast === 'function') window.showToast('API Client OmiHub chưa sẵn sàng.');
+      return null;
+    }
+    if (batchPackInFlight) return null;
+
+    batchPackInFlight = true;
+    try {
+      var shopId = getActiveShopFilterSafe();
+      var res = await reqFn('POST', '/api/v1/orders/batch-pack', {
+        body: { codes: codes, ...(shopId ? { shopId: shopId } : {}) },
+      });
+      if (!res || !res.ok || !res.json || !res.json.success) {
+        var msg = (res && res.json && res.json.error && res.json.error.message) || 'Không thể xử lý đóng gói hàng loạt.';
+        renderBatchPackResultBox('<span style="color:#dc2626; font-weight:700;">' + esc(msg) + '</span>');
+        if (typeof window.showToast === 'function') window.showToast(msg, 3500);
+        return null;
+      }
+
+      var data = res.json.data || {};
+      var succ = Array.isArray(data.succeeded) ? data.succeeded : [];
+      var already = Array.isArray(data.alreadyPacked) ? data.alreadyPacked : [];
+      var fail = Array.isArray(data.failed) ? data.failed : [];
+
+      if ((succ.length > 0 || already.length > 0) && window.__OMIHUB_LIVE_STATE__ && Array.isArray(window.__OMIHUB_LIVE_STATE__.orders)) {
+        var packedMap = new Map();
+        succ.concat(already).forEach(function (it) { packedMap.set(String(it.orderSn || '') + '::' + String(it.shopId || ''), true); });
+        window.__OMIHUB_LIVE_STATE__.orders.forEach(function (o) {
+          if (o && packedMap.get(String(o.order_sn || '') + '::' + String(o.shop_id || o.shopId || ''))) {
+            o.warehouse_status = 'DA_DONG_GOI';
+          }
+        });
+        refreshOrderViewsAfterBatchMutation();
+      }
+
+      var failHtml = fail.length > 0
+        ? '<div style="margin-top:6px; color:#b91c1c;">Lỗi/Bỏ qua (' + fail.length + '): ' + fail.slice(0, 5).map(function (f) { return esc(f.code) + ' (' + esc(f.reason) + ')'; }).join(', ') + '</div>'
+        : '';
+      renderBatchPackResultBox(
+        '<div style="font-weight:700; color:#15803d;">Đã đóng gói ' + succ.length + ' đơn' +
+        (already.length > 0 ? ' · ' + already.length + ' đã đóng gói trước đó' : '') + '</div>' + failHtml
+      );
+      if (typeof window.showToast === 'function') {
+        window.showToast('Đóng gói hàng loạt: ' + succ.length + ' đơn chuyển sang Đã đóng gói' + (already.length ? ' (+' + already.length + ' sẵn sàng)' : ''), 3800);
+      }
+      return data;
+    } finally {
+      batchPackInFlight = false;
+    }
+  }
+
   window.OmiHubWarehouseOps = {
     openWarehouseWorkspace: openWarehouseWorkspace,
     closeWarehouseWorkspace: closeWarehouseWorkspace,
@@ -786,5 +1091,8 @@
     openCreateHandoverModal: openCreateHandoverModal,
     openPickDetailModal: openPickDetailModal,
     openHandoverPdf: openHandoverPdf,
+    confirmBatchPrepareOrders: confirmBatchPrepareOrders,
+    executeBatchPacking: executeBatchPacking,
+    resetBatchPackFeedback: function () { renderBatchPackResultBox(''); },
   };
 })(window, document);

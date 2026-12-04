@@ -441,26 +441,18 @@
     }
   }
 
-  // 4. CONTROLLED BATCH PREPARATION (STRICT: EXACTLY ONE ORDER PER REQUEST)
+  // 4. CONTROLLED BATCH PREPARATION (DELEGATED TO OMIHUB WAREHOUSE OPS MULTI-GROUP ENGINE)
   function confirmBatchPrepareOrders() {
-    window.closeModal('modal-prepare-orders');
     const selected = getSelectedOrders();
-
+    if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.confirmBatchPrepareOrders === 'function') {
+      return window.OmiHubWarehouseOps.confirmBatchPrepareOrders(selected);
+    }
+    window.closeModal('modal-prepare-orders');
     if (selected.length === 0) {
-      window.showToast('Vui lòng chọn một đơn hàng cụ thể trong bảng để chuẩn bị hàng.');
+      window.showToast('Vui lòng chọn ít nhất 1 đơn hàng để chuẩn bị.');
       return;
     }
-
-    if (selected.length > 1) {
-      window.showToast('Vui lòng chọn đúng một đơn hàng để chuẩn bị trong lượt này (chuẩn bị từng đơn an toàn).');
-      return;
-    }
-
-    const targetOrder = selected[0];
-    const row = document.querySelector(`tr[data-ordersn="${targetOrder.order_sn}"]`);
-    const btn = row?.querySelector('button.btn-primary');
-    window.showToast(`Đang gọi API sàn để chuẩn bị đơn #${escapeHtml(targetOrder.order_sn)}...`);
-    singlePrepareOrder(targetOrder.order_sn, btn);
+    singlePrepareOrder(selected[0].order_sn, null);
   }
 
   // 5. PRINT SHIPPING LABELS (CONNECTED TO OMIHUB CLOUD CORE & R2)
@@ -1409,6 +1401,9 @@
     if (textarea) {
       textarea.value = selected.map(o => o.tracking_number || o.order_sn).filter(Boolean).join('\n');
     }
+    if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.resetBatchPackFeedback === 'function') {
+      window.OmiHubWarehouseOps.resetBatchPackFeedback();
+    }
     const drawer = document.getElementById('drawer-batch-packing');
     if (drawer) drawer.classList.add('active');
   }
@@ -1431,8 +1426,11 @@
   }
 
   function executeBatchPacking() {
+    if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.executeBatchPacking === 'function') {
+      return window.OmiHubWarehouseOps.executeBatchPacking();
+    }
     closeDrawerBatchPacking();
-    window.showToast('Đóng gói hàng loạt đang kết nối PackingProofService (Chưa kết nối Core). Không thay đổi trạng thái.');
+    window.showToast('Module Kho Vận chưa sẵn sàng để đóng gói hàng loạt.');
   }
 
   // 10. THERMAL BARCODE & QR CONFIG MODAL (STRICT: ZERO HARDCODED SAMPLE TRACKING)
@@ -3536,8 +3534,12 @@
   // 15. EXPOSE PUBLIC INTERFACES ON WINDOW FOR COMPATIBILITY & TEST HARNESS
   window.renderOrderFulfillmentToolbar = renderOrderFulfillmentToolbar;
   window.getSelectedOrders = getSelectedOrders;
+  window.isOrderIncomplete = isOrderIncomplete;
   window.singlePrepareOrder = singlePrepareOrder;
   window.confirmBatchPrepareOrders = confirmBatchPrepareOrders;
+  window.executeBatchPacking = executeBatchPacking;
+  window.closeDrawerBatchPacking = closeDrawerBatchPacking;
+  window.switchBatchPackTab = switchBatchPackTab;
   window.printInstantOrders = printInstantOrders;
   window.openModalPrintLabel = openModalPrintLabel;
   window.refreshPrintModalSummary = refreshPrintModalSummary;
@@ -3560,10 +3562,7 @@
   window.filterQuickViewItems = filterQuickViewItems;
   window.renderItemsInQuickView = renderItemsInQuickView;
   window.openDrawerBatchPacking = openDrawerBatchPacking;
-  window.closeDrawerBatchPacking = closeDrawerBatchPacking;
   window.switchBatchPackMode = switchBatchPackMode;
-  window.switchBatchPackTab = switchBatchPackTab;
-  window.executeBatchPacking = executeBatchPacking;
   window.openModalThermalConfig = openModalThermalConfig;
   window.updateThermalBarcodePreview = updateThermalBarcodePreview;
   window.executeThermalPrint = executeThermalPrint;

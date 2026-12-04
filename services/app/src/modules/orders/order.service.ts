@@ -43,7 +43,9 @@ export type { OrderPeriodScope } from './order-period.util.ts';
 export type WarehouseStatus =
   | 'CHO_XAC_NHAN'
   | 'CHO_IN_DON'
+  | 'DA_IN_DON'
   | 'CHO_DONG_GOI'
+  | 'DA_DONG_GOI'
   | 'CHO_GIAO_HANG'
   | 'DA_GIAO_HANG'
   | 'KHIEU_NAI';
@@ -211,7 +213,9 @@ export interface BatchArrangeShipmentResult {
 
 const ARRANGED_WAREHOUSE_STATUSES: ReadonlySet<string> = new Set([
   'CHO_IN_DON',
+  'DA_IN_DON',
   'CHO_DONG_GOI',
+  'DA_DONG_GOI',
   'CHO_GIAO_HANG',
   'DA_GIAO_HANG',
 ]);
@@ -1391,6 +1395,211 @@ export class OrderService {
     }
 
     return { succeeded, failed };
+  }
+
+  /**
+   * Transitions multiple prepared/printed orders (`CHO_IN_DON`, `DA_IN_DON`, `CHO_DONG_GOI`)
+   * to `DA_DONG_GOI` by `order_sn` or `tracking_number` with strict shop-scope isolation and CAS.
+   */
+  async batchPackOrders(
+    db: D1Database,
+    params: {
+      readonly codes: ReadonlyArray<string>;
+      readonly shopId?: string;
+      readonly allowedShopIds?: ReadonlyArray<string>;
+      readonly operatorId: string;
+      readonly note?: string;
+    }
+  ): Promise<{
+    readonly ok: boolean;
+    readonly reason?: 'EMPTY_CODES' | 'TOO_MANY_CODES' | 'FORBIDDEN_SHOP_SCOPE';
+    readonly requestedCount: number;
+    readonly succeeded: ReadonlyArray<{
+      readonly code: string;
+      readonly orderSn: string;
+      readonly shopId: string;
+      readonly trackingNumber: string | null;
+      readonly warehouseStatus: 'DA_DONG_GOI';
+    }>;
+    readonly alreadyPacked: ReadonlyArray<{
+      readonly code: string;
+      readonly orderSn: string;
+      readonly shopId: string;
+      readonly trackingNumber: string | null;
+    }>;
+    readonly failed: ReadonlyArray<{
+      readonly code: string;
+      readonly orderSn?: string;
+      readonly reason: string;
+    }>;
+  }> {
+    const uniqueCodes = Array.from(
+      new Set((params.codes || []).map((c) => String(c || '').trim()).filter(Boolean))
+    );
+    if (uniqueCodes.length === 0) {
+      return { ok: false, reason: 'EMPTY_CODES', requestedCount: 0, succeeded: [], alreadyPacked: [], failed: [] };
+    }
+    if (uniqueCodes.length > 100) {
+      return { ok: false, reason: 'TOO_MANY_CODES', requestedCount: uniqueCodes.length, succeeded: [], alreadyPacked: [], failed: [] };
+    }
+
+    const cleanShopId = typeof params.shopId === 'string' && params.shopId.trim() && params.shopId !== 'all'
+      ? params.shopId.trim()
+      : undefined;
+    const allowedSet =
+      params.allowedShopIds !== undefined
+        ? new Set(params.allowedShopIds.map((s) => String(s).trim()).filter(Boolean))
+        : null;
+
+    if (allowedSet && allowedSet.size === 0) {
+      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE', requestedCount: uniqueCodes.length, succeeded: [], alreadyPacked: [], failed: [] };
+    }
+    if (cleanShopId && allowedSet && !allowedSet.has(cleanShopId)) {
+      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE', requestedCount: uniqueCodes.length, succeeded: [], alreadyPacked: [], failed: [] };
+    }
+
+    const PACKABLE_STATUSES = new Set<string>(['CHO_IN_DON', 'DA_IN_DON', 'CHO_DONG_GOI']);
+    const BLOCKED_MKT_STATUSES = new Set<string>([
+      'CANCELLED', 'CANCELED', 'IN_CANCEL', 'UNPAID', 'RETURNED', 'REFUNDED', 'RETURN_REQUESTED',
+      'TO_RETURN', 'REVERSE_ORDER', 'REVERSE_REQUEST', 'REVERSE_APPROVED',
+      'LOST_BY_3PL', 'DAMAGED_BY_3PL', 'FAILED_DELIVERY', 'DELIVERY_FAILED',
+      'SHIPPED', 'DELIVERED', 'COMPLETED',
+    ]);
+    const allowedShopList = allowedSet ? Array.from(allowedSet) : null;
+    const succeeded: Array<{
+      orderSn: string;
+      code: string;
+      shopId: string;
+      trackingNumber: string | null;
+      warehouseStatus: 'DA_DONG_GOI';
+    }> = [];
+    const alreadyPacked: Array<{
+      code: string;
+      orderSn: string;
+      shopId: string;
+      trackingNumber: string | null;
+    }> = [];
+    const failed: Array<{ code: string; orderSn?: string; reason: string }> = [];
+    const touchedShops = new Set<string>();
+
+    for (const code of uniqueCodes) {
+      let scopedMatches: Array<Pick<OrderEntity, 'id' | 'order_sn' | 'shop_id' | 'channel' | 'status' | 'warehouse_status' | 'tracking_number'>> = [];
+      if (cleanShopId) {
+        const res = await db
+          .prepare(
+            'SELECT id, order_sn, shop_id, channel, status, warehouse_status, tracking_number FROM orders WHERE (order_sn = ? OR tracking_number = ?) AND shop_id = ? LIMIT 3'
+          )
+          .bind(code, code, cleanShopId)
+          .all<Pick<OrderEntity, 'id' | 'order_sn' | 'shop_id' | 'channel' | 'status' | 'warehouse_status' | 'tracking_number'>>();
+        scopedMatches = res.results ?? [];
+      } else if (allowedShopList) {
+        const shopPlaceholders = allowedShopList.map(() => '?').join(', ');
+        const res = await db
+          .prepare(
+            `SELECT id, order_sn, shop_id, channel, status, warehouse_status, tracking_number FROM orders WHERE (order_sn = ? OR tracking_number = ?) AND shop_id IN (${shopPlaceholders}) LIMIT 3`
+          )
+          .bind(code, code, ...allowedShopList)
+          .all<Pick<OrderEntity, 'id' | 'order_sn' | 'shop_id' | 'channel' | 'status' | 'warehouse_status' | 'tracking_number'>>();
+        scopedMatches = res.results ?? [];
+      } else {
+        const res = await db
+          .prepare(
+            'SELECT id, order_sn, shop_id, channel, status, warehouse_status, tracking_number FROM orders WHERE (order_sn = ? OR tracking_number = ?) LIMIT 3'
+          )
+          .bind(code, code)
+          .all<Pick<OrderEntity, 'id' | 'order_sn' | 'shop_id' | 'channel' | 'status' | 'warehouse_status' | 'tracking_number'>>();
+        scopedMatches = res.results ?? [];
+      }
+
+      if (scopedMatches.length === 0) {
+        if (allowedShopList || cleanShopId) {
+          const probe = await db
+            .prepare('SELECT id FROM orders WHERE (order_sn = ? OR tracking_number = ?) LIMIT 1')
+            .bind(code, code)
+            .all<{ id: string }>();
+          if ((probe.results ?? []).length > 0) {
+            failed.push({ code, reason: 'FORBIDDEN_SHOP_SCOPE' });
+            continue;
+          }
+        }
+        failed.push({ code, reason: 'ORDER_NOT_FOUND' });
+        continue;
+      }
+
+      if (scopedMatches.length > 1) {
+        failed.push({ code, reason: 'AMBIGUOUS_ORDER_CODE' });
+        continue;
+      }
+
+      const row = scopedMatches[0];
+      const whUpper = String(row.warehouse_status || '').trim().toUpperCase();
+      const mktUpper = String(row.status || '').trim().toUpperCase();
+
+      if (whUpper === 'DA_DONG_GOI') {
+        alreadyPacked.push({
+          code,
+          orderSn: row.order_sn,
+          shopId: row.shop_id,
+          trackingNumber: row.tracking_number ?? null,
+        });
+        continue;
+      }
+
+      if (
+        !mktUpper ||
+        INCOMPLETE_ORDER_STATUSES.has(mktUpper) ||
+        BLOCKED_MKT_STATUSES.has(mktUpper) ||
+        !PACKABLE_STATUSES.has(whUpper)
+      ) {
+        failed.push({
+          code,
+          orderSn: row.order_sn,
+          reason: `ORDER_STATE_INVALID: status=${row.status}, warehouse_status=${row.warehouse_status}`,
+        });
+        continue;
+      }
+
+      const ok = await this.updateWarehouseStatus(db, {
+        orderSn: row.order_sn,
+        newStatus: 'DA_DONG_GOI',
+        operatorId: params.operatorId,
+        shopId: row.shop_id,
+        channel: row.channel,
+        orderId: row.id,
+        expectedCurrentStatus: row.warehouse_status,
+        note: params.note || 'BATCH_PACK_DA_DONG_GOI',
+      });
+
+      if (!ok) {
+        failed.push({
+          code,
+          orderSn: row.order_sn,
+          reason: 'CAS_CONFLICT_OR_UNVERIFIED_ORDER',
+        });
+        continue;
+      }
+
+      touchedShops.add(row.shop_id);
+      succeeded.push({
+        code,
+        orderSn: row.order_sn,
+        shopId: row.shop_id,
+        trackingNumber: row.tracking_number ?? null,
+        warehouseStatus: 'DA_DONG_GOI',
+      });
+    }
+
+    for (const sid of touchedShops) {
+      await invalidateOrderReadCache(db as unknown as object, sid);
+    }
+
+    return {
+      ok: succeeded.length > 0 || alreadyPacked.length > 0,
+      requestedCount: uniqueCodes.length,
+      succeeded,
+      alreadyPacked,
+      failed,
+    };
   }
 
   /**

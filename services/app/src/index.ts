@@ -2301,7 +2301,62 @@ app.post('/api/v1/orders/arrange-shipment', async (c) => {
   }
 });
 
-// 4B. Scoped Order Source Creation Timestamp Reconcile / Audited Repair
+app.post('/api/v1/orders/batch-pack', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    let body: any = {};
+    try {
+      body = await c.req.json();
+    } catch {
+      body = {};
+    }
+
+    const codes = Array.isArray(body?.codes)
+      ? body.codes.map((s: unknown) => String(s || '').trim()).filter(Boolean)
+      : [];
+    const shopId =
+      (typeof body?.shopId === 'string' && body.shopId.trim()) ||
+      (typeof body?.shop_id === 'string' && body.shop_id.trim()) ||
+      undefined;
+
+    enforceStaffRbac(c, {
+      shopId: shopId && shopId !== 'all' ? shopId : undefined,
+      allowedRoles: ['ADMIN', 'WAREHOUSE_LEAD', 'OPERATOR', 'WAREHOUSE_STAFF', 'PACKER'],
+    });
+    const claims = c.get('staffClaims');
+    const allowedShopIds =
+      claims && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*')
+        ? claims.allowedShopIds
+        : undefined;
+    if (allowedShopIds && allowedShopIds.length === 0) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+    }
+
+    const result = await orderService.batchPackOrders(validatedEnv.DB, {
+      codes,
+      shopId,
+      allowedShopIds,
+      operatorId: claims?.sub || 'packer',
+      note: typeof body?.note === 'string' ? body.note : undefined,
+    });
+
+    if (!result.ok) {
+      if (result.reason === 'FORBIDDEN_SHOP_SCOPE') {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Shop scope rejected.'), 403);
+      }
+      if (result.reason === 'EMPTY_CODES' || result.reason === 'TOO_MANY_CODES') {
+        return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, `${result.reason}: Cần 1..100 mã đơn hoặc mã vận đơn.`), 400);
+      }
+    }
+
+    return c.json(createSuccessResponse(result));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
+  }
+});
 app.post('/api/v1/orders/reconcile-source-timestamps', async (c) => {
   let shopId = '';
   const purgeAnalyticsCaches = async (targetShopId: string): Promise<void> => {
