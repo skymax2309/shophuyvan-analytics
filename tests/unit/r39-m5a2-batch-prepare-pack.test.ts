@@ -327,5 +327,11 @@ describe('M5 Option A2: Batch Prepare Orders & Batch Packing (DA_DONG_GOI)', () 
     const returnRes = await wh.executeBatchPacking({ tab: 'hoan-hang', codesText: 'ORD-S1-1' });
     assert.equal(returnRes.mode, 'hoan-hang');
     assert.equal(returnsWorkspaceOpens, 1);
+
+    const cssSrc = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../apps/fe/css/orders/order-fulfillment.css'),
+      'utf8'
+    );
+    assert.ok(cssSrc.includes('.drawer-backdrop.active'), '.drawer-backdrop.active must set display:flex so batch-packing drawer is visible');
   });
 });
