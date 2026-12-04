@@ -3770,11 +3770,15 @@ body[data-active-view="view-order-list"] .canvas-stage.mobile-frame-active .cont
     display: none !important;
   }
 
-  .shv-ret-workspace .shv-ret-type-tabs,
-  .shv-prn-workspace .shv-ret-type-tabs,
-  .shv-wh-workspace .feature-tabs-bar.shv-prn-type-tabs,
-  .feature-tabs-bar.shv-ret-type-tabs {
+  #view-order-list .shv-ret-workspace .shv-ret-type-tabs,
+  #view-order-list .shv-prn-workspace .shv-ret-type-tabs,
+  #view-order-list .shv-wh-workspace .shv-prn-type-tabs,
+  #view-order-list .feature-tabs-bar.shv-ret-type-tabs,
+  #view-order-list .feature-tabs-bar.shv-prn-type-tabs,
+  .canvas-stage.mobile-frame-active #view-order-list .feature-tabs-bar.shv-ret-type-tabs,
+  .canvas-stage.mobile-frame-active #view-order-list .feature-tabs-bar.shv-prn-type-tabs {
     display: flex !important;
+    flex-wrap: nowrap;
     overflow-x: auto;
     gap: 6px;
     padding-bottom: 6px;
