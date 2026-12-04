@@ -21,6 +21,7 @@
     viewerItems: [],
     viewerActiveIndex: 0,
     viewerJobCode: '',
+    modalExcludedGroups: new Set(),
   };
 
   function esc(str) {
@@ -224,13 +225,11 @@
     var tabsEl = document.getElementById('shv-a6-viewer-tabs');
     if (tabsEl) {
       tabsEl.innerHTML = state.viewerItems.map(function (it, idx) {
-        var cls = 'shv-a6-tab-pill' + (idx === index ? ' active' : '') + (it.ok === false ? ' is-fail' : '');
-        return (
-          '<button type="button" class="' + cls + '" data-a6-idx="' + idx + '">' +
-            '#' + esc(it.orderSn) +
-            (it.source ? ' · ' + esc(it.source) : '') +
-          '</button>'
-        );
+        var cls = 'shv-a6-tab-pill' + (idx === index ? ' active' : '') + (it.ok === false ? ' is-fail' : '') + (it.isBatchMerged ? ' is-merged' : '');
+        var pillLabel = it.isBatchMerged
+          ? ('Tất cả (' + (it.pageCount || state.viewerItems.filter(function (x) { return !x.isBatchMerged && x.ok !== false; }).length) + ' đơn gộp)')
+          : ('#' + esc(it.orderSn) + (it.source ? ' · ' + esc(it.source) : ''));
+        return '<button type="button" class="' + cls + '" data-a6-idx="' + idx + '">' + pillLabel + '</button>';
       }).join('');
     }
 
@@ -241,10 +240,21 @@
     var printBtn = document.getElementById('shv-a6-print-now');
     var dlLink = document.getElementById('shv-a6-download-link');
 
+    if (printBtn) {
+      printBtn.textContent = item.isBatchMerged
+        ? ('In tất cả (' + Number(item.pageCount || 1) + ' đơn)')
+        : 'In phiếu ngay';
+    }
+
     if (subEl) {
       var jobPrefix = state.viewerJobCode ? ('Lô ' + state.viewerJobCode + ' · ') : '';
-      subEl.innerHTML = esc(jobPrefix + 'Đơn #' + item.orderSn) + ' ' + sourceBadgeHtml(item.source || '') +
-        (item.warning ? ' <span style="color:#b45309;">(' + esc(item.warning) + ')</span>' : '');
+      if (item.isBatchMerged) {
+        subEl.innerHTML = esc(jobPrefix + 'Gộp ' + Number(item.pageCount || 1) + ' phiếu A6 thành 1 file PDF') +
+          ' <span class="shv-prn-src-badge is-market">LÔ PDF GỘP</span>';
+      } else {
+        subEl.innerHTML = esc(jobPrefix + 'Đơn #' + item.orderSn) + ' ' + sourceBadgeHtml(item.source || '') +
+          (item.warning ? ' <span style="color:#b45309;">(' + esc(item.warning) + ')</span>' : '');
+      }
     }
 
     if (item.ok === false) {
@@ -263,7 +273,9 @@
     if (iframeEl) iframeEl.style.display = 'none';
     if (statusEl) {
       statusEl.style.display = 'block';
-      statusEl.textContent = 'Đang tải tem PDF #' + item.orderSn + '...';
+      statusEl.textContent = item.isBatchMerged
+        ? ('Đang tải file PDF gộp (' + Number(item.pageCount || 1) + ' đơn) từ R2...')
+        : ('Đang tải tem PDF #' + item.orderSn + '...');
     }
     if (openTabBtn) openTabBtn.disabled = true;
     if (printBtn) printBtn.disabled = true;
@@ -305,7 +317,10 @@
       if (printBtn) printBtn.disabled = false;
       if (dlLink) {
         dlLink.href = currentBlobUrl;
-        dlLink.setAttribute('download', String(item.orderSn).replace(/[^a-zA-Z0-9_-]/g, '_') + '-A6.pdf');
+        var dlName = item.isBatchMerged
+          ? (String(state.viewerJobCode || 'OMIHUB-BATCH').replace(/[^a-zA-Z0-9_-]/g, '_') + '-BATCH-A6.pdf')
+          : (String(item.orderSn).replace(/[^a-zA-Z0-9_-]/g, '_') + '-A6.pdf');
+        dlLink.setAttribute('download', dlName);
         dlLink.style.display = 'inline-flex';
       }
     } catch (err) {
@@ -322,10 +337,26 @@
     }
   }
 
-  function openPdfViewer(items, jobCode) {
+  function openPdfViewer(items, jobCode, options) {
     if (!Array.isArray(items) || items.length === 0) return;
-    state.viewerItems = items;
-    state.viewerJobCode = jobCode || '';
+    var opts = options || {};
+    var normalizedCode = jobCode || '';
+    var okItems = items.filter(function (x) { return x && x.ok !== false && !x.isBatchMerged; });
+    var resolvedMergedUrl = opts.mergedPdfUrl || (normalizedCode && okItems.length >= 2 ? ('/api/v1/orders/print-jobs/' + encodeURIComponent(normalizedCode) + '/pdf') : '');
+    var finalItems = items.filter(function (x) { return x && !x.isBatchMerged; });
+    if (resolvedMergedUrl && okItems.length >= 2) {
+      finalItems = [{
+        isBatchMerged: true,
+        ok: true,
+        orderSn: 'BATCH_' + (normalizedCode || 'ALL'),
+        labelUrl: resolvedMergedUrl,
+        source: 'MERGED_BATCH',
+        pageCount: okItems.length,
+      }].concat(finalItems);
+    }
+
+    state.viewerItems = finalItems;
+    state.viewerJobCode = normalizedCode;
     var modal = ensurePdfViewerModalMounted();
     if (typeof window.closeModal === 'function' && !window.closeModal.__shvA6CleanupWrapped) {
       var origCloseModal = window.closeModal;
@@ -338,7 +369,7 @@
     }
     if (typeof window.openModal === 'function') window.openModal(PDF_MODAL_ID);
     else modal.classList.add('active');
-    var firstOkIdx = items.findIndex(function (x) { return x && x.ok !== false; });
+    var firstOkIdx = finalItems.findIndex(function (x) { return x && x.ok !== false; });
     loadViewerItem(firstOkIdx >= 0 ? firstOkIdx : 0);
   }
 
@@ -445,7 +476,9 @@
       }
 
       if (results.length > 0) {
-        openPdfViewer(results, job ? job.job_code : '');
+        openPdfViewer(results, job ? job.job_code : '', {
+          mergedPdfUrl: job && job.merged_pdf_url ? job.merged_pdf_url : undefined,
+        });
       }
 
       if (state.open) {
@@ -570,7 +603,7 @@
             (job.note ? '<div style="font-size:11px; color:#64748b; margin-top:2px;">' + esc(job.note) + '</div>' : '') +
           '</td>' +
           '<td style="text-align:right;">' +
-            '<button type="button" class="btn btn-outline" style="padding:5px 10px; font-size:12px; font-weight:700;" data-prn-action="reprint-job" data-jobid="' + esc(job.id) + '">Xem / In lại lô</button>' +
+            '<button type="button" class="btn btn-outline" style="padding:5px 10px; font-size:12px; font-weight:700;" data-prn-action="reprint-job" data-jobid="' + esc(job.id) + '">' + (Number(job.success_count || 0) >= 2 ? ('In cả lô (' + Number(job.success_count) + ' đơn)') : 'Xem / In lại lô') + '</button>' +
           '</td>' +
         '</tr>'
       );
@@ -593,7 +626,7 @@
           '</div>' +
           '<div class="shv-prn-order-chips" style="margin:6px 0;">' + chips + (orders.length > 4 ? '<span class="shv-prn-more-txt">+' + (orders.length - 4) + '</span>' : '') + '</div>' +
           '<div class="shv-ret-mob-foot">' +
-            '<button type="button" class="r35-btn r35-btn-primary shv-ret-mob-confirm" data-prn-action="reprint-job" data-jobid="' + esc(job.id) + '">Xem PDF &amp; In lại lô</button>' +
+            '<button type="button" class="r35-btn r35-btn-primary shv-ret-mob-confirm" data-prn-action="reprint-job" data-jobid="' + esc(job.id) + '">' + (Number(job.success_count || 0) >= 2 ? ('In cả lô (' + Number(job.success_count) + ' đơn)') : 'Xem PDF &amp; In lại lô') + '</button>' +
           '</div>' +
         '</div>'
       );
@@ -706,7 +739,9 @@
               labelUrl: '/api/v1/orders/' + encodeURIComponent(o.orderSn) + '/label' + (o.shopId ? ('?shop_id=' + encodeURIComponent(o.shopId)) : ''),
             };
           });
-          openPdfViewer(viewerItems, matchedJob.job_code);
+          openPdfViewer(viewerItems, matchedJob.job_code, {
+            mergedPdfUrl: matchedJob.merged_pdf_url || (matchedJob.job_code ? ('/api/v1/orders/print-jobs/' + encodeURIComponent(matchedJob.job_code) + '/pdf') : undefined),
+          });
         }
       }
     });
@@ -748,6 +783,156 @@
     }
   }
 
+  function normalizeChannelLabel(ch) {
+    var lower = String(ch || '').trim().toLowerCase();
+    if (lower === 'shopee') return 'Shopee';
+    if (lower === 'lazada') return 'Lazada';
+    if (lower === 'tiktok') return 'TikTok';
+    if (lower === 'manual') return 'Đơn thủ công';
+    return lower ? lower.toUpperCase() : 'Kênh khác';
+  }
+
+  function buildOrderGroupKeys(order) {
+    var ch = String((order && order.channel) || 'other').trim().toLowerCase() || 'other';
+    var carrier = String((order && order.shipping_carrier) || 'Chưa rõ ĐVVC').trim() || 'Chưa rõ ĐVVC';
+    return {
+      ch: ch,
+      chLabel: normalizeChannelLabel(ch),
+      carrier: carrier,
+      groupKey: ch + '::' + carrier,
+    };
+  }
+
+  function resetModalGroupSelection() {
+    state.modalExcludedGroups.clear();
+  }
+
+  function getModalCheckedPrintableOrders(printableOrders) {
+    var list = Array.isArray(printableOrders) ? printableOrders : [];
+    return list.filter(function (o) {
+      var keys = buildOrderGroupKeys(o);
+      return !state.modalExcludedGroups.has(keys.groupKey);
+    });
+  }
+
+  function renderPrintModalTree(allSelectedOrders, activeTab, printableOrders, hooks) {
+    var treeEl = document.getElementById('print-modal-channel-tree');
+    var previewEl = document.getElementById('print-modal-order-preview');
+    var list = Array.isArray(printableOrders) ? printableOrders : [];
+
+    var channelMap = new Map();
+    for (var i = 0; i < list.length; i++) {
+      var ord = list[i];
+      var k = buildOrderGroupKeys(ord);
+      if (!channelMap.has(k.ch)) {
+        channelMap.set(k.ch, { ch: k.ch, label: k.chLabel, total: 0, carriers: new Map() });
+      }
+      var chObj = channelMap.get(k.ch);
+      chObj.total += 1;
+      if (!chObj.carriers.has(k.carrier)) {
+        chObj.carriers.set(k.carrier, { carrier: k.carrier, groupKey: k.groupKey, count: 0 });
+      }
+      chObj.carriers.get(k.carrier).count += 1;
+    }
+
+    if (treeEl) {
+      if (!treeEl.__shvTreeBound) {
+        treeEl.__shvTreeBound = true;
+        treeEl.addEventListener('change', function (ev) {
+          var target = ev.target;
+          if (!target || target.tagName !== 'INPUT') return;
+          var chAttr = target.getAttribute('data-prn-ch');
+          var gkAttr = target.getAttribute('data-prn-gk');
+          var checked = Boolean(target.checked);
+          if (gkAttr) {
+            if (checked) state.modalExcludedGroups.delete(gkAttr);
+            else state.modalExcludedGroups.add(gkAttr);
+          } else if (chAttr) {
+            treeEl.querySelectorAll('input[data-prn-gk]').forEach(function (cb) {
+              if (cb.getAttribute('data-prn-parent-ch') !== chAttr) return;
+              var gk = cb.getAttribute('data-prn-gk');
+              if (!gk) return;
+              if (checked) state.modalExcludedGroups.delete(gk);
+              else state.modalExcludedGroups.add(gk);
+            });
+          }
+          if (typeof window.refreshPrintModalSummary === 'function') {
+            window.refreshPrintModalSummary();
+          }
+        });
+      }
+
+      if (list.length === 0) {
+        treeEl.innerHTML =
+          '<div style="font-size:12px; color:#64748b; padding:14px; text-align:center;">' +
+            'Không có đơn hàng đủ điều kiện trong tab này.' +
+          '</div>';
+      } else {
+        var treeHtml = '';
+        channelMap.forEach(function (chObj) {
+          var carriers = Array.from(chObj.carriers.values());
+          var allChecked = carriers.every(function (c) { return !state.modalExcludedGroups.has(c.groupKey); });
+          var someChecked = carriers.some(function (c) { return !state.modalExcludedGroups.has(c.groupKey); });
+          var childrenHtml = carriers.map(function (c) {
+            var isChecked = !state.modalExcludedGroups.has(c.groupKey);
+            return (
+              '<label class="shv-prn-tree-carrier">' +
+                '<input type="checkbox" data-prn-gk="' + esc(c.groupKey) + '" data-prn-parent-ch="' + esc(chObj.ch) + '"' + (isChecked ? ' checked' : '') + ' />' +
+                '<span class="shv-prn-tree-name">' + esc(c.carrier) + '</span>' +
+                '<span class="shv-prn-tree-cnt">[' + c.count + ']</span>' +
+              '</label>'
+            );
+          }).join('');
+
+          treeHtml +=
+            '<div class="shv-prn-tree-group">' +
+              '<label class="shv-prn-tree-channel">' +
+                '<input type="checkbox" data-prn-ch="' + esc(chObj.ch) + '"' + (allChecked ? ' checked' : '') + ' />' +
+                '<span class="shv-prn-tree-ch-label">' + esc(chObj.label) + '</span>' +
+                '<span class="shv-prn-tree-cnt">[' + chObj.total + ']</span>' +
+              '</label>' +
+              '<div class="shv-prn-tree-children">' + childrenHtml + '</div>' +
+            '</div>';
+        });
+        treeEl.innerHTML =
+          '<div class="shv-prn-tree-title">Chọn sàn &amp; ĐVVC muốn in</div>' +
+          treeHtml;
+        var chInputs = treeEl.querySelectorAll('input[data-prn-ch]');
+        channelMap.forEach(function (chObj) {
+          var carriers = Array.from(chObj.carriers.values());
+          var checkedCount = carriers.filter(function (c) { return !state.modalExcludedGroups.has(c.groupKey); }).length;
+          chInputs.forEach(function (chInput) {
+            if (chInput.getAttribute('data-prn-ch') === chObj.ch) {
+              chInput.indeterminate = checkedCount > 0 && checkedCount < carriers.length;
+            }
+          });
+        });
+      }
+    }
+
+    var activeOrders = getModalCheckedPrintableOrders(list);
+    if (previewEl) {
+      if (activeOrders.length === 0) {
+        previewEl.innerHTML = '<div style="font-size:12px; color:#64748b;">Chưa tick nhóm vận chuyển nào.</div>';
+      } else {
+        var slice = activeOrders.slice(0, 12);
+        previewEl.innerHTML =
+          '<div class="shv-prn-preview-head">Danh sách gộp 1 file PDF (' + activeOrders.length + ' đơn):</div>' +
+          '<div class="shv-prn-preview-list">' +
+            slice.map(function (o) {
+              return '<span class="shv-prn-preview-chip">#' + esc(o.order_sn) + ' · ' + esc(o.shipping_carrier || 'A6') + '</span>';
+            }).join('') +
+            (activeOrders.length > 12 ? '<span class="shv-prn-more-txt">+' + (activeOrders.length - 12) + ' đơn nữa</span>' : '') +
+          '</div>';
+      }
+    }
+
+    if (hooks && typeof hooks.onCountUpdate === 'function') {
+      hooks.onCountUpdate(activeOrders);
+    }
+    return { activeCount: activeOrders.length, activeOrders: activeOrders };
+  }
+
   window.OmiHubPrintManager = {
     hasOrderPrinted: hasOrderPrinted,
     getOrderPrintCount: getOrderPrintCount,
@@ -757,5 +942,8 @@
     openPrintHistoryWorkspace: openPrintHistoryWorkspace,
     closePrintHistoryWorkspace: closePrintHistoryWorkspace,
     isPrintHistoryOpen: function () { return state.open; },
+    resetModalGroupSelection: resetModalGroupSelection,
+    getModalCheckedPrintableOrders: getModalCheckedPrintableOrders,
+    renderPrintModalTree: renderPrintModalTree,
   };
 })(window, document);

@@ -25,5 +25,9 @@
   "type": "module",
   "devDependencies": {
     "playwright": "^1.60.0"
+  },
+  "dependencies": {
+    "hono": "^4.13.23",
+    "pdf-lib": "^1.17.1"
   }
 }

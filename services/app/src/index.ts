@@ -3102,6 +3102,53 @@ app.get('/api/v1/orders/print-jobs', async (c) => {
   }
 });
 
+app.get('/api/v1/orders/print-jobs/:jobCode/pdf', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    const jobCode = c.req.param('jobCode');
+    const download = c.req.query('download') === '1' || c.req.query('download') === 'true';
+
+    enforceStaffRbac(c, {
+      allowedRoles: ['ADMIN', 'WAREHOUSE_LEAD', 'OPERATOR', 'WAREHOUSE_STAFF', 'PACKER', 'CSKH'],
+    });
+
+    const claims = c.get('staffClaims');
+    const allowedShopIds =
+      claims && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*')
+        ? claims.allowedShopIds
+        : undefined;
+    if (allowedShopIds && allowedShopIds.length === 0) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+    }
+
+    const result = await labelService.getBatchPrintPdf(validatedEnv.DB, validatedEnv.BUCKET, jobCode, {
+      allowedShopIds,
+    });
+
+    if (!result.ok || !result.pdfBytes) {
+      if (result.reason === 'FORBIDDEN_SHOP_SCOPE') {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Print job belongs to another shop scope.'), 403);
+      }
+      return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, 'Merged batch label PDF not found.'), 404);
+    }
+
+    const safeName = String(result.jobCode || jobCode).replace(/[^a-zA-Z0-9_-]/g, '_');
+    return new Response(result.pdfBytes, {
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="${safeName}-BATCH-A6.pdf"`,
+        'X-OmiHub-Merged-Pages': String(result.pageCount || 1),
+        'Cache-Control': result.scoped ? 'private, no-store' : 'private, max-age=300',
+      },
+    });
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
+  }
+});
+
 app.get('/api/v1/orders/:orderSn/label', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);

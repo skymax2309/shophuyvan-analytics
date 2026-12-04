@@ -3795,6 +3795,14 @@ body[data-active-view="view-order-list"] .canvas-stage.mobile-frame-active .cont
     height: 340px !important;
   }
 
+  .shv-prn-modal-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  .shv-prn-tree-box {
+    max-height: 150px;
+  }
+
   .shv-ret-mob-card {
     background: #ffffff;
     border: 1px solid #e2e8f0;

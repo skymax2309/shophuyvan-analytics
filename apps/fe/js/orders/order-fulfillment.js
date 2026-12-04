@@ -499,7 +499,11 @@
     const count = selected.length;
     const incompleteSelected = selected.filter(o => isOrderIncomplete(o).incomplete);
     const printableList = filterSelectedOrdersForPrint(selected, currentPrintFilterTab);
-    const printableCount = printableList.length;
+    const pm = window.OmiHubPrintManager;
+    const filteredList = (pm && typeof pm.renderPrintModalTree === 'function')
+      ? pm.renderPrintModalTree(selected, currentPrintFilterTab, printableList).activeOrders
+      : printableList;
+    const printableCount = filteredList.length;
     const countEl = document.getElementById('print-selected-count');
     const willPrintEl = document.getElementById('print-will-print-count');
     const summaryEl = document.getElementById('print-modal-summary-box');
@@ -507,17 +511,17 @@
     if (willPrintEl) willPrintEl.innerText = printableCount;
     const scopeSummary = getPartialPageSelectionSummary();
     const partialScopeNote = (scopeSummary && count > 0)
-      ? `<div style="margin-top:6px; font-size:11.5px; color:#92400e;">Phạm vi chọn: chỉ trong <strong>${scopeSummary.loadedCount}${scopeSummary.totalServer !== null ? '/' + scopeSummary.totalServer : '+'}</strong> đơn đã tải của kỳ hiện tại.</div>`
+      ? `<div style="margin-top:6px; font-size:11.5px; color:#92400e;">Phạm vi chọn: chỉ trong <strong>${scopeSummary.loadedCount}${scopeSummary.totalServer !== null ? '/' + scopeSummary.totalServer : '+'}</strong> đơn đã tải.</div>`
       : '';
     if (summaryEl) {
       if (count === 0) {
         summaryEl.innerHTML = 'Chưa có đơn hàng nào được chọn. Hãy chọn ít nhất 1 đơn hàng để in phiếu.';
       } else if (incompleteSelected.length > 0) {
-        summaryEl.innerHTML = `Có <strong>${incompleteSelected.length}</strong>/${count} đơn chưa đủ dữ liệu (sản phẩm/trạng thái/tiền Core) sẽ bị bỏ qua. Đủ điều kiện in theo bộ lọc: <strong>${printableCount}</strong> đơn.${partialScopeNote}`;
+        summaryEl.innerHTML = `Có <strong>${incompleteSelected.length}</strong>/${count} đơn chưa đủ dữ liệu sẽ bị bỏ qua. Đủ điều kiện in: <strong>${printableCount}</strong> đơn.${partialScopeNote}`;
       } else if (printableCount === 0 && currentPrintFilterTab === 'unprinted') {
-        summaryEl.innerHTML = `Cả <strong>${count}</strong> đơn đã chọn đều đã in trước đó. Chọn tab <strong>Đã in</strong> / <strong>Tất cả</strong> hoặc bấm <strong>In lại</strong> để lấy PDF từ R2.${partialScopeNote}`;
+        summaryEl.innerHTML = `Cả <strong>${count}</strong> đơn đã chọn đều đã in hoặc chưa tick ĐVVC. Chọn tab <strong>Đã in</strong> / <strong>Tất cả</strong> hoặc bấm <strong>In lại</strong>.${partialScopeNote}`;
       } else {
-        summaryEl.innerHTML = `Bạn đang chọn <strong>${count}</strong> đơn. Sẵn sàng kết xuất &amp; lưu R2 cho <strong>${printableCount}</strong> đơn A6.${partialScopeNote}`;
+        summaryEl.innerHTML = `Đã chọn <strong>${count}</strong> đơn — Gộp chung <strong>${printableCount}</strong> phiếu A6 vào 1 file PDF &amp; lưu R2.${partialScopeNote}`;
       }
     }
   }
@@ -526,6 +530,11 @@
     if (!document.getElementById('modal-print-shipping-label')) {
       mountOrderFulfillmentModals();
     }
+    if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.resetModalGroupSelection === 'function') {
+      window.OmiHubPrintManager.resetModalGroupSelection();
+    }
+    const noteEl = document.getElementById('print-batch-note-input');
+    if (noteEl) noteEl.value = '';
     switchPrintFilterTab(currentPrintFilterTab || 'unprinted');
     window.openModal('modal-print-shipping-label');
   }
@@ -729,24 +738,33 @@
   }
 
   function executePrintShippingLabels(isReprint) {
-    window.closeModal('modal-print-shipping-label');
     const selected = getSelectedOrders();
     if (selected.length === 0) {
+      window.closeModal('modal-print-shipping-label');
       window.showToast('Không có đơn hàng nào được chọn để in.');
       return;
     }
+    const pm = window.OmiHubPrintManager;
     const tabForRun = isReprint ? 'all' : currentPrintFilterTab;
-    const printable = filterSelectedOrdersForPrint(selected, tabForRun);
+    const basePrintable = filterSelectedOrdersForPrint(selected, tabForRun);
+    const printable = (pm && typeof pm.getModalCheckedPrintableOrders === 'function')
+      ? pm.getModalCheckedPrintableOrders(basePrintable)
+      : basePrintable;
+    const noteEl = document.getElementById('print-batch-note-input');
+    const noteText = noteEl ? String(noteEl.value || '').trim() : '';
+    window.closeModal('modal-print-shipping-label');
     if (printable.length === 0) {
       window.showToast(
-        currentPrintFilterTab === 'unprinted'
-          ? 'Các đơn đã chọn đều đã in trước đó. Hãy bấm "In lại" hoặc chuyển tab "Tất cả".'
-          : 'Không có đơn hàng đủ dữ liệu để in phiếu.'
+        basePrintable.length > 0
+          ? 'Vui lòng chọn ít nhất 1 đơn vị vận chuyển muốn in.'
+          : currentPrintFilterTab === 'unprinted'
+            ? 'Các đơn đã chọn đều đã in trước đó. Hãy bấm "In lại" hoặc chuyển tab "Tất cả".'
+            : 'Không có đơn hàng đủ dữ liệu để in phiếu.'
       );
       return;
     }
-    if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.executeBatchPrint === 'function') {
-      window.OmiHubPrintManager.executeBatchPrint(printable, { isReprint: Boolean(isReprint) });
+    if (pm && typeof pm.executeBatchPrint === 'function') {
+      pm.executeBatchPrint(printable, { isReprint: Boolean(isReprint), note: noteText || undefined });
     } else {
       window.showToast('Module in phiếu A6 chưa sẵn sàng. Vui lòng tải lại trang.');
     }
@@ -3182,33 +3200,31 @@
 
       <!-- MODAL IN PHIẾU SÀN A6 -->
       <div class="modal-backdrop" id="modal-print-shipping-label">
-        <div class="modal-box" style="max-width:540px;">
+        <div class="modal-box" style="max-width:760px; width:96vw;">
           <div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:14px 20px;">
-            <div style="font-weight:700; font-size:15px; color:#0f172a;">In Phiếu Giao Hàng Chuẩn Sàn (A6)</div>
+            <div style="font-weight:700; font-size:15px; color:#0f172a;">In Phiếu Giao Hàng Chuẩn Sàn (A6 · Gộp Lô PDF)</div>
             <button class="modal-close-btn" onclick="window.closeModal('modal-print-shipping-label')">✕</button>
           </div>
-          <div class="modal-body" style="padding:20px;">
-            <div id="print-live-core-banner" data-scope-status="LIVE_CORE_A6_PRINT" style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:12px; margin-bottom:14px; font-size:12px; color:#166534;">
-              <div style="font-weight:700; margin-bottom:4px;">In tem nhiệt chuẩn sàn A6 (OmiHub Cloud &amp; R2 Archive)</div>
-              <div>Tự động tải tem A6 chính thức từ Shopee / Lazada hoặc kết xuất chuẩn A6 (TikTok Shop), lưu kho R2 và ghi nhận lịch sử in theo lô.</div>
+          <div class="modal-body" style="padding:16px 20px;">
+            <div id="print-live-core-banner" data-scope-status="LIVE_CORE_A6_PRINT" style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:12px; color:#166534;">
+              Tự động tải tem A6 Shopee/Lazada hoặc chuẩn A6 TikTok, lưu R2 và gộp toàn bộ đơn đã chọn thành <strong>1 file PDF nhiều trang</strong> để in hàng loạt.
             </div>
-            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px; margin-bottom:16px;">
-              <div style="font-size:11.5px; color:#64748b; margin-bottom:4px;">
-                Hỗ trợ: <strong style="color:#0f172a;">038.797.6660</strong> — <strong style="color:#0f172a;">032.880.3015</strong>
-              </div>
-              <div style="font-size:12.5px; color:#1e293b; font-weight:600;">
-                Tem đã in được lưu trên R2 để xem/in lại tức thì từ Lịch sử in đơn.
-              </div>
-            </div>
-            <div class="feature-tabs" style="margin-bottom:14px; background:#f1f5f9; padding:3px; border-radius:8px; display:flex;">
+            <input type="text" id="print-batch-note-input" class="input" placeholder="Ghi chú lô in (nếu có)..." style="width:100%; font-size:12.5px; margin-bottom:12px;" />
+            <div class="feature-tabs" style="margin-bottom:12px; background:#f1f5f9; padding:3px; border-radius:8px; display:flex;">
               <button class="feature-tab-btn active" id="print-tab-unprinted" onclick="switchPrintFilterTab('unprinted')" style="font-size:12px; flex:1;">Chưa in</button>
               <button class="feature-tab-btn" id="print-tab-printed" onclick="switchPrintFilterTab('printed')" style="font-size:12px; flex:1;">Đã in</button>
               <button class="feature-tab-btn" id="print-tab-all" onclick="switchPrintFilterTab('all')" style="font-size:12px; flex:1;">Tất cả</button>
             </div>
-            <div id="print-modal-summary-box" style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:12px; font-size:12.5px; color:#1e40af; margin-bottom:16px;">
-              Bạn đang chọn <strong id="print-selected-count">0</strong> đơn. Bạn có thể in lại nếu muốn.
+            <div class="shv-prn-modal-grid">
+              <div id="print-modal-channel-tree" class="shv-prn-tree-box"></div>
+              <div class="shv-prn-right-col">
+                <div id="print-modal-summary-box" style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:10px 12px; font-size:12.5px; color:#1e40af; margin-bottom:10px;">
+                  Bạn đang chọn <strong id="print-selected-count">0</strong> đơn.
+                </div>
+                <div id="print-modal-order-preview" class="shv-prn-preview-box"></div>
+              </div>
             </div>
-            <div style="display:flex; justify-content:space-between; align-items:center; padding-top:4px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; padding-top:14px; border-top:1px solid #f1f5f9; margin-top:12px; flex-wrap:wrap; gap:8px;">
               <div style="font-size:13px; font-weight:600; color:#334155;">Số đơn sẽ in: <span id="print-will-print-count" style="color:var(--primary); font-size:18px; font-weight:800; margin-left:4px;">0</span></div>
               <div style="display:flex; gap:8px;">
                 <button class="btn btn-outline" style="font-size:12px;" onclick="executePrintShippingLabels(true)">In lại</button>
@@ -3524,6 +3540,7 @@
   window.confirmBatchPrepareOrders = confirmBatchPrepareOrders;
   window.printInstantOrders = printInstantOrders;
   window.openModalPrintLabel = openModalPrintLabel;
+  window.refreshPrintModalSummary = refreshPrintModalSummary;
   window.switchPrintFilterTab = switchPrintFilterTab;
   window.executePrintShippingLabels = executePrintShippingLabels;
   window.exportOrdersCsv = exportOrdersCsv;

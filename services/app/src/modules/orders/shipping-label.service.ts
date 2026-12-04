@@ -1,3 +1,4 @@
+import { PDFDocument } from 'pdf-lib';
 import type { ConnectorRegistry } from '../../core/connector-registry.ts';
 import type { ShopRecord } from '../auth/shop-credentials.service.ts';
 import { TokenManagerService } from '../auth/token-manager.service.ts';
@@ -77,6 +78,9 @@ export interface LabelPrintJobRecord {
   readonly printer_name: string | null;
   readonly operator_id: string;
   readonly note: string | null;
+  readonly merged_r2_key?: string | null;
+  readonly merged_pdf_url?: string | null;
+  readonly merged_page_count?: number;
   readonly created_at: number;
 }
 
@@ -174,6 +178,67 @@ export class ShippingLabelService {
     const safeShopId = shopId.replace(/[^a-zA-Z0-9_-]/g, '_');
     const safeOrderSn = orderSn.replace(/[^a-zA-Z0-9_-]/g, '_');
     return `labels/${safeShopId}/${safeOrderSn}.pdf`;
+  }
+
+  buildBatchPdfKey(jobCode: string, createdAtMs: number): string {
+    const safeJobCode = String(jobCode || 'JOB').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const vnDate = new Date((Number(createdAtMs) || Date.now()) + 7 * 3600 * 1000);
+    const yyyy = vnDate.getUTCFullYear();
+    const mm = String(vnDate.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(vnDate.getUTCDate()).padStart(2, '0');
+    return `labels/jobs/${yyyy}-${mm}-${dd}/${safeJobCode}.pdf`;
+  }
+
+  /**
+   * Merges one or more single-order A6 label PDFs into one consolidated multi-page PDF.
+   */
+  async mergePdfDocuments(
+    items: ReadonlyArray<{ readonly orderSn: string; readonly pdfBytes: Uint8Array }>
+  ): Promise<{
+    readonly mergedBytes: Uint8Array | null;
+    readonly mergedPages: number;
+    readonly mergedOrderSns: ReadonlyArray<string>;
+    readonly skippedErrors: ReadonlyArray<string>;
+  }> {
+    const mergedDoc = await PDFDocument.create();
+    const mergedOrderSns: string[] = [];
+    const skippedErrors: string[] = [];
+
+    for (const item of items) {
+      if (!isValidPdfBytes(item.pdfBytes)) {
+        skippedErrors.push(`${item.orderSn}: INVALID_PDF_HEADER`);
+        continue;
+      }
+      try {
+        const srcDoc = await PDFDocument.load(item.pdfBytes, { ignoreEncryption: true });
+        const pageIndices = srcDoc.getPageIndices();
+        if (pageIndices.length === 0) {
+          skippedErrors.push(`${item.orderSn}: EMPTY_PDF`);
+          continue;
+        }
+        const copiedPages = await mergedDoc.copyPages(srcDoc, pageIndices);
+        for (const page of copiedPages) {
+          mergedDoc.addPage(page);
+        }
+        mergedOrderSns.push(item.orderSn);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        skippedErrors.push(`${item.orderSn}: ${msg}`);
+      }
+    }
+
+    const mergedPages = mergedDoc.getPageCount();
+    if (mergedPages === 0) {
+      return { mergedBytes: null, mergedPages: 0, mergedOrderSns, skippedErrors };
+    }
+
+    const mergedBytes = await mergedDoc.save();
+    return {
+      mergedBytes,
+      mergedPages,
+      mergedOrderSns,
+      skippedErrors,
+    };
   }
 
   /**
@@ -530,9 +595,13 @@ export class ShippingLabelService {
 
     const cleanShopId = typeof params.shopId === 'string' && params.shopId.trim() ? params.shopId.trim() : undefined;
     const allowedSet =
-      params.allowedShopIds && params.allowedShopIds.length > 0
+      params.allowedShopIds !== undefined
         ? new Set(params.allowedShopIds.map((s) => String(s).trim()).filter(Boolean))
         : null;
+
+    if (allowedSet && allowedSet.size === 0) {
+      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE', results: [] };
+    }
 
     if (cleanShopId && allowedSet && !allowedSet.has(cleanShopId)) {
       return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE', results: [] };
@@ -591,6 +660,7 @@ export class ShippingLabelService {
     const hasPrintCols = schemaCols.hasPrintedAt && schemaCols.hasPrintCount;
     const nowMs = Date.now();
     const outcomes: PrintBatchOrderOutcome[] = [];
+    const successfulPdfBuffers: Array<{ orderSn: string; pdfBytes: Uint8Array }> = [];
     const sourceCounts: Record<string, number> = {};
     const touchedShopIds = new Set<string>();
     const touchedChannels = new Set<string>();
@@ -692,6 +762,12 @@ export class ShippingLabelService {
       }
 
       sourceCounts[resolved.source] = (sourceCounts[resolved.source] ?? 0) + 1;
+      if (resolved.pdfBytes && isValidPdfBytes(resolved.pdfBytes)) {
+        successfulPdfBuffers.push({
+          orderSn: row.order_sn,
+          pdfBytes: resolved.pdfBytes,
+        });
+      }
       outcomes.push({
         ok: true,
         orderSn: row.order_sn,
@@ -719,6 +795,36 @@ export class ShippingLabelService {
     const yymmdd = `${String(vnNow.getUTCFullYear()).slice(2)}${String(vnNow.getUTCMonth() + 1).padStart(2, '0')}${String(vnNow.getUTCDate()).padStart(2, '0')}`;
     const jobCode = `IN-${yymmdd}-${String(nowMs).slice(-4)}`;
     const jobId = `pj_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
+
+    let mergedR2Key: string | null = null;
+    let mergedPdfUrl: string | null = null;
+    let mergedPageCount = 0;
+    if (successfulPdfBuffers.length > 0) {
+      const merged = await this.mergePdfDocuments(successfulPdfBuffers);
+      if (merged.mergedBytes && merged.mergedPages > 0) {
+        const candidateBatchKey = this.buildBatchPdfKey(jobCode, nowMs);
+        try {
+          await bucket.put(candidateBatchKey, merged.mergedBytes, {
+            httpMetadata: {
+              contentType: 'application/pdf',
+              cacheControl: 'public, max-age=604800, immutable',
+            },
+            customMetadata: {
+              job_code: jobCode,
+              merged_pages: String(merged.mergedPages),
+              merged_orders: String(merged.mergedOrderSns.length),
+              created_at: String(nowMs),
+            },
+          });
+          mergedR2Key = candidateBatchKey;
+          mergedPdfUrl = `/api/v1/orders/print-jobs/${encodeURIComponent(jobCode)}/pdf`;
+          mergedPageCount = merged.mergedPages;
+        } catch {
+          // Keep individual order label PDFs working even if R2 batch upload fails.
+        }
+      }
+    }
+
     const sourceSummary = Object.entries(sourceCounts)
       .map(([k, v]) => `${k}:${v}`)
       .join(', ');
@@ -782,6 +888,9 @@ export class ShippingLabelService {
       printer_name: params.printerName ? String(params.printerName).slice(0, 80) : null,
       operator_id: params.operatorId || 'system',
       note: params.note ? String(params.note).slice(0, 300) : persistedJob ? null : 'LEGACY_NO_JOB_TABLE',
+      merged_r2_key: mergedR2Key,
+      merged_pdf_url: mergedPdfUrl,
+      merged_page_count: mergedPageCount,
       created_at: nowMs,
     };
 
@@ -812,9 +921,12 @@ export class ShippingLabelService {
       ? params.shopId.trim()
       : undefined;
     const allowedSet =
-      params.allowedShopIds && params.allowedShopIds.length > 0
+      params.allowedShopIds !== undefined
         ? new Set(params.allowedShopIds.map((s) => String(s).trim()).filter(Boolean))
         : null;
+    if (allowedSet && allowedSet.size === 0) {
+      return { jobs: [], schemaReady: true };
+    }
     const searchLower = String(params.search || '').trim().toLowerCase();
 
     try {
@@ -899,6 +1011,7 @@ export class ShippingLabelService {
           printer_name: row.printer_name ?? null,
           operator_id: row.operator_id || 'system',
           note: row.note ?? null,
+          merged_pdf_url: scopedOk > 0 ? `/api/v1/orders/print-jobs/${encodeURIComponent(row.job_code)}/pdf` : null,
           created_at: Number(row.created_at || 0),
         });
       }
@@ -907,5 +1020,169 @@ export class ShippingLabelService {
     } catch {
       return { jobs: [], schemaReady: false };
     }
+  }
+
+  /**
+   * Streams or lazily merges the combined multi-page A6 PDF for a print job (`job_code`).
+   * Enforces shop-scope isolation so restricted staff can never read another shop's pages.
+   */
+  async getBatchPrintPdf(
+    db: D1Database,
+    bucket: R2Bucket,
+    jobCode: string,
+    params?: {
+      readonly allowedShopIds?: ReadonlyArray<string>;
+    }
+  ): Promise<{
+    readonly ok: boolean;
+    readonly reason?: 'JOB_NOT_FOUND' | 'FORBIDDEN_SHOP_SCOPE' | 'NO_PDF_LABELS';
+    readonly jobCode?: string;
+    readonly pdfBytes?: Uint8Array;
+    readonly pageCount?: number;
+    readonly scoped?: boolean;
+  }> {
+    const cleanJobCode = String(jobCode || '').trim();
+    if (!cleanJobCode) {
+      return { ok: false, reason: 'JOB_NOT_FOUND' };
+    }
+
+    const res = await db
+      .prepare('SELECT job_code, shop_id, order_sns_json, created_at FROM label_print_jobs WHERE job_code = ? ORDER BY created_at DESC LIMIT 1;')
+      .bind(cleanJobCode)
+      .all<{
+        job_code: string;
+        shop_id: string;
+        order_sns_json: string;
+        created_at: number;
+      }>();
+    const row = res.results?.[0];
+    if (!row) {
+      return { ok: false, reason: 'JOB_NOT_FOUND' };
+    }
+
+    let parsedOrders: Array<{
+      orderSn?: string;
+      shopId?: string;
+      r2Key?: string;
+      ok?: boolean;
+    }> = [];
+    try {
+      const arr = JSON.parse(row.order_sns_json || '[]');
+      if (Array.isArray(arr)) parsedOrders = arr;
+    } catch {
+      parsedOrders = [];
+    }
+
+    const okOrders = parsedOrders.filter((o) => o && o.ok !== false && o.orderSn && o.shopId);
+    const allowedSet =
+      params?.allowedShopIds !== undefined
+        ? new Set(params.allowedShopIds.map((s) => String(s).trim()).filter(Boolean))
+        : null;
+
+    if (allowedSet && allowedSet.size === 0) {
+      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE' };
+    }
+
+    let targetOrders = okOrders;
+    let isRestrictedSubset = false;
+    if (allowedSet) {
+      if (row.shop_id !== 'all' && !allowedSet.has(row.shop_id)) {
+        return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE' };
+      }
+      targetOrders = okOrders.filter((o) => allowedSet.has(String(o.shopId || '')));
+      if (targetOrders.length === 0) {
+        return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE' };
+      }
+      isRestrictedSubset = targetOrders.length < okOrders.length;
+    }
+
+    const batchKey = this.buildBatchPdfKey(row.job_code, Number(row.created_at || Date.now()));
+    if (!isRestrictedSubset) {
+      try {
+        const cachedObj = await this.getLabelPdf(bucket, batchKey);
+        if (cachedObj) {
+          const rawBuf =
+            typeof (cachedObj as any).arrayBuffer === 'function'
+              ? await (cachedObj as any).arrayBuffer()
+              : cachedObj.body
+                ? await new Response(cachedObj.body).arrayBuffer()
+                : null;
+          const bytes = rawBuf ? new Uint8Array(rawBuf) : null;
+          if (isValidPdfBytes(bytes)) {
+            const parsedDoc = await PDFDocument.load(bytes!, { ignoreEncryption: true }).catch(() => null);
+            const pageCount = parsedDoc ? parsedDoc.getPageCount() : 0;
+            if (pageCount > 0) {
+              return {
+                ok: true,
+                jobCode: row.job_code,
+                pdfBytes: bytes!,
+                pageCount,
+                scoped: false,
+              };
+            }
+          }
+        }
+      } catch {
+        // Fallback to rebuilding from per-order R2 PDFs
+      }
+    }
+
+    const pdfItems: Array<{ orderSn: string; pdfBytes: Uint8Array }> = [];
+    for (const order of targetOrders) {
+      const orderSn = String(order.orderSn || '');
+      const shopId = String(order.shopId || '');
+      const r2Key = order.r2Key || this.buildLabelKey(shopId, orderSn);
+      try {
+        const obj = await this.getLabelPdf(bucket, r2Key);
+        if (!obj) continue;
+        const rawBuf =
+          typeof (obj as any).arrayBuffer === 'function'
+            ? await (obj as any).arrayBuffer()
+            : obj.body
+              ? await new Response(obj.body).arrayBuffer()
+              : null;
+        const bytes = rawBuf ? new Uint8Array(rawBuf) : null;
+        if (isValidPdfBytes(bytes)) {
+          pdfItems.push({ orderSn, pdfBytes: bytes! });
+        }
+      } catch {
+        // Skip unreadable single order label
+      }
+    }
+
+    if (pdfItems.length === 0) {
+      return { ok: false, reason: 'NO_PDF_LABELS' };
+    }
+
+    const merged = await this.mergePdfDocuments(pdfItems);
+    if (!merged.mergedBytes || merged.mergedPages === 0) {
+      return { ok: false, reason: 'NO_PDF_LABELS' };
+    }
+
+    if (!isRestrictedSubset) {
+      try {
+        await bucket.put(batchKey, merged.mergedBytes, {
+          httpMetadata: {
+            contentType: 'application/pdf',
+            cacheControl: 'public, max-age=604800, immutable',
+          },
+          customMetadata: {
+            job_code: row.job_code,
+            merged_pages: String(merged.mergedPages),
+            merged_orders: String(merged.mergedOrderSns.length),
+          },
+        });
+      } catch {
+        // Ignore R2 backfill cache write failure
+      }
+    }
+
+    return {
+      ok: true,
+      jobCode: row.job_code,
+      pdfBytes: merged.mergedBytes,
+      pageCount: merged.mergedPages,
+      scoped: isRestrictedSubset,
+    };
   }
 }
