@@ -4103,3 +4103,142 @@ body[data-active-view="view-order-list"] .canvas-stage.mobile-frame-active .cont
   font-size: 13px;
 }
 
+/* Slice C2 Mobile WebApp Returns & Print History 0-Table Cards & Bottom Sheets */
+.shv-ret-mob-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 2px;
+}
+
+.shv-ret-mob-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.shv-ret-mob-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shv-ret-mob-search-row {
+  gap: 6px;
+}
+
+.shv-ret-mob-ch-sel {
+  width: 108px;
+  min-height: 40px;
+  flex-shrink: 0;
+}
+
+.shv-ret-mob-batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.shv-ret-mob-batch-bar .btn {
+  min-height: 40px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.shv-ret-mob-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.shv-ret-mob-shop {
+  font-size: 12px;
+  color: #0f172a;
+}
+
+.shv-ret-mob-time,
+.shv-ret-mob-trk {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.shv-ret-mob-sn {
+  font-weight: 700;
+  color: var(--primary, #2563eb);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.shv-ret-mob-amt {
+  margin-left: auto;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.shv-ret-mob-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.shv-ret-mob-items {
+  margin: 6px 0;
+}
+
+.modal-backdrop.shv-mob-sheet-mode {
+  align-items: flex-end;
+  padding: 0;
+}
+
+.modal-backdrop.shv-mob-sheet-mode .modal-box {
+  width: 100%;
+  max-width: 100%;
+  border-radius: 16px 16px 0 0;
+  max-height: 86vh;
+  overflow-y: auto;
+}
+
+.shv-mob-sku-summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shv-mob-sku-summary-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.shv-mob-sku-qty-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: #475569;
+}
+
+.shv-prn-mob-sheet-panel {
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.shv-prn-mob-sheet-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+

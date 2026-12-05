@@ -15,6 +15,7 @@
     open: false,
     loading: false,
     printing: false,
+    surfaceOverride: null,
     search: '',
     jobs: [],
     schemaReady: true,
@@ -22,6 +23,10 @@
     viewerActiveIndex: 0,
     viewerJobCode: '',
     modalExcludedGroups: new Set(),
+    detailOpen: false,
+    detailLoading: false,
+    detailJob: null,
+    detailError: '',
   };
 
   function esc(str) {
@@ -109,21 +114,62 @@
     return dd + '/' + mm + '/' + yyyy + ' ' + hh + ':' + mi;
   }
 
+  var SVG = {
+    close: '<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+    printer: '<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>',
+    eye: '<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
+  };
+
+  function resolveSurface() {
+    if (state.surfaceOverride === 'mobile' || state.surfaceOverride === 'desktop') {
+      return state.surfaceOverride;
+    }
+    if (window.OmiHubOrderRouter && typeof window.OmiHubOrderRouter.getActiveSurface === 'function') {
+      return window.OmiHubOrderRouter.getActiveSurface();
+    }
+    var w = Number(window && window.innerWidth ? window.innerWidth : 0);
+    return (w > 0 && w <= 768) ? 'mobile' : 'desktop';
+  }
+
+  function hasRouterHost() {
+    if (!document || typeof document.getElementById !== 'function') return false;
+    return Boolean(document.getElementById('orders-desktop-workbench-host') || document.getElementById('orders-mobile-webapp-host'));
+  }
+
+  function formatSourceShortLabel(source) {
+    var s = String(source || '').toUpperCase();
+    if (s === 'MARKETPLACE_PDF') return 'Tem sàn';
+    if (s === 'R2_CACHE') return 'Bản lưu';
+    if (s === 'OMIHUB_THERMAL_A6') return 'A6 OmiHub';
+    if (s === 'OMIHUB_THERMAL_FALLBACK') return 'A6 chuẩn';
+    if (s === 'MERGED_BATCH') return 'Gộp A6';
+    return source ? String(source) : 'A6';
+  }
+
+  function formatSourceSummaryHuman(summary) {
+    if (!summary) return '';
+    return String(summary)
+      .replace(/R2_CACHE/g, 'Bản lưu')
+      .replace(/MARKETPLACE_PDF/g, 'Tem gốc sàn')
+      .replace(/OMIHUB_THERMAL_A6/g, 'OmiHub A6')
+      .replace(/OMIHUB_THERMAL_FALLBACK/g, 'A6 chuẩn');
+  }
+
   function sourceBadgeHtml(source) {
     var s = String(source || '').toUpperCase();
     if (s === 'MARKETPLACE_PDF') {
-      return '<span class="shv-prn-src-badge is-market">Tem gốc Sàn</span>';
+      return '<span class="shv-prn-src-badge is-market">Tem gốc sàn</span>';
     }
     if (s === 'R2_CACHE') {
-      return '<span class="shv-prn-src-badge is-r2">R2 Lưu trữ</span>';
+      return '<span class="shv-prn-src-badge is-r2">Đã lưu sẵn</span>';
     }
     if (s === 'OMIHUB_THERMAL_A6') {
       return '<span class="shv-prn-src-badge is-a6">A6 OmiHub</span>';
     }
     if (s === 'OMIHUB_THERMAL_FALLBACK') {
-      return '<span class="shv-prn-src-badge is-fallback">A6 Chuẩn hóa</span>';
+      return '<span class="shv-prn-src-badge is-fallback">A6 chuẩn hóa</span>';
     }
-    return '<span class="shv-prn-src-badge">' + esc(source || 'A6') + '</span>';
+    return '<span class="shv-prn-src-badge">' + esc(formatSourceShortLabel(source)) + '</span>';
   }
 
   function jobStatusBadgeHtml(status) {
@@ -159,12 +205,12 @@
             '<div style="font-weight:700; font-size:15px; color:#0f172a;">Phiếu Giao Hàng Chuẩn A6 (100×150mm)</div>' +
             '<div id="shv-a6-viewer-sub" style="font-size:11.5px; color:#64748b; margin-top:2px;">Đang chuẩn bị bản xem trước PDF...</div>' +
           '</div>' +
-          '<button type="button" class="modal-close-btn" id="shv-a6-viewer-close">✕</button>' +
+          '<button type="button" class="modal-close-btn" id="shv-a6-viewer-close" aria-label="Đóng">' + SVG.close + '</button>' +
         '</div>' +
         '<div class="modal-body" style="padding:14px 18px;">' +
           '<div id="shv-a6-viewer-tabs" class="shv-a6-viewer-tabs"></div>' +
           '<div id="shv-a6-viewer-frame-wrap" class="shv-a6-viewer-frame-wrap">' +
-            '<div id="shv-a6-viewer-status" class="shv-a6-viewer-status">Đang tải PDF từ kho lưu trữ R2...</div>' +
+            '<div id="shv-a6-viewer-status" class="shv-a6-viewer-status">Đang tải bản xem trước PDF...</div>' +
             '<iframe id="shv-a6-pdf-iframe" title="Xem phiếu in A6" style="width:100%; height:440px; border:1px solid #e2e8f0; border-radius:8px; background:#f8fafc; display:none;"></iframe>' +
           '</div>' +
         '</div>' +
@@ -228,7 +274,7 @@
         var cls = 'shv-a6-tab-pill' + (idx === index ? ' active' : '') + (it.ok === false ? ' is-fail' : '') + (it.isBatchMerged ? ' is-merged' : '');
         var pillLabel = it.isBatchMerged
           ? ('Tất cả (' + (it.pageCount || state.viewerItems.filter(function (x) { return !x.isBatchMerged && x.ok !== false; }).length) + ' đơn gộp)')
-          : ('#' + esc(it.orderSn) + (it.source ? ' · ' + esc(it.source) : ''));
+          : ('#' + esc(it.orderSn) + (it.source ? ' · ' + esc(formatSourceShortLabel(it.source)) : ''));
         return '<button type="button" class="' + cls + '" data-a6-idx="' + idx + '">' + pillLabel + '</button>';
       }).join('');
     }
@@ -274,7 +320,7 @@
     if (statusEl) {
       statusEl.style.display = 'block';
       statusEl.textContent = item.isBatchMerged
-        ? ('Đang tải file PDF gộp (' + Number(item.pageCount || 1) + ' đơn) từ R2...')
+        ? ('Đang tải file PDF gộp (' + Number(item.pageCount || 1) + ' đơn)...')
         : ('Đang tải tem PDF #' + item.orderSn + '...');
     }
     if (openTabBtn) openTabBtn.disabled = true;
@@ -539,6 +585,9 @@
   }
 
   function toggleNormalOrderContainers(hidden) {
+    if (hasRouterHost()) {
+      return;
+    }
     var orderView = document.getElementById('view-order-list');
     if (!orderView) return;
     var children = orderView.children;
@@ -573,6 +622,32 @@
   }
 
   function ensureWorkspaceRoot() {
+    var surface = resolveSurface();
+    var targetParent = null;
+    if (surface === 'mobile') {
+      var mobSubBody = document.getElementById('shv-mob-subroute-body');
+      var mobHost = document.getElementById('orders-mobile-webapp-host');
+      if (mobSubBody) targetParent = mobSubBody;
+      else if (mobHost) targetParent = mobHost;
+    } else {
+      var deskHost = document.getElementById('orders-desktop-workbench-host');
+      if (deskHost) targetParent = deskHost;
+    }
+
+    if (targetParent) {
+      var rootInHost = document.getElementById(WORKSPACE_ID);
+      if (!rootInHost || rootInHost.parentNode !== targetParent) {
+        targetParent.innerHTML = '';
+        rootInHost = document.createElement('section');
+        rootInHost.id = WORKSPACE_ID;
+        rootInHost.className = 'shv-prn-workspace';
+        targetParent.appendChild(rootInHost);
+        bindWorkspaceEvents(rootInHost);
+      }
+      return rootInHost;
+    }
+
+    // Legacy standalone fallback (TC-M5S3-03 VM test without router hosts)
     var orderView = document.getElementById('view-order-list');
     if (!orderView) return null;
     var root = document.getElementById(WORKSPACE_ID);
@@ -592,15 +667,148 @@
     return root;
   }
 
-  function renderJobsTableAndCards() {
+  function formatMoneyVnd(v) {
+    var n = Number(v || 0);
+    if (!Number.isFinite(n) || n <= 0) return '0 đ';
+    return Math.round(n).toLocaleString('vi-VN') + ' đ';
+  }
+
+  function renderJobDetailPanelHtml(surface) {
+    if (!state.detailOpen) return '';
+    var isMob = surface === 'mobile';
+    var panelId = isMob ? 'shv-prn-mob-detail-sheet' : 'shv-prn-job-detail-drawer';
+    var inner = '';
+    if (state.detailLoading) {
+      inner = '<div class="shv-ret-empty">Đang tải chi tiết lô in...</div>';
+    } else if (state.detailError) {
+      inner = '<div class="shv-ret-empty" style="color:#dc2626;">' + esc(state.detailError) + '</div>';
+    } else if (state.detailJob) {
+      var j = state.detailJob;
+      var orders = Array.isArray(j.orders) ? j.orders : [];
+      var ordersHtml = orders.map(function (o) {
+        var items = Array.isArray(o.items) ? o.items : [];
+        var skuRows = items.length > 0
+          ? items.map(function (it) {
+              return (
+                '<div class="shv-prn-detail-sku-line">' +
+                  '<span class="shv-prn-detail-sku">' + esc(it.sku || it.itemName) + '</span>' +
+                  '<span class="shv-prn-detail-sku-name">' + esc(it.itemName || '') + '</span>' +
+                  '<span class="shv-prn-detail-sku-qty">×' + Number(it.quantity || 1) + '</span>' +
+                '</div>'
+              );
+            }).join('')
+          : '<div class="shv-ret-muted">Chưa có chi tiết SKU</div>';
+        return (
+          '<div class="shv-prn-detail-order-card">' +
+            '<div class="shv-prn-detail-ord-head">' +
+              '<div>' +
+                '<strong class="shv-prn-detail-sn">#' + esc(o.orderSn) + '</strong> ' +
+                sourceBadgeHtml(o.source || '') +
+              '</div>' +
+              (o.ok
+                ? '<button type="button" class="btn btn-outline btn-sm shv-prn-reprint-one" data-prn-action="view-order-label" data-ordersn="' + esc(o.orderSn) + '" data-shopid="' + esc(o.shopId || '') + '">In lại</button>'
+                : '<span class="shv-prn-status is-fail">' + esc(o.error || 'Lỗi in') + '</span>') +
+            '</div>' +
+            '<div class="shv-prn-detail-ord-meta">' +
+              (o.trackingNumber ? ('MVĐ: <strong>' + esc(o.trackingNumber) + '</strong>') : 'Chưa có MVĐ') +
+              (o.shippingCarrier ? (' · ' + esc(o.shippingCarrier)) : '') +
+              (o.buyerName ? (' · Khách: ' + esc(o.buyerName)) : '') +
+              (o.totalAmount > 0 ? (' · ' + esc(formatMoneyVnd(o.totalAmount))) : '') +
+            '</div>' +
+            '<div class="shv-prn-detail-skus">' + skuRows + '</div>' +
+          '</div>'
+        );
+      }).join('');
+
+      inner =
+        '<div class="shv-prn-detail-summary">' +
+          '<div class="shv-prn-detail-sum-row">' +
+            '<span>Mã lô: <strong>' + esc(j.job_code) + '</strong></span>' +
+            jobStatusBadgeHtml(j.status) +
+          '</div>' +
+          '<div class="shv-prn-detail-sum-meta">' +
+            'Thời gian: ' + esc(formatTimeVn(j.created_at)) +
+            ' · Nhân viên: ' + esc(j.operator_id || 'operator') +
+            ' · ' + Number(j.success_count || 0) + '/' + Number(j.total_orders || 0) + ' đơn đạt' +
+          '</div>' +
+          (j.note ? '<div class="shv-prn-detail-note">Ghi chú: ' + esc(j.note) + '</div>' : '') +
+        '</div>' +
+        '<div class="shv-prn-detail-orders-list">' + ordersHtml + '</div>' +
+        '<div class="shv-prn-detail-footer">' +
+          '<button type="button" class="btn btn-primary" data-prn-action="reprint-detail-job" data-jobcode="' + esc(j.job_code) + '">' + SVG.printer + ' <span>In lại cả lô (A6)</span></button>' +
+          '<button type="button" class="btn btn-outline" data-prn-action="close-detail">Đóng</button>' +
+        '</div>';
+    }
+
+    if (isMob) {
+      return (
+        '<div id="' + panelId + '" class="shv-fin-sheet-backdrop is-open">' +
+          '<div class="shv-fin-sheet-panel shv-prn-mob-sheet-panel">' +
+            '<div class="shv-fin-sheet-head">' +
+              '<strong>Chi tiết lô in phiếu</strong>' +
+              '<button type="button" class="r35-btn r35-btn-sm" data-prn-action="close-detail" aria-label="Đóng">' + SVG.close + ' Đóng</button>' +
+            '</div>' +
+            '<div class="shv-fin-sheet-body shv-prn-mob-sheet-body">' + inner + '</div>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+
+    return (
+      '<aside id="' + panelId + '" class="shv-prn-detail-drawer" aria-label="Chi tiết lô in">' +
+        '<div class="shv-prn-drawer-backdrop" data-prn-action="close-detail"></div>' +
+        '<div class="shv-prn-drawer-panel">' +
+          '<div class="shv-prn-drawer-head">' +
+            '<div>' +
+              '<div class="shv-prn-drawer-title">Chi tiết lô in phiếu (A6)</div>' +
+              '<div class="shv-prn-drawer-sub">Xem từng đơn hàng, SKU sản phẩm và in lại phiếu khi cần.</div>' +
+            '</div>' +
+            '<button type="button" class="modal-close-btn" data-prn-action="close-detail" aria-label="Đóng">' + SVG.close + '</button>' +
+          '</div>' +
+          '<div class="shv-prn-drawer-body">' + inner + '</div>' +
+        '</div>' +
+      '</aside>'
+    );
+  }
+
+  function renderJobsBody(surface) {
     if (state.loading && state.jobs.length === 0) {
       return '<div class="shv-ret-empty">Đang tải lịch sử các lượt in tem A6...</div>';
     }
     if (!state.schemaReady) {
-      return '<div class="shv-ret-empty">Bảng lịch sử in đơn (Migration 0021) chưa được kích hoạt trên DB.</div>';
+      return '<div class="shv-ret-empty">Dữ liệu lịch sử in đơn đang được khởi tạo.</div>';
     }
     if (state.jobs.length === 0) {
       return '<div class="shv-ret-empty">Chưa có lượt in phiếu nào khớp bộ lọc. Hãy chọn đơn và bấm "In phiếu sàn (A6)" để tạo lô in đầu tiên.</div>';
+    }
+
+    if (surface === 'mobile') {
+      // Strictly 0 <table> tags on Mobile surface
+      var mobCards = state.jobs.map(function (job) {
+        var orders = Array.isArray(job.orders) ? job.orders : [];
+        var chips = orders.slice(0, 4).map(function (o) {
+          return '<button type="button" class="shv-prn-order-chip" data-prn-action="view-order-label" data-ordersn="' + esc(o.orderSn) + '" data-shopid="' + esc(o.shopId || '') + '">#' + esc(o.orderSn) + '</button>';
+        }).join('');
+        return (
+          '<div class="shv-ret-mob-card">' +
+            '<div class="shv-ret-mob-head">' +
+              '<strong style="font-family:monospace; color:var(--primary);">' + esc(job.job_code) + '</strong>' +
+              '<span style="font-size:11px; color:#64748b;">' + esc(formatTimeVn(job.created_at)) + '</span>' +
+            '</div>' +
+            '<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:4px 0;">' +
+              jobStatusBadgeHtml(job.status) +
+              '<span style="font-size:12px; font-weight:700;">' + Number(job.success_count || 0) + '/' + Number(job.total_orders || 0) + ' đơn</span>' +
+            '</div>' +
+            (job.source_summary ? '<div class="shv-ret-muted" style="margin-bottom:4px;">' + esc(formatSourceSummaryHuman(job.source_summary)) + '</div>' : '') +
+            '<div class="shv-prn-order-chips" style="margin:6px 0;">' + chips + (orders.length > 4 ? '<span class="shv-prn-more-txt">+' + (orders.length - 4) + '</span>' : '') + '</div>' +
+            '<div class="shv-ret-mob-foot" style="gap:8px;">' +
+              '<button type="button" class="r35-btn" style="flex:1;" data-prn-action="open-detail" data-jobcode="' + esc(job.job_code) + '">' + SVG.eye + ' <span>Chi tiết</span></button>' +
+              '<button type="button" class="r35-btn r35-btn-primary shv-ret-mob-confirm" style="flex:1;" data-prn-action="reprint-job" data-jobid="' + esc(job.id) + '">' + (Number(job.success_count || 0) >= 2 ? ('In cả lô (' + Number(job.success_count) + ')') : 'Xem &amp; In lại') + '</button>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+      return '<div class="shv-ret-mob-cards">' + mobCards + '</div>';
     }
 
     var deskRows = state.jobs.map(function (job) {
@@ -626,39 +834,19 @@
           '</td>' +
           '<td>' +
             '<div class="shv-prn-order-chips">' + chips + moreHtml + '</div>' +
-            (job.source_summary ? '<div style="font-size:11px; color:#64748b; margin-top:4px;">' + esc(job.source_summary) + '</div>' : '') +
+            (job.source_summary ? '<div style="font-size:11px; color:#64748b; margin-top:4px;">' + esc(formatSourceSummaryHuman(job.source_summary)) + '</div>' : '') +
           '</td>' +
           '<td>' +
             '<div style="font-size:12px; font-weight:600; color:#0f172a;">' + esc(job.operator_id || 'operator') + '</div>' +
             (job.note ? '<div style="font-size:11px; color:#64748b; margin-top:2px;">' + esc(job.note) + '</div>' : '') +
           '</td>' +
           '<td style="text-align:right;">' +
-            '<button type="button" class="btn btn-outline" style="padding:5px 10px; font-size:12px; font-weight:700;" data-prn-action="reprint-job" data-jobid="' + esc(job.id) + '">' + (Number(job.success_count || 0) >= 2 ? ('In cả lô (' + Number(job.success_count) + ' đơn)') : 'Xem / In lại lô') + '</button>' +
+            '<div style="display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap;">' +
+              '<button type="button" class="btn btn-outline" style="padding:5px 10px; font-size:12px; font-weight:600;" data-prn-action="open-detail" data-jobcode="' + esc(job.job_code) + '">Chi tiết lô</button>' +
+              '<button type="button" class="btn btn-outline" style="padding:5px 10px; font-size:12px; font-weight:700;" data-prn-action="reprint-job" data-jobid="' + esc(job.id) + '">' + (Number(job.success_count || 0) >= 2 ? ('In cả lô (' + Number(job.success_count) + ' đơn)') : 'Xem / In lại lô') + '</button>' +
+            '</div>' +
           '</td>' +
         '</tr>'
-      );
-    }).join('');
-
-    var mobCards = state.jobs.map(function (job) {
-      var orders = Array.isArray(job.orders) ? job.orders : [];
-      var chips = orders.slice(0, 4).map(function (o) {
-        return '<button type="button" class="shv-prn-order-chip" data-prn-action="view-order-label" data-ordersn="' + esc(o.orderSn) + '" data-shopid="' + esc(o.shopId || '') + '">#' + esc(o.orderSn) + '</button>';
-      }).join('');
-      return (
-        '<div class="shv-ret-mob-card">' +
-          '<div class="shv-ret-mob-head">' +
-            '<strong style="font-family:monospace; color:var(--primary);">' + esc(job.job_code) + '</strong>' +
-            '<span style="font-size:11px; color:#64748b;">' + esc(formatTimeVn(job.created_at)) + '</span>' +
-          '</div>' +
-          '<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:4px 0;">' +
-            jobStatusBadgeHtml(job.status) +
-            '<span style="font-size:12px; font-weight:700;">' + Number(job.success_count || 0) + '/' + Number(job.total_orders || 0) + ' đơn</span>' +
-          '</div>' +
-          '<div class="shv-prn-order-chips" style="margin:6px 0;">' + chips + (orders.length > 4 ? '<span class="shv-prn-more-txt">+' + (orders.length - 4) + '</span>' : '') + '</div>' +
-          '<div class="shv-ret-mob-foot">' +
-            '<button type="button" class="r35-btn r35-btn-primary shv-ret-mob-confirm" data-prn-action="reprint-job" data-jobid="' + esc(job.id) + '">' + (Number(job.success_count || 0) >= 2 ? ('In cả lô (' + Number(job.success_count) + ' đơn)') : 'Xem PDF &amp; In lại lô') + '</button>' +
-          '</div>' +
-        '</div>'
       );
     }).join('');
 
@@ -669,15 +857,14 @@
             '<tr>' +
               '<th>Mã lô &amp; Thời gian</th>' +
               '<th>Kết quả in</th>' +
-              '<th>Đơn hàng &amp; Nguồn tem R2</th>' +
+              '<th>Danh sách đơn &amp; Loại phiếu</th>' +
               '<th>Nhân viên &amp; Ghi chú</th>' +
               '<th style="text-align:right;">Thao tác</th>' +
             '</tr>' +
           '</thead>' +
           '<tbody>' + deskRows + '</tbody>' +
         '</table>' +
-      '</div>' +
-      '<div class="shv-ret-mob-cards">' + mobCards + '</div>'
+      '</div>'
     );
   }
 
@@ -689,18 +876,38 @@
       return;
     }
     root.style.display = 'block';
+    var surface = resolveSurface();
 
     var existingResults = document.getElementById('shv-prn-results-wrap');
+    var detailSlot = document.getElementById('shv-prn-detail-slot');
     if (existingResults && document.getElementById('shv-prn-search-input')) {
-      existingResults.innerHTML = renderJobsTableAndCards();
+      existingResults.innerHTML = renderJobsBody(surface);
+      if (detailSlot) detailSlot.innerHTML = renderJobDetailPanelHtml(surface);
+      return;
+    }
+
+    if (surface === 'mobile') {
+      root.innerHTML =
+        '<div class="shv-ret-mob-topbar">' +
+          '<div class="shv-ret-mob-title">Lịch sử in đơn (Khổ A6)</div>' +
+          '<div class="shv-ret-mob-top-actions">' +
+            '<button type="button" class="r35-btn r35-btn-sm" data-prn-action="export-csv">Xuất Excel</button>' +
+            '<button type="button" class="r35-btn r35-btn-sm r35-btn-primary" data-prn-action="refresh">Làm mới</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="shv-mob-toolbar-bar shv-ret-mob-search-row">' +
+          '<input type="search" id="shv-prn-search-input" class="shv-mob-search-inp" style="padding-left:12px;" placeholder="Tìm mã lô IN-, mã đơn, nhân viên..." value="' + esc(state.search) + '" />' +
+        '</div>' +
+        '<div id="shv-prn-results-wrap">' + renderJobsBody('mobile') + '</div>' +
+        '<div id="shv-prn-detail-slot">' + renderJobDetailPanelHtml('mobile') + '</div>';
       return;
     }
 
     root.innerHTML =
       '<div class="shv-ret-header">' +
         '<div>' +
-          '<h3 style="margin:0; font-size:16px; color:#0f172a;">Lịch sử in đơn &amp; Kho tem R2 (A6)</h3>' +
-          '<div style="font-size:12px; color:#64748b; margin-top:2px;">Lưu vết mọi lô in tem nhiệt A6; bấm từng mã đơn hoặc cả lô để mở lại bản PDF từ R2.</div>' +
+          '<h3 style="margin:0; font-size:16px; color:#0f172a;">Lịch sử in đơn (Khổ A6)</h3>' +
+          '<div style="font-size:12px; color:#64748b; margin-top:2px;">Theo dõi lịch sử các lô in phiếu giao hàng A6; bấm từng mã đơn hoặc Chi tiết lô để xem SKU và in lại.</div>' +
         '</div>' +
         '<div style="display:flex; gap:8px; flex-wrap:wrap;">' +
           '<button type="button" class="btn btn-outline" data-prn-action="export-csv">Xuất Excel</button>' +
@@ -711,7 +918,40 @@
       '<div class="card shv-ret-toolbar">' +
         '<input type="search" id="shv-prn-search-input" class="search-input" placeholder="Tìm mã lô IN-, mã đơn hàng, nhân viên..." value="' + esc(state.search) + '" />' +
       '</div>' +
-      '<div id="shv-prn-results-wrap">' + renderJobsTableAndCards() + '</div>';
+      '<div id="shv-prn-results-wrap">' + renderJobsBody('desktop') + '</div>' +
+      '<div id="shv-prn-detail-slot">' + renderJobDetailPanelHtml('desktop') + '</div>';
+  }
+
+  async function openJobDetailDrawer(jobCode) {
+    var cleanCode = String(jobCode || '').trim();
+    if (!cleanCode) return;
+    var reqFn = requester();
+    if (!reqFn) return;
+    state.detailOpen = true;
+    state.detailLoading = true;
+    state.detailError = '';
+    state.detailJob = null;
+    renderWorkspace();
+    try {
+      var res = await reqFn('GET', '/api/v1/orders/print-jobs/' + encodeURIComponent(cleanCode));
+      if (!res || !res.ok || !res.json || !res.json.success || !res.json.data) {
+        state.detailError = (res && res.json && res.json.error && res.json.error.message) || 'Không tải được chi tiết lô in.';
+      } else {
+        state.detailJob = res.json.data;
+      }
+    } catch (err) {
+      state.detailError = (err && err.message) || 'Không tải được chi tiết lô in.';
+    } finally {
+      state.detailLoading = false;
+      renderWorkspace();
+    }
+  }
+
+  function closeJobDetailDrawer() {
+    state.detailOpen = false;
+    state.detailLoading = false;
+    state.detailError = '';
+    renderWorkspace();
   }
 
   async function loadPrintJobs(options) {
@@ -749,11 +989,40 @@
       if (!btn) return;
       var action = btn.getAttribute('data-prn-action');
       if (action === 'close') {
-        closePrintHistoryWorkspace();
+        if (hasRouterHost() && typeof window.switchOrderSubRoute === 'function') {
+          window.switchOrderSubRoute('orders');
+        } else {
+          closePrintHistoryWorkspace();
+        }
       } else if (action === 'refresh') {
         loadPrintJobs();
       } else if (action === 'export-csv') {
         exportPrintJobsCsv();
+      } else if (action === 'open-detail') {
+        openJobDetailDrawer(btn.getAttribute('data-jobcode') || '');
+      } else if (action === 'close-detail') {
+        closeJobDetailDrawer();
+      } else if (action === 'reprint-detail-job') {
+        var detailCode = btn.getAttribute('data-jobcode') || '';
+        var matchedByCode = state.jobs.find(function (j) { return j.job_code === detailCode; }) || state.detailJob;
+        if (matchedByCode && Array.isArray(matchedByCode.orders) && matchedByCode.orders.length > 0) {
+          openPdfViewer(
+            matchedByCode.orders.map(function (o) {
+              return {
+                ok: o.ok !== false,
+                orderSn: o.orderSn,
+                shopId: o.shopId || '',
+                source: o.source || 'R2_CACHE',
+                error: o.error,
+                labelUrl: '/api/v1/orders/' + encodeURIComponent(o.orderSn) + '/label' + (o.shopId ? ('?shop_id=' + encodeURIComponent(o.shopId)) : ''),
+              };
+            }),
+            matchedByCode.job_code,
+            {
+              mergedPdfUrl: matchedByCode.merged_pdf_url || ('/api/v1/orders/print-jobs/' + encodeURIComponent(matchedByCode.job_code) + '/pdf'),
+            }
+          );
+        }
       } else if (action === 'view-order-label') {
         var orderSn = btn.getAttribute('data-ordersn') || '';
         var shopId = btn.getAttribute('data-shopid') || '';
@@ -789,14 +1058,16 @@
     });
   }
 
-  function openPrintHistoryWorkspace() {
+  function openPrintHistoryWorkspace(opts) {
     if (window.OmiHubReturnsManager && typeof window.OmiHubReturnsManager.isReturnsWorkspaceOpen === 'function' && window.OmiHubReturnsManager.isReturnsWorkspaceOpen()) {
       window.OmiHubReturnsManager.closeReturnsWorkspace();
     }
     if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen === 'function' && window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen()) {
       window.OmiHubWarehouseOps.closeWarehouseWorkspace();
     }
+    state.surfaceOverride = opts && opts.surface ? opts.surface : null;
     state.open = true;
+    state.detailOpen = false;
     toggleNormalOrderContainers(true);
     ensureWorkspaceRoot();
     var btn = document.getElementById('btn-period-print-history');
@@ -807,11 +1078,13 @@
   function closePrintHistoryWorkspace() {
     if (!state.open) return;
     state.open = false;
+    state.surfaceOverride = null;
+    state.detailOpen = false;
     toggleNormalOrderContainers(false);
     renderWorkspace();
     var btn = document.getElementById('btn-period-print-history');
     if (btn) btn.classList.remove('active');
-    if (window.OmiHubOrdersMobile && typeof window.OmiHubOrdersMobile.sync === 'function') {
+    if (!hasRouterHost() && window.OmiHubOrdersMobile && typeof window.OmiHubOrdersMobile.sync === 'function') {
       window.OmiHubOrdersMobile.sync();
     }
   }
@@ -974,7 +1247,7 @@
 
   function buildPrintJobsCsvContent(jobsList) {
     var list = Array.isArray(jobsList) ? jobsList : state.jobs;
-    var headers = ['Mã lô in', 'Thời gian (VN)', 'Trạng thái', 'Thành công', 'Tổng đơn', 'Danh sách mã đơn', 'Nguồn tem R2', 'Nhân viên', 'Ghi chú'];
+    var headers = ['Mã lô in', 'Thời gian (VN)', 'Trạng thái', 'Thành công', 'Tổng đơn', 'Danh sách mã đơn', 'Loại phiếu in', 'Nhân viên', 'Ghi chú'];
     var rows = [headers.map(sanitizeCsvCell).join(',')];
     for (var i = 0; i < list.length; i++) {
       var job = list[i] || {};
@@ -986,7 +1259,7 @@
         Number(job.success_count || 0),
         Number(job.total_orders || 0),
         ordSns,
-        job.source_summary || '',
+        formatSourceSummaryHuman(job.source_summary || ''),
         job.operator_id || '',
         job.note || '',
       ].map(sanitizeCsvCell).join(','));
@@ -1024,6 +1297,8 @@
     openPdfViewer: openPdfViewer,
     openPrintHistoryWorkspace: openPrintHistoryWorkspace,
     closePrintHistoryWorkspace: closePrintHistoryWorkspace,
+    openJobDetailDrawer: openJobDetailDrawer,
+    closeJobDetailDrawer: closeJobDetailDrawer,
     exportPrintJobsCsv: exportPrintJobsCsv,
     buildPrintJobsCsvContent: buildPrintJobsCsvContent,
     isPrintHistoryOpen: function () { return state.open; },

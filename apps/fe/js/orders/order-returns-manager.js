@@ -1,25 +1,36 @@
 /**
- * OmiHub ERP — Returns & Failed-Delivery Management Workspace (M5 Slice 2)
- * Separates Failed Delivery (Giao không thành công) vs Return/Refund (Trả hàng / Hoàn tiền)
- * and wires "Xác nhận đã nhận hàng hoàn" to inventory restock.
+ * OmiHub ERP — Returns & Failed-Delivery Management Workspace (M5 Slice 2 + C2 Separation)
+ * Physically separates Desktop Table Workbench (#orders-desktop-workbench-host) from
+ * Mobile WebApp 0-<table> Cards + Bottom Sheet (#orders-mobile-webapp-host),
+ * with batch receipt confirmation and SKU aggregation ("Xem hàng").
  */
 (function (window, document) {
   'use strict';
 
   var WORKSPACE_ID = 'shv-returns-workspace';
   var MODAL_ID = 'modal-confirm-return-receipt';
+  var SKU_MODAL_ID = 'modal-ret-sku-summary';
   var searchDebounceTimer = null;
+
+  var SVG = {
+    close: '<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+    refresh: '<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>',
+    check: '<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>',
+    box: '<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>',
+  };
 
   var state = {
     open: false,
     loading: false,
     syncing: false,
     confirming: false,
+    surfaceOverride: null,
     returnType: 'all',
     status: 'all',
     channel: 'all',
     search: '',
     items: [],
+    selectedIds: new Set(),
     counts: {
       all: 0,
       failedDelivery: 0,
@@ -30,6 +41,7 @@
       restocked: 0,
     },
     confirmTarget: null,
+    confirmBatchIds: [],
   };
 
   function esc(str) {
@@ -46,6 +58,22 @@
     return window.apiRequest || (window.omihubLiveApi && window.omihubLiveApi.request) || null;
   }
 
+  function resolveSurface() {
+    if (state.surfaceOverride === 'mobile' || state.surfaceOverride === 'desktop') {
+      return state.surfaceOverride;
+    }
+    if (window.OmiHubOrderRouter && typeof window.OmiHubOrderRouter.getActiveSurface === 'function') {
+      return window.OmiHubOrderRouter.getActiveSurface();
+    }
+    var w = Number(window && window.innerWidth ? window.innerWidth : 0);
+    return (w > 0 && w <= 768) ? 'mobile' : 'desktop';
+  }
+
+  function hasRouterHost() {
+    if (!document || typeof document.getElementById !== 'function') return false;
+    return Boolean(document.getElementById('orders-desktop-workbench-host') || document.getElementById('orders-mobile-webapp-host'));
+  }
+
   function formatMoney(v) {
     var num = Number(v || 0);
     if (!Number.isFinite(num) || num <= 0) return '0 đ';
@@ -59,6 +87,10 @@
     if (Number.isNaN(d.getTime())) return '';
     var pad = function (n) { return n < 10 ? '0' + n : String(n); };
     return pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ' ' + pad(d.getUTCDate()) + '/' + pad(d.getUTCMonth() + 1) + '/' + d.getUTCFullYear();
+  }
+
+  function isRowDone(row) {
+    return row && (row.ui_status === 'RESTOCKED' || row.ui_status === 'DAMAGED');
   }
 
   function channelBadgeHtml(channel) {
@@ -112,6 +144,15 @@
   }
 
   function toggleNormalOrderContainers(showReturns) {
+    var btnReturns = document.getElementById('btn-period-returns');
+    if (btnReturns) btnReturns.classList.toggle('active', Boolean(showReturns));
+    var mobRetBtn = document.getElementById('shv-ord-mob-returns-btn');
+    if (mobRetBtn) mobRetBtn.classList.toggle('is-active', Boolean(showReturns));
+
+    if (hasRouterHost()) {
+      return;
+    }
+
     var orderView = document.getElementById('view-order-list');
     if (!orderView) return;
 
@@ -162,14 +203,35 @@
         delete actionCard.dataset.shvPrevDisplay;
       }
     }
-
-    var btnReturns = document.getElementById('btn-period-returns');
-    if (btnReturns) btnReturns.classList.toggle('active', Boolean(showReturns));
-    var mobRetBtn = document.getElementById('shv-ord-mob-returns-btn');
-    if (mobRetBtn) mobRetBtn.classList.toggle('is-active', Boolean(showReturns));
   }
 
   function ensureWorkspaceRoot() {
+    var surface = resolveSurface();
+    var targetParent = null;
+    if (surface === 'mobile') {
+      var mobSubBody = document.getElementById('shv-mob-subroute-body');
+      var mobHost = document.getElementById('orders-mobile-webapp-host');
+      if (mobSubBody) targetParent = mobSubBody;
+      else if (mobHost) targetParent = mobHost;
+    } else {
+      var deskHost = document.getElementById('orders-desktop-workbench-host');
+      if (deskHost) targetParent = deskHost;
+    }
+
+    if (targetParent) {
+      var rootInHost = document.getElementById(WORKSPACE_ID);
+      if (!rootInHost || rootInHost.parentNode !== targetParent) {
+        targetParent.innerHTML = '';
+        rootInHost = document.createElement('div');
+        rootInHost.id = WORKSPACE_ID;
+        rootInHost.className = 'shv-ret-workspace';
+        targetParent.appendChild(rootInHost);
+        bindWorkspaceEvents(rootInHost);
+      }
+      return rootInHost;
+    }
+
+    // Legacy standalone DOM fallback (for TC-M5S2-04 VM test without OmiHubOrderRouter hosts)
     var orderView = document.getElementById('view-order-list');
     if (!orderView) return null;
     var root = document.getElementById(WORKSPACE_ID);
@@ -191,7 +253,7 @@
 
   function renderItemsSummaryHtml(items) {
     if (!Array.isArray(items) || items.length === 0) {
-      return '<div style="font-size:12px; color:#64748b;">Chưa có chi tiết sản phẩm</div>';
+      return '<div class="shv-ret-empty-sku">Chưa có chi tiết sản phẩm</div>';
     }
     return items.slice(0, 3).map(function (it) {
       return (
@@ -207,6 +269,19 @@
     }).join('');
   }
 
+  function getSelectableItems() {
+    return state.items.filter(function (row) { return row && !isRowDone(row); });
+  }
+
+  function syncSelectedIdsWithItems() {
+    var existing = new Set(getSelectableItems().map(function (r) { return r.id; }));
+    var next = new Set();
+    state.selectedIds.forEach(function (id) {
+      if (existing.has(id)) next.add(id);
+    });
+    state.selectedIds = next;
+  }
+
   function renderDesktopTableHtml() {
     if (state.loading) {
       return '<div class="shv-ret-empty">Đang tải danh sách trả hàng / giao không thành công...</div>';
@@ -214,16 +289,23 @@
     if (!state.items.length) {
       return (
         '<div class="shv-ret-empty">' +
-          '<div style="font-weight:700; color:#0f172a; margin-bottom:4px;">Chưa có đơn trả hàng / hoàn tiền nào khớp bộ lọc</div>' +
-          '<div style="font-size:12px; color:#64748b; margin-bottom:12px;">Bấm "Đồng bộ đơn hoàn" để lấy dữ liệu mới nhất từ Shopee, Lazada và TikTok Shop.</div>' +
+          '<div class="shv-ret-empty-title">Chưa có đơn trả hàng / hoàn tiền nào khớp bộ lọc</div>' +
+          '<div class="shv-ret-empty-sub">Bấm "Đồng bộ đơn hoàn" để lấy dữ liệu mới nhất từ Shopee, Lazada và TikTok Shop.</div>' +
           '<button type="button" class="btn btn-primary" data-ret-action="sync">Đồng bộ đơn hoàn ngay</button>' +
         '</div>'
       );
     }
 
+    var selectable = getSelectableItems();
+    var allChecked = selectable.length > 0 && selectable.every(function (r) { return state.selectedIds.has(r.id); });
+
     var rowsHtml = state.items.map(function (row) {
-      var isDone = row.ui_status === 'RESTOCKED' || row.ui_status === 'DAMAGED';
-      var actionHtml = isDone
+      var done = isRowDone(row);
+      var checked = !done && state.selectedIds.has(row.id);
+      var checkboxCell = done
+        ? '<td class="shv-ret-cb-cell"><span class="shv-ret-cb-done">-</span></td>'
+        : '<td class="shv-ret-cb-cell"><input type="checkbox" class="shv-ret-row-cb" data-ret-select="' + esc(row.id) + '" aria-label="Chọn đơn ' + esc(row.order_sn) + '"' + (checked ? ' checked' : '') + ' /></td>';
+      var actionHtml = done
         ? '<span class="shv-ret-confirmed-note">' + (row.ui_status === 'RESTOCKED' ? 'Đã nhập kho' : 'Đã nhận (Hỏng)') + '</span>'
         : '<button type="button" class="btn btn-primary btn-sm shv-ret-confirm-btn" data-ret-action="open-confirm" data-ret-id="' + esc(row.id) + '">Xác nhận đã nhận hoàn</button>';
       var returnIdLine = row.return_sn && row.return_sn !== row.order_sn
@@ -231,41 +313,43 @@
         : '';
       var trackingLine = row.tracking_number
         ? '<div><strong>' + esc(row.tracking_number) + '</strong> ' + copyChipHtml(row.tracking_number, 'mã vận đơn') + '</div>'
-        : '<div style="color:#94a3b8; font-size:11.5px;">Chưa có MVĐ</div>';
+        : '<div class="shv-ret-muted">Chưa có MVĐ</div>';
 
       return (
         '<tr>' +
+          checkboxCell +
           '<td>' + renderItemsSummaryHtml(row.items) + '</td>' +
           '<td>' +
-            '<div style="font-weight:700; color:var(--primary); font-family:monospace;">#' + esc(row.order_sn) + ' ' + copyChipHtml(row.order_sn, 'mã đơn') + '</div>' +
+            '<div class="shv-ret-ordersn">#' + esc(row.order_sn) + ' ' + copyChipHtml(row.order_sn, 'mã đơn') + '</div>' +
             returnIdLine +
-            (row.buyer_name ? '<div style="font-size:11.5px; color:#475569; margin-top:2px;">Khách: ' + esc(row.buyer_name) + '</div>' : '') +
+            (row.buyer_name ? '<div class="shv-ret-buyer">Khách: ' + esc(row.buyer_name) + '</div>' : '') +
           '</td>' +
           '<td>' +
-            '<div style="margin-bottom:4px;">' + typeBadgeHtml(row.return_type) + '</div>' +
-            '<div style="font-size:12px; color:#0f172a; font-weight:600;">Hoàn: ' + esc(formatMoney(row.refund_amount || row.total_amount)) + '</div>' +
+            '<div class="shv-ret-type-wrap">' + typeBadgeHtml(row.return_type) + '</div>' +
+            '<div class="shv-ret-refund-amt">Hoàn: ' + esc(formatMoney(row.refund_amount || row.total_amount)) + '</div>' +
             (row.reason ? '<div class="shv-ret-reason" title="' + esc(row.reason) + '">' + esc(row.reason) + '</div>' : '') +
           '</td>' +
           '<td>' +
             trackingLine +
-            (row.shipping_carrier ? '<div style="font-size:11.5px; color:#64748b;">' + esc(row.shipping_carrier) + '</div>' : '') +
-            '<div style="margin-top:4px;">' + uiStatusBadgeHtml(row.ui_status) + '</div>' +
+            (row.shipping_carrier ? '<div class="shv-ret-carrier">' + esc(row.shipping_carrier) + '</div>' : '') +
+            '<div class="shv-ret-status-wrap">' + uiStatusBadgeHtml(row.ui_status) + '</div>' +
           '</td>' +
           '<td>' +
-            '<div style="margin-bottom:4px;">' + channelBadgeHtml(row.channel) + '</div>' +
-            '<div style="font-size:12px; font-weight:600; color:#334155;">' + esc(row.shop_name) + '</div>' +
-            '<div style="font-size:11px; color:#64748b; margin-top:2px;">' + esc(formatTimeVn(row.updated_at || row.created_at)) + '</div>' +
+            '<div class="shv-ret-ch-wrap">' + channelBadgeHtml(row.channel) + '</div>' +
+            '<div class="shv-ret-shop-name">' + esc(row.shop_name) + '</div>' +
+            '<div class="shv-ret-time">' + esc(formatTimeVn(row.updated_at || row.created_at)) + '</div>' +
           '</td>' +
-          '<td style="text-align:right;">' + actionHtml + '</td>' +
+          '<td class="shv-ret-act-cell">' + actionHtml + '</td>' +
         '</tr>'
       );
     }).join('');
 
     return (
       '<div class="data-card shv-ret-desk-card">' +
-        '<table class="data-table">' +
+        '<table class="data-table shv-ret-table">' +
           '<thead>' +
             '<tr>' +
+              '<th class="shv-ret-cb-th"><input type="checkbox" id="shv-ret-select-all" aria-label="Chọn tất cả đơn hoàn chưa xác nhận"' + (allChecked ? ' checked' : '') + ' /></th>' +
               '<th>Sản phẩm &amp; SKU</th>' +
               '<th>Mã đơn &amp; Mã hoàn</th>' +
               '<th>Phân loại &amp; Lý do</th>' +
@@ -281,29 +365,45 @@
   }
 
   function renderMobileCardsHtml() {
-    if (state.loading || !state.items.length) return '';
+    if (state.loading) {
+      return '<div class="shv-mob-empty-state">Đang tải danh sách trả hàng...</div>';
+    }
+    if (!state.items.length) {
+      return (
+        '<div class="shv-mob-empty-state">' +
+          '<div class="shv-ret-empty-title">Chưa có đơn trả hàng / hoàn tiền nào</div>' +
+          '<button type="button" class="r35-btn r35-btn-primary" style="margin-top:10px;" data-ret-action="sync">Đồng bộ đơn hoàn</button>' +
+        '</div>'
+      );
+    }
+
     var cards = state.items.map(function (row) {
-      var isDone = row.ui_status === 'RESTOCKED' || row.ui_status === 'DAMAGED';
-      var btnHtml = isDone
+      var done = isRowDone(row);
+      var checked = !done && state.selectedIds.has(row.id);
+      var cbHtml = done
+        ? ''
+        : '<input type="checkbox" class="shv-ord-mob-cb shv-ret-mob-cb" data-ret-select="' + esc(row.id) + '" aria-label="Chọn đơn hoàn ' + esc(row.order_sn) + '"' + (checked ? ' checked' : '') + ' />';
+      var btnHtml = done
         ? '<span class="shv-ret-confirmed-note">' + (row.ui_status === 'RESTOCKED' ? 'Đã nhập lại kho' : 'Đã nhận (Hàng hỏng)') + '</span>'
         : '<button type="button" class="r35-btn r35-btn-primary shv-ret-mob-confirm" data-ret-action="open-confirm" data-ret-id="' + esc(row.id) + '">Xác nhận đã nhận hoàn</button>';
 
       return (
-        '<div class="shv-ret-mob-card">' +
+        '<div class="shv-ret-mob-card' + (checked ? ' is-selected' : '') + '">' +
           '<div class="shv-ret-mob-head">' +
-            '<div>' + channelBadgeHtml(row.channel) + ' <strong style="font-size:12px;">' + esc(row.shop_name) + '</strong></div>' +
-            '<span style="font-size:11px; color:#64748b;">' + esc(formatTimeVn(row.updated_at || row.created_at)) + '</span>' +
+            '<div class="shv-ret-mob-head-left">' + cbHtml + channelBadgeHtml(row.channel) + ' <strong class="shv-ret-mob-shop">' + esc(row.shop_name) + '</strong></div>' +
+            '<span class="shv-ret-mob-time">' + esc(formatTimeVn(row.updated_at || row.created_at)) + '</span>' +
           '</div>' +
           '<div class="shv-ret-mob-codes">' +
-            '<span style="font-weight:700; color:var(--primary); font-family:monospace;">#' + esc(row.order_sn) + '</span> ' + copyChipHtml(row.order_sn, 'mã đơn') +
-            '<span style="margin-left:auto; font-weight:700;">' + esc(formatMoney(row.refund_amount || row.total_amount)) + '</span>' +
+            '<span class="shv-ret-mob-sn">#' + esc(row.order_sn) + '</span> ' + copyChipHtml(row.order_sn, 'mã đơn') +
+            '<span class="shv-ret-mob-amt">' + esc(formatMoney(row.refund_amount || row.total_amount)) + '</span>' +
           '</div>' +
-          '<div style="display:flex; flex-wrap:wrap; gap:6px; margin:6px 0;">' +
+          '<div class="shv-ret-mob-badges">' +
             typeBadgeHtml(row.return_type) +
             uiStatusBadgeHtml(row.ui_status) +
           '</div>' +
+          (row.tracking_number ? '<div class="shv-ret-mob-trk">MVĐ: <strong>' + esc(row.tracking_number) + '</strong>' + (row.shipping_carrier ? (' · ' + esc(row.shipping_carrier)) : '') + '</div>' : '') +
           (row.reason ? '<div class="shv-ret-reason">' + esc(row.reason) + '</div>' : '') +
-          '<div style="margin:6px 0;">' + renderItemsSummaryHtml(row.items) + '</div>' +
+          '<div class="shv-ret-mob-items">' + renderItemsSummaryHtml(row.items) + '</div>' +
           '<div class="shv-ret-mob-foot">' + btnHtml + '</div>' +
         '</div>'
       );
@@ -319,7 +419,9 @@
       return;
     }
     root.style.display = 'block';
+    syncSelectedIdsWithItems();
 
+    var surface = resolveSurface();
     var c = state.counts;
     var typeTabs = [
       { key: 'all', label: 'Tất cả đơn hoàn', cnt: c.all },
@@ -346,15 +448,50 @@
         }).join('') +
       '</div>';
 
+    var selCount = state.selectedIds.size;
+    var bodyContent = surface === 'mobile' ? renderMobileCardsHtml() : renderDesktopTableHtml();
+    var batchBtnHtml = selCount > 0
+      ? '<button type="button" class="btn btn-primary" data-ret-action="open-batch-confirm">' + SVG.check + ' <span>Xác nhận hoàn hàng loạt (' + selCount + ')</span></button>'
+      : '<button type="button" class="btn btn-outline" data-ret-action="open-batch-confirm" disabled>' + SVG.check + ' <span>Xác nhận hoàn hàng loạt (0)</span></button>';
+    var skuBtnHtml = '<button type="button" class="btn btn-outline" data-ret-action="open-sku-summary">' + SVG.box + ' <span>Xem hàng' + (selCount > 0 ? (' (' + selCount + ' đơn)') : '') + '</span></button>';
+
     var existingBody = root.querySelector('#shv-ret-results-wrap');
     if (existingBody && root.querySelector('#shv-ret-tabs-wrap')) {
       root.querySelector('#shv-ret-tabs-wrap').innerHTML = headerTabsHtml;
+      var actionSlot = root.querySelector('#shv-ret-batch-slot');
+      if (actionSlot) {
+        actionSlot.innerHTML = batchBtnHtml + skuBtnHtml;
+      }
       var syncBtn = root.querySelector('[data-ret-action="sync"]');
       if (syncBtn) {
         syncBtn.disabled = Boolean(state.syncing);
-        syncBtn.textContent = state.syncing ? 'Đang đồng bộ...' : 'Đồng bộ đơn hoàn';
+        syncBtn.textContent = state.syncing ? 'Đang đồng bộ...' : (surface === 'mobile' ? 'Đồng bộ' : 'Đồng bộ đơn hoàn');
       }
-      existingBody.innerHTML = renderDesktopTableHtml() + renderMobileCardsHtml();
+      existingBody.innerHTML = bodyContent;
+      return;
+    }
+
+    if (surface === 'mobile') {
+      root.innerHTML =
+        '<div class="shv-ret-mob-topbar">' +
+          '<div class="shv-ret-mob-title">Quản lý trả hàng</div>' +
+          '<div class="shv-ret-mob-top-actions">' +
+            '<button type="button" class="r35-btn r35-btn-sm" data-ret-action="open-sku-summary">' + SVG.box + ' <span>Xem hàng</span></button>' +
+            '<button type="button" class="r35-btn r35-btn-sm r35-btn-primary" data-ret-action="sync"' + (state.syncing ? ' disabled' : '') + '>' + (state.syncing ? 'Đang đồng bộ...' : 'Đồng bộ') + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div id="shv-ret-tabs-wrap">' + headerTabsHtml + '</div>' +
+        '<div class="shv-mob-toolbar-bar shv-ret-mob-search-row">' +
+          '<input type="search" id="shv-ret-search-input" class="shv-mob-search-inp" style="padding-left:12px;" placeholder="Tìm mã đơn, mã hoàn, MVĐ, SKU..." value="' + esc(state.search) + '" />' +
+          '<select id="shv-ret-channel-select" class="r35-select shv-ret-mob-ch-sel" aria-label="Lọc sàn trả hàng">' +
+            '<option value="all"' + (state.channel === 'all' ? ' selected' : '') + '>Mọi sàn</option>' +
+            '<option value="shopee"' + (state.channel === 'shopee' ? ' selected' : '') + '>Shopee</option>' +
+            '<option value="lazada"' + (state.channel === 'lazada' ? ' selected' : '') + '>Lazada</option>' +
+            '<option value="tiktok"' + (state.channel === 'tiktok' ? ' selected' : '') + '>TikTok</option>' +
+          '</select>' +
+        '</div>' +
+        '<div id="shv-ret-batch-slot" class="shv-ret-mob-batch-bar">' + batchBtnHtml + skuBtnHtml + '</div>' +
+        '<div id="shv-ret-results-wrap">' + bodyContent + '</div>';
       return;
     }
 
@@ -365,6 +502,7 @@
           '<div class="shv-ret-sub">Theo dõi đơn hoàn Shopee, Lazada, TikTok Shop và xác nhận nhập lại tồn kho.</div>' +
         '</div>' +
         '<div class="shv-ret-header-actions">' +
+          '<span id="shv-ret-batch-slot" class="shv-ret-batch-slot">' + batchBtnHtml + skuBtnHtml + '</span>' +
           '<button type="button" class="btn btn-outline" data-ret-action="close">Quay lại đơn bán hàng</button>' +
           '<button type="button" class="btn btn-primary" data-ret-action="sync"' + (state.syncing ? ' disabled' : '') + '>' +
             (state.syncing ? 'Đang đồng bộ...' : 'Đồng bộ đơn hoàn') +
@@ -381,7 +519,7 @@
           '<option value="tiktok"' + (state.channel === 'tiktok' ? ' selected' : '') + '>TikTok Shop</option>' +
         '</select>' +
       '</div>' +
-      '<div id="shv-ret-results-wrap">' + renderDesktopTableHtml() + renderMobileCardsHtml() + '</div>';
+      '<div id="shv-ret-results-wrap">' + bodyContent + '</div>';
   }
 
   function ensureConfirmModalMounted() {
@@ -391,14 +529,14 @@
     wrap.id = MODAL_ID;
     wrap.className = 'modal-backdrop';
     wrap.innerHTML =
-      '<div class="modal-box" style="max-width:460px;">' +
-        '<div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:14px 20px;">' +
-          '<div style="font-weight:700; font-size:15px; color:#0f172a;">Xác nhận đã nhận hàng hoàn <span id="shv-ret-modal-ordersn" style="color:var(--primary); font-family:monospace;"></span></div>' +
-          '<button type="button" class="modal-close-btn" id="shv-ret-modal-close" aria-label="Đóng">✕</button>' +
+      '<div class="modal-box shv-ret-confirm-box">' +
+        '<div class="modal-header shv-ret-modal-hdr">' +
+          '<div class="shv-ret-modal-title">Xác nhận đã nhận hàng hoàn <span id="shv-ret-modal-ordersn" class="shv-ret-modal-sn"></span></div>' +
+          '<button type="button" class="modal-close-btn" id="shv-ret-modal-close" aria-label="Đóng">' + SVG.close + '</button>' +
         '</div>' +
-        '<div class="modal-body" style="padding:16px 20px;">' +
-          '<div id="shv-ret-modal-items" style="font-size:12.5px; color:#334155; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; margin-bottom:12px;"></div>' +
-          '<div style="display:flex; flex-direction:column; gap:8px; margin-bottom:12px;">' +
+        '<div class="modal-body shv-ret-modal-body">' +
+          '<div id="shv-ret-modal-items" class="shv-ret-modal-items"></div>' +
+          '<div class="shv-ret-radio-group">' +
             '<label class="shv-ret-radio-opt">' +
               '<input type="radio" name="shv_ret_condition" value="SELLABLE" checked />' +
               '<span><strong>Hàng còn tốt</strong> — Cộng lại số lượng vào tồn kho bán</span>' +
@@ -408,10 +546,10 @@
               '<span><strong>Hàng lỗi / Hư hỏng</strong> — Chỉ ghi nhận đã nhận hoàn, không cộng tồn bán</span>' +
             '</label>' +
           '</div>' +
-          '<label for="shv-ret-modal-note" style="display:block; font-size:12px; font-weight:600; color:#475569; margin-bottom:6px;">Ghi chú kiểm hàng (tuỳ chọn):</label>' +
-          '<textarea id="shv-ret-modal-note" class="text-input" rows="2" maxlength="200" style="width:100%; font-size:12.5px;" placeholder="VD: Hộp móp nhẹ nhưng sản phẩm còn nguyên..."></textarea>' +
+          '<label for="shv-ret-modal-note" class="shv-ret-note-lbl">Ghi chú kiểm hàng (tuỳ chọn):</label>' +
+          '<textarea id="shv-ret-modal-note" class="text-input shv-ret-note-ta" rows="2" maxlength="200" placeholder="VD: Hộp móp nhẹ nhưng sản phẩm còn nguyên..."></textarea>' +
         '</div>' +
-        '<div class="modal-footer" style="padding:12px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:flex-end; gap:8px; background:#f8fafc;">' +
+        '<div class="modal-footer shv-ret-modal-ftr">' +
           '<button type="button" class="btn btn-outline" id="shv-ret-modal-cancel">Đóng</button>' +
           '<button type="button" class="btn btn-primary" id="shv-ret-modal-submit">Xác nhận nhận hoàn</button>' +
         '</div>' +
@@ -432,26 +570,131 @@
     var target = state.items.find(function (x) { return x.id === returnId; });
     if (!target) return;
     state.confirmTarget = target;
+    state.confirmBatchIds = [];
     var modal = ensureConfirmModalMounted();
+    modal.classList.toggle('shv-mob-sheet-mode', resolveSurface() === 'mobile');
     var snEl = document.getElementById('shv-ret-modal-ordersn');
     if (snEl) snEl.textContent = '#' + target.order_sn;
     var itemsEl = document.getElementById('shv-ret-modal-items');
-    if (itemsEl) {
-      itemsEl.innerHTML = renderItemsSummaryHtml(target.items);
-    }
+    if (itemsEl) itemsEl.innerHTML = renderItemsSummaryHtml(target.items);
     var radios = modal.querySelectorAll('input[name="shv_ret_condition"]');
-    for (var i = 0; i < radios.length; i++) {
-      radios[i].checked = radios[i].value === 'SELLABLE';
-    }
+    for (var i = 0; i < radios.length; i++) radios[i].checked = radios[i].value === 'SELLABLE';
     var noteEl = document.getElementById('shv-ret-modal-note');
     if (noteEl) noteEl.value = '';
     if (typeof window.openModal === 'function') window.openModal(MODAL_ID);
     else modal.classList.add('active');
   }
 
+  function openBatchConfirmModal() {
+    var ids = Array.from(state.selectedIds);
+    if (ids.length === 0) {
+      if (typeof window.showToast === 'function') window.showToast('Vui lòng chọn ít nhất 1 đơn hoàn chưa xác nhận.', 2600);
+      return;
+    }
+    state.confirmTarget = null;
+    state.confirmBatchIds = ids;
+    var modal = ensureConfirmModalMounted();
+    modal.classList.toggle('shv-mob-sheet-mode', resolveSurface() === 'mobile');
+    var snEl = document.getElementById('shv-ret-modal-ordersn');
+    if (snEl) snEl.textContent = '(' + ids.length + ' đơn hàng loạt)';
+    var itemsEl = document.getElementById('shv-ret-modal-items');
+    if (itemsEl) {
+      var selectedRows = state.items.filter(function (x) { return state.selectedIds.has(x.id); });
+      itemsEl.innerHTML = selectedRows.slice(0, 8).map(function (r) {
+        return '<div class="shv-ret-batch-preview-row"><strong>#' + esc(r.order_sn) + '</strong> · ' + esc(r.shop_name) + '</div>';
+      }).join('') + (selectedRows.length > 8 ? '<div class="shv-ret-muted">+' + (selectedRows.length - 8) + ' đơn khác</div>' : '');
+    }
+    var radios = modal.querySelectorAll('input[name="shv_ret_condition"]');
+    for (var i = 0; i < radios.length; i++) radios[i].checked = radios[i].value === 'SELLABLE';
+    var noteEl = document.getElementById('shv-ret-modal-note');
+    if (noteEl) noteEl.value = '';
+    if (typeof window.openModal === 'function') window.openModal(MODAL_ID);
+    else modal.classList.add('active');
+  }
+
+  function ensureSkuSummaryModalMounted() {
+    var existing = document.getElementById(SKU_MODAL_ID);
+    if (existing) return existing;
+    var wrap = document.createElement('div');
+    wrap.id = SKU_MODAL_ID;
+    wrap.className = 'modal-backdrop';
+    wrap.innerHTML =
+      '<div class="modal-box" style="max-width:640px;">' +
+        '<div class="modal-header shv-ret-modal-hdr">' +
+          '<div class="shv-ret-modal-title">Tổng hợp sản phẩm hoàn (<span id="shv-ret-sku-order-cnt">0</span> đơn)</div>' +
+          '<button type="button" class="modal-close-btn" id="shv-ret-sku-close" aria-label="Đóng">' + SVG.close + '</button>' +
+        '</div>' +
+        '<div class="modal-body shv-ret-modal-body" id="shv-ret-sku-body"></div>' +
+        '<div class="modal-footer shv-ret-modal-ftr">' +
+          '<button type="button" class="btn btn-outline" id="shv-ret-sku-done">Đóng</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(wrap);
+    var closeFn = function () {
+      if (typeof window.closeModal === 'function') window.closeModal(SKU_MODAL_ID);
+      else wrap.classList.remove('active');
+    };
+    wrap.querySelector('#shv-ret-sku-close')?.addEventListener('click', closeFn);
+    wrap.querySelector('#shv-ret-sku-done')?.addEventListener('click', closeFn);
+    return wrap;
+  }
+
+  function openSkuSummaryModal() {
+    var sourceRows = state.selectedIds.size > 0
+      ? state.items.filter(function (x) { return state.selectedIds.has(x.id); })
+      : state.items;
+    var skuMap = new Map();
+    sourceRows.forEach(function (row) {
+      (Array.isArray(row.items) ? row.items : []).forEach(function (it) {
+        var key = String(it.sku || it.item_name || 'NOSKU').trim();
+        var prev = skuMap.get(key);
+        var qty = Number(it.quantity || 1);
+        if (prev) {
+          prev.qty += qty;
+          prev.orderSet.add(row.order_sn);
+        } else {
+          skuMap.set(key, { sku: key, name: String(it.item_name || key), qty: qty, orderSet: new Set([row.order_sn]) });
+        }
+      });
+    });
+
+    var list = Array.from(skuMap.values()).sort(function (a, b) { return b.qty - a.qty; });
+    var modal = ensureSkuSummaryModalMounted();
+    var isMob = resolveSurface() === 'mobile';
+    modal.classList.toggle('shv-mob-sheet-mode', isMob);
+    var cntEl = document.getElementById('shv-ret-sku-order-cnt');
+    if (cntEl) cntEl.textContent = String(sourceRows.length);
+    var bodyEl = document.getElementById('shv-ret-sku-body');
+    if (bodyEl) {
+      if (list.length === 0) {
+        bodyEl.innerHTML = '<div class="shv-ret-empty">Không có dữ liệu SKU trong các đơn hoàn đã chọn.</div>';
+      } else if (isMob) {
+        // Strictly 0 <table> tags on Mobile surface
+        bodyEl.innerHTML = '<div class="shv-mob-sku-summary-list">' + list.map(function (item) {
+          return (
+            '<div class="shv-mob-sku-summary-card">' +
+              '<div><strong>' + esc(item.sku) + '</strong><div class="shv-ret-muted">' + esc(item.name) + '</div></div>' +
+              '<div class="shv-mob-sku-qty-col"><strong>x' + item.qty + '</strong><span>' + item.orderSet.size + ' đơn</span></div>' +
+            '</div>'
+          );
+        }).join('') + '</div>';
+      } else {
+        bodyEl.innerHTML =
+          '<table class="data-table shv-ret-table"><thead><tr><th>SKU</th><th>Sản phẩm</th><th>Số đơn</th><th style="text-align:right;">Tổng SL</th></tr></thead><tbody>' +
+            list.map(function (item) {
+              return '<tr><td><strong>' + esc(item.sku) + '</strong></td><td>' + esc(item.name) + '</td><td>' + item.orderSet.size + '</td><td style="text-align:right;font-weight:700;">' + item.qty + '</td></tr>';
+            }).join('') +
+          '</tbody></table>';
+      }
+    }
+    if (typeof window.openModal === 'function') window.openModal(SKU_MODAL_ID);
+    else modal.classList.add('active');
+  }
+
   async function submitConfirmReceipt() {
+    var isBatch = Array.isArray(state.confirmBatchIds) && state.confirmBatchIds.length > 0;
     var target = state.confirmTarget;
-    if (!target || state.confirming) return;
+    if ((!target && !isBatch) || state.confirming) return;
     var reqFn = requester();
     if (!reqFn) return;
     var modal = document.getElementById(MODAL_ID);
@@ -459,17 +702,21 @@
     var condition = checked && checked.value === 'DAMAGED' ? 'DAMAGED' : 'SELLABLE';
     var noteEl = document.getElementById('shv-ret-modal-note');
     var note = noteEl ? String(noteEl.value || '').trim() : '';
-
     var submitBtn = document.getElementById('shv-ret-modal-submit');
+
     state.confirming = true;
     if (submitBtn) {
       submitBtn.disabled = true;
       submitBtn.textContent = 'Đang xử lý...';
     }
     try {
-      var res = await reqFn('POST', '/api/v1/returns/' + encodeURIComponent(target.id) + '/confirm-receipt', {
-        body: { shopId: target.shop_id, condition: condition, note: note },
-      });
+      var res = isBatch
+        ? await reqFn('POST', '/api/v1/returns/batch-confirm-receipt', {
+            body: { returnIds: state.confirmBatchIds, condition: condition, note: note },
+          })
+        : await reqFn('POST', '/api/v1/returns/' + encodeURIComponent(target.id) + '/confirm-receipt', {
+            body: { shopId: target.shop_id, condition: condition, note: note },
+          });
       if (!res || !res.ok || !res.json || !res.json.success) {
         var errMsg = (res && res.json && res.json.error && res.json.error.message) || 'Không thể xác nhận nhận hoàn';
         if (typeof window.showToast === 'function') window.showToast(esc(errMsg), 3500);
@@ -479,11 +726,23 @@
       if (typeof window.closeModal === 'function') window.closeModal(MODAL_ID);
       else if (modal) modal.classList.remove('active');
 
-      var msg = condition === 'DAMAGED'
-        ? ('Đã ghi nhận nhận hàng hỏng đơn #' + esc(target.order_sn))
-        : ('Đã nhận hoàn đơn #' + esc(target.order_sn) + ' (+kho ' + (data.restockedSkus ? data.restockedSkus.length : 0) + ' SKU)');
-      if (typeof window.showToast === 'function') window.showToast(msg, 3500);
+      if (isBatch) {
+        state.selectedIds.clear();
+        state.confirmBatchIds = [];
+        var batchMsg = 'Đã xác nhận nhận hoàn ' + Number(data.confirmedCount || 0) + ' đơn' +
+          (condition === 'SELLABLE' ? (' (+kho ' + (data.restockedSkus ? data.restockedSkus.length : 0) + ' SKU)') : ' (Hàng hỏng)');
+        if (typeof window.showToast === 'function') window.showToast(batchMsg, 3500);
+      } else {
+        var msg = condition === 'DAMAGED'
+          ? ('Đã ghi nhận nhận hàng hỏng đơn #' + esc(target.order_sn))
+          : ('Đã nhận hoàn đơn #' + esc(target.order_sn) + ' (+kho ' + (data.restockedSkus ? data.restockedSkus.length : 0) + ' SKU)');
+        if (typeof window.showToast === 'function') window.showToast(msg, 3500);
+      }
       await loadReturns();
+    } catch (err) {
+      if (typeof window.showToast === 'function') {
+        window.showToast(esc((err && err.message) || 'Lỗi kết nối khi xác nhận nhận hoàn'), 3500);
+      }
     } finally {
       state.confirming = false;
       if (submitBtn) {
@@ -578,7 +837,11 @@
       var action = btn.getAttribute('data-ret-action');
       var val = btn.getAttribute('data-ret-val') || '';
       if (action === 'close') {
-        closeReturnsWorkspace();
+        if (hasRouterHost() && typeof window.switchOrderSubRoute === 'function') {
+          window.switchOrderSubRoute('orders');
+        } else {
+          closeReturnsWorkspace();
+        }
       } else if (action === 'sync') {
         syncReturnsNow();
       } else if (action === 'set-type') {
@@ -589,6 +852,10 @@
         loadReturns();
       } else if (action === 'open-confirm') {
         openConfirmModal(btn.getAttribute('data-ret-id') || '');
+      } else if (action === 'open-batch-confirm') {
+        openBatchConfirmModal();
+      } else if (action === 'open-sku-summary') {
+        openSkuSummaryModal();
       }
     });
     root.addEventListener('input', function (ev) {
@@ -601,19 +868,39 @@
       }
     });
     root.addEventListener('change', function (ev) {
-      if (ev.target && ev.target.id === 'shv-ret-channel-select') {
-        state.channel = String(ev.target.value || 'all');
+      var t = ev.target;
+      if (!t) return;
+      if (t.id === 'shv-ret-channel-select') {
+        state.channel = String(t.value || 'all');
         loadReturns();
+      } else if (t.id === 'shv-ret-select-all') {
+        var selAll = Boolean(t.checked);
+        getSelectableItems().forEach(function (r) {
+          if (selAll) state.selectedIds.add(r.id);
+          else state.selectedIds.delete(r.id);
+        });
+        renderWorkspace();
+      } else if (t.hasAttribute && t.hasAttribute('data-ret-select')) {
+        var rid = t.getAttribute('data-ret-select');
+        if (rid) {
+          if (t.checked) state.selectedIds.add(rid);
+          else state.selectedIds.delete(rid);
+          renderWorkspace();
+        }
       }
     });
   }
 
-  function openReturnsWorkspace() {
+  function openReturnsWorkspace(typePreset, opts) {
     if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.isPrintHistoryOpen === 'function' && window.OmiHubPrintManager.isPrintHistoryOpen()) {
       window.OmiHubPrintManager.closePrintHistoryWorkspace();
     }
     if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen === 'function' && window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen()) {
       window.OmiHubWarehouseOps.closeWarehouseWorkspace();
+    }
+    state.surfaceOverride = opts && opts.surface ? opts.surface : null;
+    if (typeof typePreset === 'string' && typePreset && typePreset !== 'all') {
+      state.returnType = typePreset;
     }
     state.open = true;
     toggleNormalOrderContainers(true);
@@ -624,9 +911,10 @@
   function closeReturnsWorkspace() {
     if (!state.open) return;
     state.open = false;
+    state.surfaceOverride = null;
     toggleNormalOrderContainers(false);
     renderWorkspace();
-    if (window.OmiHubOrdersMobile && typeof window.OmiHubOrdersMobile.sync === 'function') {
+    if (!hasRouterHost() && window.OmiHubOrdersMobile && typeof window.OmiHubOrdersMobile.sync === 'function') {
       window.OmiHubOrdersMobile.sync();
     }
   }
@@ -642,5 +930,7 @@
     loadReturns: loadReturns,
     syncReturnsNow: syncReturnsNow,
     updateReturnsBadge: updateReturnsBadge,
+    openBatchConfirmModal: openBatchConfirmModal,
+    openSkuSummaryModal: openSkuSummaryModal,
   };
 })(window, document);

@@ -1107,6 +1107,215 @@ export class ShippingLabelService {
   }
 
   /**
+   * Returns detailed metadata for a single batch print job (`job_code`),
+   * enriching authorized orders with tracking, buyer, and order_id-isolated SKUs.
+   */
+  async getPrintJobDetail(
+    db: D1Database,
+    jobCode: string,
+    params?: { readonly allowedShopIds?: ReadonlyArray<string> }
+  ): Promise<{
+    readonly ok: boolean;
+    readonly reason?: 'JOB_NOT_FOUND' | 'FORBIDDEN_SHOP_SCOPE';
+    readonly job?: {
+      readonly id: string;
+      readonly job_code: string;
+      readonly shop_id: string;
+      readonly channel: string;
+      readonly status: 'COMPLETED' | 'PARTIAL' | 'FAILED';
+      readonly total_orders: number;
+      readonly success_count: number;
+      readonly failed_count: number;
+      readonly source_summary: string | null;
+      readonly printer_name: string | null;
+      readonly operator_id: string;
+      readonly note: string | null;
+      readonly merged_pdf_url: string | null;
+      readonly created_at: number;
+      readonly orders: ReadonlyArray<{
+        readonly orderSn: string;
+        readonly shopId: string;
+        readonly shopName: string;
+        readonly channel: string;
+        readonly ok: boolean;
+        readonly source: string | null;
+        readonly error: string | null;
+        readonly trackingNumber: string | null;
+        readonly shippingCarrier: string | null;
+        readonly buyerName: string | null;
+        readonly totalAmount: number;
+        readonly labelUrl: string | null;
+        readonly items: ReadonlyArray<{
+          readonly sku: string;
+          readonly itemName: string;
+          readonly quantity: number;
+          readonly price: number;
+          readonly imageUrl: string | null;
+        }>;
+      }>;
+    };
+  }> {
+    const cleanJobCode = String(jobCode || '').trim();
+    if (!cleanJobCode) return { ok: false, reason: 'JOB_NOT_FOUND' };
+
+    const res = await db
+      .prepare('SELECT * FROM label_print_jobs WHERE job_code = ? ORDER BY created_at DESC LIMIT 1;')
+      .bind(cleanJobCode)
+      .all<any>();
+    const row = res.results?.[0];
+    if (!row) return { ok: false, reason: 'JOB_NOT_FOUND' };
+
+    let parsedOrders: Array<{
+      orderSn?: string;
+      shopId?: string;
+      channel?: string;
+      trackingNumber?: string | null;
+      source?: string;
+      ok?: boolean;
+      error?: string;
+    }> = [];
+    try {
+      const arr = JSON.parse(row.order_sns_json || '[]');
+      if (Array.isArray(arr)) parsedOrders = arr;
+    } catch {
+      parsedOrders = [];
+    }
+
+    const allowedSet =
+      params?.allowedShopIds !== undefined
+        ? new Set(params.allowedShopIds.map((s) => String(s).trim()).filter(Boolean))
+        : null;
+    if (allowedSet && allowedSet.size === 0) {
+      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE' };
+    }
+    if (allowedSet) {
+      if (row.shop_id !== 'all' && !allowedSet.has(String(row.shop_id || '').trim())) {
+        return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE' };
+      }
+      parsedOrders = parsedOrders.filter((o) => o && allowedSet.has(String(o.shopId || '').trim()));
+      if (parsedOrders.length === 0) {
+        return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE' };
+      }
+    }
+
+    const orderSns = Array.from(new Set(parsedOrders.map((o) => String(o?.orderSn || '').trim()).filter(Boolean)));
+    const orderByKey = new Map<string, any>();
+    const orderBySn = new Map<string, any>();
+    const orderIds: string[] = [];
+    for (let i = 0; i < orderSns.length; i += 30) {
+      const chunk = orderSns.slice(i, i + 30);
+      const ph = chunk.map(() => '?').join(', ');
+      const ordRes = await db
+        .prepare(
+          `SELECT id, shop_id, order_sn, channel, tracking_number, shipping_carrier, buyer_name, total_amount
+           FROM orders
+           WHERE order_sn IN (${ph});`
+        )
+        .bind(...chunk)
+        .all<any>();
+      for (const ord of ordRes.results ?? []) {
+        if (allowedSet && !allowedSet.has(String(ord.shop_id || '').trim())) continue;
+        orderByKey.set(`${ord.order_sn}::${ord.shop_id}`, ord);
+        if (!orderBySn.has(ord.order_sn)) orderBySn.set(ord.order_sn, ord);
+        if (ord.id) orderIds.push(String(ord.id));
+      }
+    }
+
+    const itemsByOrderId = new Map<string, Array<{ sku: string; itemName: string; quantity: number; price: number; imageUrl: string | null }>>();
+    const uniqueOrderIds = Array.from(new Set(orderIds));
+    for (let i = 0; i < uniqueOrderIds.length; i += 30) {
+      const chunk = uniqueOrderIds.slice(i, i + 30);
+      const ph = chunk.map(() => '?').join(', ');
+      const itRes = await db
+        .prepare(
+          `SELECT order_id, sku, item_name, quantity, price, image_url
+           FROM order_items
+           WHERE order_id IN (${ph})
+           ORDER BY id ASC;`
+        )
+        .bind(...chunk)
+        .all<any>();
+      for (const it of itRes.results ?? []) {
+        const oid = String(it.order_id || '');
+        const list = itemsByOrderId.get(oid) ?? [];
+        list.push({
+          sku: String(it.sku || ''),
+          itemName: String(it.item_name || it.sku || ''),
+          quantity: Number(it.quantity || 1),
+          price: Number(it.price || 0),
+          imageUrl: it.image_url ?? null,
+        });
+        itemsByOrderId.set(oid, list);
+      }
+    }
+
+    const shopsMap = new Map<string, string>();
+    const shopRes = await db.prepare('SELECT shop_id, shop_name FROM shops LIMIT 50;').all<{ shop_id: string; shop_name: string }>();
+    for (const s of shopRes.results ?? []) {
+      shopsMap.set(s.shop_id, s.shop_name || s.shop_id);
+    }
+
+    const detailedOrders = parsedOrders
+      .filter((o) => o && o.orderSn)
+      .map((o) => {
+        const sn = String(o.orderSn || '').trim();
+        const sid = String(o.shopId || '').trim();
+        const ordRow = sid ? (orderByKey.get(`${sn}::${sid}`) || null) : (orderBySn.get(sn) || null);
+        const resolvedSid = sid || String(ordRow?.shop_id || '');
+        const resolvedOk = o.ok !== false;
+        return {
+          orderSn: sn,
+          shopId: resolvedSid,
+          shopName: shopsMap.get(resolvedSid) || resolvedSid || 'Shop',
+          channel: String(o.channel || ordRow?.channel || row.channel || '').toLowerCase(),
+          ok: resolvedOk,
+          source: o.source ?? null,
+          error: o.error ?? null,
+          trackingNumber: o.trackingNumber ?? ordRow?.tracking_number ?? null,
+          shippingCarrier: ordRow?.shipping_carrier ?? null,
+          buyerName: ordRow?.buyer_name ?? null,
+          totalAmount: Number(ordRow?.total_amount ?? 0),
+          labelUrl: resolvedOk
+            ? `/api/v1/orders/${encodeURIComponent(sn)}/label${resolvedSid ? `?shop_id=${encodeURIComponent(resolvedSid)}` : ''}`
+            : null,
+          items: ordRow?.id ? (itemsByOrderId.get(String(ordRow.id)) ?? []) : [],
+        };
+      });
+
+    const isSliced = Boolean(allowedSet);
+    const totalOrders = isSliced ? detailedOrders.length : Number(row.total_orders || detailedOrders.length);
+    const successCount = isSliced ? detailedOrders.filter((o) => o.ok).length : Number(row.success_count || 0);
+    const failedCount = isSliced ? totalOrders - successCount : Number(row.failed_count || 0);
+    const derivedStatus: 'COMPLETED' | 'PARTIAL' | 'FAILED' =
+      successCount === 0 && failedCount > 0
+        ? 'FAILED'
+        : failedCount > 0 && successCount > 0
+          ? 'PARTIAL'
+          : (row.status || 'COMPLETED');
+
+    return {
+      ok: true,
+      job: {
+        id: String(row.id),
+        job_code: String(row.job_code),
+        shop_id: String(row.shop_id || 'all'),
+        channel: String(row.channel || 'mixed'),
+        status: derivedStatus,
+        total_orders: totalOrders,
+        success_count: successCount,
+        failed_count: failedCount,
+        source_summary: row.source_summary ?? null,
+        printer_name: row.printer_name ?? null,
+        operator_id: String(row.operator_id || 'operator'),
+        note: row.note ?? null,
+        merged_pdf_url: successCount > 0 ? `/api/v1/orders/print-jobs/${encodeURIComponent(row.job_code)}/pdf` : null,
+        created_at: Number(row.created_at || 0),
+        orders: detailedOrders,
+      },
+    };
+  }
+
+  /**
    * Streams or lazily merges the combined multi-page A6 PDF for a print job (`job_code`).
    * Enforces shop-scope isolation so restricted staff can never read another shop's pages.
    */

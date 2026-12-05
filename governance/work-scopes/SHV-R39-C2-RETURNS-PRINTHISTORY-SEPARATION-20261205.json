@@ -1,0 +1,20 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-R39-C2-RETURNS-PRINTHISTORY-SEPARATION-20261205",
+  "repo": "analytics",
+  "owner": "AGY",
+  "baseCommit": "6783cbc8d4223bcd910110c67691b4dc778a3204",
+  "paths": [
+    "services/app/src/modules/orders/order-returns.service.ts",
+    "services/app/src/modules/orders/shipping-label.service.ts",
+    "services/app/src/modules/orders/orders.routes.ts",
+    "apps/fe/js/orders/order-returns-manager.js",
+    "apps/fe/js/orders/order-print-manager.js",
+    "apps/fe/js/orders/orders-router.js",
+    "apps/fe/css/orders/orders-desktop.css",
+    "apps/fe/css/r35-erp-mobile.css",
+    "scripts/test-ui-design-system-guard.mjs",
+    "tests/unit/r39-c2-returns-printhistory-separation.test.ts",
+    "governance/work-scopes/SHV-R39-C2-RETURNS-PRINTHISTORY-SEPARATION-20261205.json"
+  ]
+}

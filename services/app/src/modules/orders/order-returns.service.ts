@@ -948,6 +948,139 @@ export class OrderReturnsService {
     };
   }
 
+  async batchConfirmReturnReceipt(
+    db: D1Database,
+    ledgerService: InventoryLedgerService,
+    params: {
+      readonly returnIds: ReadonlyArray<string>;
+      readonly condition?: ReturnConditionInput;
+      readonly note?: string | null;
+      readonly operatorId: string;
+      readonly allowedShopIds?: ReadonlyArray<string>;
+      readonly shopId?: string;
+    }
+  ): Promise<{
+    readonly ok: boolean;
+    readonly reason?: 'EMPTY_RETURN_IDS' | 'TOO_MANY_RETURNS' | 'FORBIDDEN_SHOP_SCOPE';
+    readonly condition: ReturnConditionInput;
+    readonly confirmedCount: number;
+    readonly alreadyConfirmedCount: number;
+    readonly notFoundIds: ReadonlyArray<string>;
+    readonly restockedSkus: ReadonlyArray<string>;
+    readonly unmappedSkus: ReadonlyArray<string>;
+    readonly results: ReadonlyArray<{
+      readonly returnId: string;
+      readonly ok: boolean;
+      readonly alreadyConfirmed?: boolean;
+      readonly restockedSkus: ReadonlyArray<string>;
+      readonly unmappedSkus: ReadonlyArray<string>;
+      readonly reason?: string;
+    }>;
+  }> {
+    const condition: ReturnConditionInput = params.condition === 'DAMAGED' ? 'DAMAGED' : 'SELLABLE';
+    const uniqueIds = Array.from(
+      new Set((Array.isArray(params.returnIds) ? params.returnIds : []).map((x) => String(x || '').trim()).filter(Boolean))
+    );
+    const emptyBase = {
+      condition,
+      confirmedCount: 0,
+      alreadyConfirmedCount: 0,
+      notFoundIds: [] as string[],
+      restockedSkus: [] as string[],
+      unmappedSkus: [] as string[],
+      results: [] as any[],
+    };
+
+    if (uniqueIds.length === 0) {
+      return { ok: false, reason: 'EMPTY_RETURN_IDS', ...emptyBase };
+    }
+    if (uniqueIds.length > 50) {
+      return { ok: false, reason: 'TOO_MANY_RETURNS', ...emptyBase };
+    }
+
+    const allowedSet =
+      params.allowedShopIds !== undefined
+        ? new Set(params.allowedShopIds.map((s) => String(s).trim()).filter(Boolean))
+        : null;
+    if (allowedSet && allowedSet.size === 0) {
+      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE', ...emptyBase };
+    }
+    const cleanShopId = params.shopId && params.shopId.trim() && params.shopId.trim() !== 'all' ? params.shopId.trim() : undefined;
+    if (cleanShopId && allowedSet && !allowedSet.has(cleanShopId)) {
+      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE', ...emptyBase };
+    }
+
+    // Fail-closed pre-validation before any mutation
+    for (let i = 0; i < uniqueIds.length; i += 30) {
+      const chunk = uniqueIds.slice(i, i + 30);
+      const ph = chunk.map(() => '?').join(', ');
+      const preRes = await db
+        .prepare(`SELECT id, shop_id FROM return_orders WHERE id IN (${ph});`)
+        .bind(...chunk)
+        .all<{ id: string; shop_id: string }>();
+      for (const row of preRes.results ?? []) {
+        if (cleanShopId && row.shop_id !== cleanShopId) {
+          return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE', ...emptyBase };
+        }
+        if (allowedSet && !allowedSet.has(String(row.shop_id || '').trim())) {
+          return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE', ...emptyBase };
+        }
+      }
+    }
+
+    let confirmedCount = 0;
+    let alreadyConfirmedCount = 0;
+    const notFoundIds: string[] = [];
+    const restockedSkuSet = new Set<string>();
+    const unmappedSkuSet = new Set<string>();
+    const results: Array<{
+      returnId: string;
+      ok: boolean;
+      alreadyConfirmed?: boolean;
+      restockedSkus: ReadonlyArray<string>;
+      unmappedSkus: ReadonlyArray<string>;
+      reason?: string;
+    }> = [];
+
+    for (const rid of uniqueIds) {
+      const single = await this.confirmReturnReceipt(db, ledgerService, {
+        returnId: rid,
+        condition,
+        note: params.note,
+        operatorId: params.operatorId,
+        allowedShopIds: params.allowedShopIds,
+        shopId: cleanShopId,
+      });
+      if (!single.ok) {
+        if (single.reason === 'NOT_FOUND') notFoundIds.push(rid);
+        results.push({ returnId: rid, ok: false, restockedSkus: [], unmappedSkus: [], reason: single.reason });
+        continue;
+      }
+      if (single.alreadyConfirmed) alreadyConfirmedCount++;
+      else confirmedCount++;
+      for (const sku of single.restockedSkus) restockedSkuSet.add(sku);
+      for (const sku of single.unmappedSkus) unmappedSkuSet.add(sku);
+      results.push({
+        returnId: rid,
+        ok: true,
+        alreadyConfirmed: single.alreadyConfirmed,
+        restockedSkus: single.restockedSkus,
+        unmappedSkus: single.unmappedSkus,
+      });
+    }
+
+    return {
+      ok: true,
+      condition,
+      confirmedCount,
+      alreadyConfirmedCount,
+      notFoundIds,
+      restockedSkus: Array.from(restockedSkuSet),
+      unmappedSkus: Array.from(unmappedSkuSet),
+      results,
+    };
+  }
+
   private async loadOrdersMap(
     db: D1Database,
     orderSns: ReadonlyArray<string>

@@ -111,6 +111,8 @@ const canonicalCodeFiles = [
   'apps/fe/js/orders/orders-mobile-webapp.js',
   'apps/fe/js/orders/order-fulfillment.js',
   'apps/fe/js/orders/order-period-history.js',
+  'apps/fe/js/orders/order-returns-manager.js',
+  'apps/fe/js/orders/order-print-manager.js',
   'apps/fe/js/packing-recorder/packing-recorder.js',
   'apps/fe/js/analytics/sales-report.js',
   'apps/fe/js/inventory/inventory-core-state.js',

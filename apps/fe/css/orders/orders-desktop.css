@@ -944,3 +944,301 @@
 .shv-oms-mob-pager-btn:disabled {
   opacity: 0.45;
 }
+
+/* Slice C2 Desktop Returns & Print Job Detail Drawer */
+.shv-ret-batch-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.shv-ret-cb-th,
+.shv-ret-cb-cell {
+  width: 36px;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.shv-ret-row-cb {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+
+.shv-ret-cb-done,
+.shv-ret-muted {
+  color: #94a3b8;
+  font-size: 11.5px;
+}
+
+.shv-ret-ordersn {
+  font-weight: 700;
+  color: var(--primary, #2563eb);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.shv-ret-buyer,
+.shv-ret-carrier {
+  font-size: 11.5px;
+  color: #475569;
+  margin-top: 2px;
+}
+
+.shv-ret-type-wrap,
+.shv-ret-ch-wrap {
+  margin-bottom: 4px;
+}
+
+.shv-ret-status-wrap {
+  margin-top: 4px;
+}
+
+.shv-ret-refund-amt {
+  font-size: 12px;
+  color: #0f172a;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.shv-ret-shop-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.shv-ret-time {
+  font-size: 11px;
+  color: #64748b;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.shv-ret-act-cell {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.shv-ret-confirm-box {
+  max-width: 480px;
+}
+
+.shv-ret-modal-hdr {
+  border-bottom: 1px solid #f1f5f9;
+  padding: 14px 20px;
+}
+
+.shv-ret-modal-title {
+  font-weight: 700;
+  font-size: 15px;
+  color: #0f172a;
+}
+
+.shv-ret-modal-sn {
+  color: var(--primary, #2563eb);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.shv-ret-modal-body {
+  padding: 16px 20px;
+}
+
+.shv-ret-modal-items {
+  font-size: 12.5px;
+  color: #334155;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+
+.shv-ret-radio-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.shv-ret-note-lbl {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  margin-bottom: 6px;
+}
+
+.shv-ret-note-ta {
+  width: 100%;
+  font-size: 12.5px;
+}
+
+.shv-ret-modal-ftr {
+  padding: 12px 20px;
+  border-top: 1px solid #f1f5f9;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  background: #f8fafc;
+}
+
+.shv-ret-batch-preview-row {
+  padding: 4px 0;
+  border-bottom: 1px dashed #e2e8f0;
+  font-size: 12px;
+}
+
+.shv-prn-detail-drawer {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.shv-prn-drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.42);
+}
+
+.shv-prn-drawer-panel {
+  position: relative;
+  width: 480px;
+  max-width: 94vw;
+  height: 100%;
+  background: #ffffff;
+  border-left: 1px solid #e2e8f0;
+  box-shadow: -8px 0 30px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+}
+
+.shv-prn-drawer-head {
+  padding: 14px 18px;
+  border-bottom: 1px solid #e2e8f0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.shv-prn-drawer-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.shv-prn-drawer-sub {
+  font-size: 12px;
+  color: #64748b;
+  margin-top: 2px;
+}
+
+.shv-prn-drawer-body {
+  padding: 14px 18px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.shv-prn-detail-summary {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.shv-prn-detail-sum-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shv-prn-detail-sum-meta,
+.shv-prn-detail-note {
+  font-size: 12px;
+  color: #475569;
+  margin-top: 4px;
+}
+
+.shv-prn-detail-orders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.shv-prn-detail-order-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #ffffff;
+}
+
+.shv-prn-detail-ord-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shv-prn-detail-sn {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--primary, #2563eb);
+  font-size: 13px;
+}
+
+.shv-prn-detail-ord-meta {
+  font-size: 11.5px;
+  color: #475569;
+  margin-top: 4px;
+}
+
+.shv-prn-detail-skus {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.shv-prn-detail-sku-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.shv-prn-detail-sku {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.shv-prn-detail-sku-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #475569;
+}
+
+.shv-prn-detail-sku-qty {
+  font-weight: 700;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+
+.shv-prn-detail-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+}

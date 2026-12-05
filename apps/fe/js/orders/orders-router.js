@@ -95,8 +95,12 @@
           if (typeof window.OmiHubOrderPeriodHistory.ensureLoaded === 'function') window.OmiHubOrderPeriodHistory.ensureLoaded();
         }
       } else {
+        var deskHost = document.getElementById('orders-desktop-workbench-host');
+        if (deskHost && !deskHost.querySelector('#shv-oms-desk-root')) {
+          deskHost.innerHTML = '';
+        }
         if (window.OmiHubOrdersDesktop && typeof window.OmiHubOrdersDesktop.mount === 'function') {
-          window.OmiHubOrdersDesktop.mount();
+          window.OmiHubOrdersDesktop.mount(deskHost);
         }
         if (window.OmiHubOrderPeriodHistory) {
           if (typeof window.OmiHubOrderPeriodHistory.init === 'function') window.OmiHubOrderPeriodHistory.init();
@@ -107,6 +111,16 @@
         }
       }
       return;
+    }
+
+    if (surface === 'mobile') {
+      var mobSubHost = document.getElementById('orders-mobile-webapp-host');
+      if (mobSubHost && window.OmiHubOrdersMobileWebApp && typeof window.OmiHubOrdersMobileWebApp.mount === 'function') {
+        if (!document.getElementById('shv-mob-subroute-body')) {
+          mobSubHost.innerHTML = '';
+        }
+        window.OmiHubOrdersMobileWebApp.mount(mobSubHost);
+      }
     }
 
     if (subRoute === 'returns') {
