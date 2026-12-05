@@ -4,6 +4,8 @@
  * and formal Carrier Handover Manifest PDF generation (`handover_manifests` + R2 PDF/JSON).
  */
 
+import { invalidateOrderReadCache } from './order-read-cache.util.ts';
+
 export interface PickListResult {
   readonly success: boolean;
   readonly batchCode: string;
@@ -316,6 +318,8 @@ export class ManifestService {
       .bind(pickListId, batchCode, effectiveOperator, uniqueOrderSns.length, totalItems, r2DetailKey, now, now)
       .run();
 
+    invalidateOrderReadCache(db, cleanShopId);
+
     return {
       success: true,
       batchCode,
@@ -501,6 +505,7 @@ export class ManifestService {
       .prepare('UPDATE pick_lists SET status = ?, updated_at = ? WHERE id = ?;')
       .bind(nextStatus, Date.now(), existing.pickList.id)
       .run();
+    invalidateOrderReadCache(db);
     return { ok: true, status: nextStatus };
   }
 

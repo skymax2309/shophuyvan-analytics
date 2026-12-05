@@ -956,10 +956,15 @@
   function sortOrdersList(orders, sortOrder) {
     var list = Array.isArray(orders) ? orders.slice() : [];
     var mode = String(sortOrder || 'newest');
-    if (mode === 'newest') {
+    if (mode === 'updated_desc') {
+      return list.sort(function (a, b) {
+        return Number((b && (b.updated_at || b.created_at)) || 0) - Number((a && (a.updated_at || a.created_at)) || 0);
+      });
+    }
+    if (mode === 'newest' || mode === 'created_desc') {
       return list.sort(function (a, b) { return Number(b && b.created_at || 0) - Number(a && a.created_at || 0); });
     }
-    if (mode === 'oldest') {
+    if (mode === 'oldest' || mode === 'created_asc' || mode === 'updated_asc') {
       return list.sort(function (a, b) { return Number(a && a.created_at || 0) - Number(b && b.created_at || 0); });
     }
     if (mode === 'deadline_asc') {
@@ -974,6 +979,9 @@
     }
     if (mode === 'amount_desc') {
       return list.sort(function (a, b) { return Number(b && b.total_amount || 0) - Number(a && a.total_amount || 0); });
+    }
+    if (mode === 'amount_asc') {
+      return list.sort(function (a, b) { return Number(a && a.total_amount || 0) - Number(b && b.total_amount || 0); });
     }
     return list;
   }

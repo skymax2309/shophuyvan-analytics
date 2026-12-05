@@ -7,8 +7,12 @@ import { OrderService } from '../../services/app/src/modules/orders/order.servic
 describe('R28-F01 Order Readback, Query Filtering & Anti-Duplicate Booking', () => {
   const feJsPath = path.resolve(process.cwd(), 'apps/fe/js/orders/order-fulfillment.js');
   const indexTsPath = path.resolve(process.cwd(), 'services/app/src/index.ts');
+  const ordersRoutesPath = path.resolve(process.cwd(), 'services/app/src/modules/orders/orders.routes.ts');
   const feJs = fs.readFileSync(feJsPath, 'utf8');
-  const indexTs = fs.readFileSync(indexTsPath, 'utf8');
+  const indexTs =
+    fs.readFileSync(indexTsPath, 'utf8') +
+    '\n' +
+    (fs.existsSync(ordersRoutesPath) ? fs.readFileSync(ordersRoutesPath, 'utf8') : '');
 
   it('TC-R28-F01-01: index.ts GET /api/v1/orders extracts order_sn, channel, and shop_id', () => {
     assert.ok(
@@ -584,7 +588,11 @@ describe('R28-F01 Order Readback, Query Filtering & Anti-Duplicate Booking', () 
 
   it('TC-R30-01: exportOrdersCsv, openModalOrderFilter, and printInstantOrders real DOM/state effects', () => {
     const shellPart1Path = path.resolve(process.cwd(), 'services/app/src/modules/auth/shell/dashboard-shell-part1.ts');
-    const shellPart1 = fs.readFileSync(shellPart1Path, 'utf8');
+    const desktopViewPath = path.resolve(process.cwd(), 'apps/fe/js/orders/orders-desktop-view.js');
+    const shellPart1 =
+      fs.readFileSync(shellPart1Path, 'utf8') +
+      '\n' +
+      (fs.existsSync(desktopViewPath) ? fs.readFileSync(desktopViewPath, 'utf8') : '');
 
     assert.ok(
       shellPart1.includes('onclick=\\"exportOrdersCsv()\\"') || shellPart1.includes('onclick="exportOrdersCsv()"'),

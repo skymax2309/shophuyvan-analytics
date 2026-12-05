@@ -53,7 +53,23 @@ export const SHELL_MOBILE_DRAWER_ITEMS: ReadonlyArray<ShellViewItem> = [
   },
   {
     "viewId": "view-order-list",
-    "html": "      <a class=\"menu-item\" href=\"#orders\" onclick=\"toggleMobileDrawer(); switchMainView('view-order-list', 'Quản lý đơn hàng'); return false;\">\n        <div class=\"menu-item-left\"><svg width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" viewBox=\"0 0 24 24\"><path d=\"M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4zM3 6h18M16 10a4 4 0 01-8 0\"/></svg> <span>Quản lý đơn hàng</span></div>\n      </a>"
+    "html": "      <a class=\"menu-item\" id=\"mob-nav-order-list\" href=\"#orders\" onclick=\"toggleMobileDrawer(); if(window.switchOrderSubRoute){window.switchOrderSubRoute('orders',this);}else{switchMainView('view-order-list', 'Quản lý đơn bán');} return false;\">\n        <div class=\"menu-item-left\"><svg width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" viewBox=\"0 0 24 24\"><path d=\"M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4zM3 6h18M16 10a4 4 0 01-8 0\"/></svg> <span>Quản lý đơn bán</span></div>\n      </a>"
+  },
+  {
+    "viewId": "view-order-list",
+    "html": "      <a class=\"menu-item\" id=\"mob-nav-order-returns\" href=\"#order-returns\" onclick=\"toggleMobileDrawer(); if(window.switchOrderSubRoute){window.switchOrderSubRoute('returns',this);}else{switchMainView('view-order-list', 'Quản lý trả hàng');} return false;\">\n        <div class=\"menu-item-left\"><svg width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" viewBox=\"0 0 24 24\"><path d=\"M3 7v6h6\"/><path d=\"M21 17a9 9 0 00-15-6.7L3 13\"/></svg> <span>Quản lý trả hàng</span></div>\n      </a>"
+  },
+  {
+    "viewId": "view-order-list",
+    "html": "      <a class=\"menu-item\" id=\"mob-nav-order-print-history\" href=\"#print-history\" onclick=\"toggleMobileDrawer(); if(window.switchOrderSubRoute){window.switchOrderSubRoute('print-history',this);}else{switchMainView('view-order-list', 'Lịch sử in đơn');} return false;\">\n        <div class=\"menu-item-left\"><svg width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" viewBox=\"0 0 24 24\"><path d=\"M6 9V2h12v7M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2\"/><rect x=\"6\" y=\"14\" width=\"12\" height=\"8\"/></svg> <span>Lịch sử in đơn</span></div>\n      </a>"
+  },
+  {
+    "viewId": "view-order-list",
+    "html": "      <a class=\"menu-item\" id=\"mob-nav-order-pick-lists\" href=\"#pick-lists\" onclick=\"toggleMobileDrawer(); if(window.switchOrderSubRoute){window.switchOrderSubRoute('pick-lists',this);}else{switchMainView('view-order-list', 'Nhặt hàng');} return false;\">\n        <div class=\"menu-item-left\"><svg width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" viewBox=\"0 0 24 24\"><path d=\"M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2\"/><rect x=\"9\" y=\"3\" width=\"6\" height=\"4\" rx=\"1\"/><path d=\"M9 12l2 2 4-4\"/></svg> <span>Nhặt hàng</span></div>\n      </a>"
+  },
+  {
+    "viewId": "view-order-list",
+    "html": "      <a class=\"menu-item\" id=\"mob-nav-order-handover-bills\" href=\"#handover-bills\" onclick=\"toggleMobileDrawer(); if(window.switchOrderSubRoute){window.switchOrderSubRoute('handover-bills',this);}else{switchMainView('view-order-list', 'Phiếu giao / nhận');} return false;\">\n        <div class=\"menu-item-left\"><svg width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" viewBox=\"0 0 24 24\"><rect x=\"1\" y=\"3\" width=\"15\" height=\"13\"/><polygon points=\"16 8 20 8 23 11 23 16 16 16 16 8\"/><circle cx=\"5.5\" cy=\"18.5\" r=\"2.5\"/><circle cx=\"18.5\" cy=\"18.5\" r=\"2.5\"/></svg> <span>Phiếu giao / nhận</span></div>\n      </a>"
   },
   {
     "viewId": "view-product-list",

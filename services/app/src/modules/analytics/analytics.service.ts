@@ -285,7 +285,7 @@ export interface CatalogCogsComponent {
   readonly lineCostVnd: number;
 }
 
-function normalizePlatformOnlyTotalFees(
+export function normalizePlatformOnlyTotalFees(
   details: Partial<Record<SourceDetailField, number | null>> | null | undefined
 ): { totalFees: number | null; wasDoubleCounted: boolean } {
   if (!details || typeof details !== 'object') return { totalFees: null, wasDoubleCounted: false };

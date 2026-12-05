@@ -3837,4 +3837,269 @@ body[data-active-view="view-order-list"] .canvas-stage.mobile-frame-active .cont
   }
 }
 
+/* Slice C1 Dedicated Mobile WebApp Sub-Nav, 3-Tier Finance Strip & Server Pager */
+.shv-oms-mobile-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 24px;
+}
+
+.shv-mob-subnav {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 6px 2px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.shv-mob-subnav-pill {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.shv-mob-subnav-pill.active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.shv-mob-subnav-cnt {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(15, 23, 42, 0.08);
+  font-variant-numeric: tabular-nums;
+}
+
+.shv-mob-subnav-pill.active .shv-mob-subnav-cnt {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.shv-mob-toolbar-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shv-mob-search-wrap {
+  flex: 1 1 auto;
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.shv-mob-search-icon {
+  position: absolute;
+  left: 10px;
+  color: #64748b;
+  display: inline-flex;
+  pointer-events: none;
+}
+
+.shv-mob-search-inp {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px 8px 32px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #ffffff;
+  font-size: 13px;
+  color: #0f172a;
+}
+
+.shv-mob-tool-btn {
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.shv-mob-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.shv-mob-id-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shv-mob-sn-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 700;
+  font-size: 13px;
+  color: #2563eb;
+  cursor: pointer;
+}
+
+.shv-mob-buyer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: #475569;
+  font-weight: 600;
+}
+
+.shv-mob-fin-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+  cursor: pointer;
+}
+
+.shv-mob-fin-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.shv-mob-fin-lbl {
+  font-size: 10.5px;
+  color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shv-mob-fin-val {
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.shv-mob-fin-val.is-buyer { color: #0f172a; }
+.shv-mob-fin-val.is-net { color: #15803d; }
+.shv-mob-fin-val.is-fee { color: #dc2626; }
+
+.shv-mob-logistics-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.shv-mob-log-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.shv-mob-mvd-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: #334155;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.shv-mob-ch-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: #e2e8f0;
+  color: #1e293b;
+}
+.shv-mob-ch-badge.is-shopee { background: #fff7ed; color: #ea580c; border: 1px solid #fed7aa; }
+.shv-mob-ch-badge.is-tiktok { background: #f1f5f9; color: #0f172a; border: 1px solid #cbd5e1; }
+.shv-mob-ch-badge.is-lazada { background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; }
+
+.shv-mob-exp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: #fef2f2;
+  color: #dc2626;
+  border: 1px solid #fecaca;
+}
+
+.shv-mob-tab-hot {
+  color: #ea580c;
+  font-weight: 800;
+}
+
+.shv-mob-pager-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+.shv-mob-pager-info {
+  font-size: 12px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.shv-mob-fee-sheet-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 0;
+  font-size: 13px;
+  border-bottom: 1px dashed #e2e8f0;
+  font-variant-numeric: tabular-nums;
+}
+
+.shv-mob-fee-sheet-row.is-total {
+  border-bottom: none;
+  padding-top: 10px;
+  font-size: 14px;
+}
+
+.shv-mob-fee-sheet-row .is-neg { color: #dc2626; }
+.shv-mob-fee-sheet-row .is-pos { color: #15803d; }
+
+.shv-mob-empty-state {
+  text-align: center;
+  padding: 28px 16px;
+  background: #ffffff;
+  border: 1px dashed #cbd5e1;
+  border-radius: 12px;
+  color: #64748b;
+  font-size: 13px;
+}
 

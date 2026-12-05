@@ -40,7 +40,10 @@
   }
 
   function notifyOrdersMobile(mode) {
-    const api = window.OmiHubOrdersMobile;
+    const webApp = window.OmiHubOrdersMobileWebApp;
+    const api = (window.OmiHubOrderRouter && window.OmiHubOrderRouter.getActiveSurface && window.OmiHubOrderRouter.getActiveSurface() === 'mobile' && webApp)
+      ? webApp
+      : window.OmiHubOrdersMobile;
     if (!api) return;
     if (mode === 'auth' && typeof api.renderAuthNotice === 'function') {
       api.renderAuthNotice();
@@ -513,7 +516,7 @@
       } else if (printableCount === 0 && currentPrintFilterTab === 'unprinted') {
         summaryEl.innerHTML = `Cả <strong>${count}</strong> đơn đã chọn đều đã in hoặc chưa tick ĐVVC. Chọn tab <strong>Đã in</strong> / <strong>Tất cả</strong> hoặc bấm <strong>In lại</strong>.${partialScopeNote}`;
       } else {
-        summaryEl.innerHTML = `Đã chọn <strong>${count}</strong> đơn — Gộp chung <strong>${printableCount}</strong> phiếu A6 vào 1 file PDF &amp; lưu R2.${partialScopeNote}`;
+        summaryEl.innerHTML = `Đã chọn <strong>${count}</strong> đơn — Gộp chung <strong>${printableCount}</strong> phiếu A6 vào 1 file PDF &amp; lưu trữ đám mây.${partialScopeNote}`;
       }
     }
   }
@@ -1056,7 +1059,7 @@
       } else if (res && res.status === 503) {
         content.innerHTML = `
           <div style="background:#fee2e2; border:1px solid #fca5a5; border-radius:6px; padding:12px 14px; font-size:12.5px; color:#991b1b;">
-            Dữ liệu đối soát tài chính yêu cầu migration 0017 (MIGRATION_0017_REQUIRED).
+            Dữ liệu đối soát tài chính tạm thời chưa khả dụng cho đơn này.
           </div>
         `;
       } else {
@@ -2290,6 +2293,9 @@
   }
 
   function ensureOrdersTimelineColumnHeader(tbody) {
+    if (typeof document.getElementById === 'function' && document.getElementById('orders-desktop-workbench-host')) {
+      return;
+    }
     try {
       const table =
         tbody && typeof tbody.closest === 'function'
@@ -2392,7 +2398,7 @@
     } else if (syncStatus === 'ERROR') {
       statusBadgeHtml = '<span class="order-timeline-detail-badge order-timeline-detail-badge-error">Lỗi đồng bộ</span>';
     } else if (syncStatus === 'SCHEMA_PENDING') {
-      statusBadgeHtml = '<span class="order-timeline-detail-badge">Chờ Migration 0012</span>';
+      statusBadgeHtml = '<span class="order-timeline-detail-badge">Đang đồng bộ hành trình</span>';
     }
 
     const bodyHtml =
@@ -2797,7 +2803,9 @@
     }
 
     const selCountEl = document.getElementById('selected-orders-count');
-    if (selCountEl && selCountEl.parentElement) {
+    if (selCountEl && selCountEl.closest && selCountEl.closest('.shv-oms-selected-pill')) {
+      selCountEl.textContent = '0';
+    } else if (selCountEl && selCountEl.parentElement) {
       selCountEl.parentElement.innerHTML = `Đã chọn: <strong id="selected-orders-count" style="color:var(--primary);">0</strong> / ${validOrders.length} đơn`;
     }
 
@@ -2940,6 +2948,26 @@
         ? enh.resolveOrderDisplayItemName(firstItem, itemName, whMap)
         : { displayName: itemName, isWarehouseName: false, marketplaceName: itemName };
 
+      if (document.getElementById('orders-desktop-workbench-host') && window.OmiHubOrdersDesktop && typeof window.OmiHubOrdersDesktop.renderOrderRowHtml === 'function') {
+        const pSt = window.OmiHubOrderPeriodHistory && typeof window.OmiHubOrderPeriodHistory.getPaginationState === 'function'
+          ? window.OmiHubOrderPeriodHistory.getPaginationState()
+          : null;
+        const startRow = pSt ? (((Number(pSt.loadedPage || 1) - 1) * Number(pSt.limit || 200)) + 1) : 1;
+        tr.innerHTML = window.OmiHubOrdersDesktop.renderOrderRowHtml(order, idx, {
+          coreCls: cls,
+          pay: payInfo,
+          shopMap,
+          resolveItemName: (it, fb) => (enh && typeof enh.resolveOrderDisplayItemName === 'function'
+            ? enh.resolveOrderDisplayItemName(it, fb, whMap)
+            : { displayName: fb, isWarehouseName: false, marketplaceName: fb }),
+          formatRelAge: formatRelativeOrderAge,
+          startRowNum: startRow,
+          warnUnprinted: unprintedWarnHtml,
+        });
+        rowBatchContainer.appendChild(tr);
+        return;
+      }
+
       const actionButtonsHtml = `
         <div style="display:flex; gap:4px; justify-content:flex-end; align-items:center; flex-wrap:wrap;">
           ${cls.canPrepare
@@ -3020,6 +3048,26 @@
 
     applyOrderFilters();
     syncSelectionScopeTransparency();
+    if (document.getElementById('orders-desktop-workbench-host') && window.OmiHubOrdersDesktop) {
+      const pSt = window.OmiHubOrderPeriodHistory && typeof window.OmiHubOrderPeriodHistory.getPaginationState === 'function'
+        ? window.OmiHubOrderPeriodHistory.getPaginationState()
+        : null;
+      if (typeof window.OmiHubOrdersDesktop.renderServerPager === 'function') {
+        const lim = Number((pSt && pSt.limit) || 200);
+        const tot = Number((pSt && pSt.totalServer !== null ? pSt.totalServer : validOrders.length) || 0);
+        window.OmiHubOrdersDesktop.renderServerPager({
+          page: Number((pSt && pSt.loadedPage) || 1),
+          totalPages: Math.max(1, Math.ceil(tot / lim)),
+          hasNext: Boolean(pSt && pSt.hasNext),
+        });
+      }
+      if (typeof window.OmiHubOrdersDesktop.renderFilterChips === 'function') {
+        window.OmiHubOrdersDesktop.renderFilterChips({
+          ...activeAdvancedFilters,
+          isInstant: Boolean(document.getElementById('cb-filter-instant')?.checked),
+        });
+      }
+    }
   }
 
   function updateOrderTabCounters(orders) {
@@ -3120,6 +3168,12 @@
     const btnUnpaid = document.getElementById('btn-sub-unpaid');
     if (btnUnpaid) {
       btnUnpaid.style.display = 'inline-flex';
+    }
+    const pStCnt = window.OmiHubOrderPeriodHistory && typeof window.OmiHubOrderPeriodHistory.getPaginationState === 'function'
+      ? window.OmiHubOrderPeriodHistory.getPaginationState()
+      : null;
+    if (pStCnt && pStCnt.bucketCounts && window.OmiHubOrdersDesktop && typeof window.OmiHubOrdersDesktop.applyBucketCounts === 'function') {
+      window.OmiHubOrdersDesktop.applyBucketCounts(pStCnt.bucketCounts);
     }
     notifyOrdersMobile('sync');
   }
@@ -3234,220 +3288,172 @@
 
     const container = document.createElement('div');
     container.id = 'omihub-order-fulfillment-modals-root';
-    container.innerHTML = `
-      <!-- MODAL CHUẨN BỊ HÀNG HÀNG LOẠT -->
-      <div class="modal-backdrop" id="modal-prepare-orders">
-        <div class="modal-box" style="max-width:540px;">
-          <div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:16px 20px;">
-            <div style="font-weight:700; font-size:15px; color:#0f172a;">Chuẩn Bị Hàng (Gọi API Sàn Cấp MVĐ)</div>
-            <button class="modal-close-btn" onclick="window.closeModal('modal-prepare-orders')">✕</button>
-          </div>
-          <div class="modal-body" style="padding:20px;">
-            <div class="feature-tabs" style="margin-bottom:16px; background:#f1f5f9; padding:3px; border-radius:8px;">
-              <button class="feature-tab-btn active" style="font-size:12.5px; padding:6px 14px; flex:1;" onclick="switchPrepMode(this, 'manual')">Chuẩn Bị Hàng Thủ Công</button>
-              <button class="feature-tab-btn" style="font-size:12.5px; padding:6px 14px; flex:1;" onclick="switchPrepMode(this, 'auto')">Chuẩn Bị Hàng Tự Động</button>
-            </div>
-            <div id="prepare-partial-scope-warning" style="display:none; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:12px; color:#92400e;"></div>
-            <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:12px; margin-bottom:16px; font-size:12.5px; color:#1e40af;">
-              Chuẩn bị hàng cho đơn đã chọn. Hệ thống sẽ gọi API sàn để nhận mã Tracking ngay lập tức và lưu hệ thống.
-            </div>
-            <div style="display:flex; flex-direction:column; gap:12px; font-size:13px;">
-              <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-                <input type="checkbox" id="prep-opt-preorder" checked/>
-                <span>Không chuẩn bị đơn <strong>ĐẶT TRƯỚC (Pre-order)</strong></span>
-              </label>
-              <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-                <input type="checkbox" id="prep-opt-single" />
-                <span>Chỉ chuẩn bị đơn có <strong>1 mặt hàng</strong></span>
-              </label>
-              <div style="border-top:1px solid #f1f5f9; padding-top:12px;">
-                <div style="font-weight:600; font-size:12px; color:#475569; margin-bottom:8px;">Thời gian lấy hàng mong muốn:</div>
-                <div style="display:flex; gap:16px;">
-                  <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-                    <input type="radio" name="prep-time" value="earliest" checked/>
-                    <span>Sớm nhất (Ca sáng)</span>
-                  </label>
-                  <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-                    <input type="radio" name="prep-time" value="latest"/>
-                    <span>Muộn nhất (Ca chiều)</span>
-                  </label>
-                </div>
-              </div>
-              <div style="border-top:1px solid #f1f5f9; padding-top:12px;">
-                <div style="font-weight:600; font-size:12px; color:#475569; margin-bottom:8px;">Hình thức bàn giao cho bưu tá:</div>
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-                  <div class="prep-method-box active" id="method-pickup" onclick="selectPrepMethod('pickup')" style="border:2px solid var(--primary); padding:10px; border-radius:8px; cursor:pointer; background:#eff6ff;">
-                    <div style="font-weight:700; color:var(--primary); font-size:12.5px;">Yêu cầu lấy hàng (Pick-up)</div>
-                    <div style="font-size:11px; color:#64748b; margin-top:2px;">Bưu tá shipper đến tận kho lấy</div>
-                  </div>
-                  <div class="prep-method-box" id="method-dropoff" onclick="selectPrepMethod('dropoff')" style="border:1px solid #cbd5e1; padding:10px; border-radius:8px; cursor:pointer; background:#fff;">
-                    <div style="font-weight:700; color:#334155; font-size:12.5px;">Gửi tại bưu cục (Drop-off)</div>
-                    <div style="font-size:11px; color:#64748b; margin-top:2px;">Shop tự mang ra bưu cục gửi</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="modal-footer" style="padding:14px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:flex-end; gap:10px;">
-            <button class="btn btn-outline" onclick="window.closeModal('modal-prepare-orders')">Huỷ bỏ</button>
-            <button class="btn btn-primary" onclick="confirmBatchPrepareOrders()">Xác nhận chuẩn bị hàng</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- MODAL IN PHIẾU SÀN A6 -->
-      <div class="modal-backdrop" id="modal-print-shipping-label">
-        <div class="modal-box" style="max-width:760px; width:96vw;">
-          <div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:14px 20px;">
-            <div style="font-weight:700; font-size:15px; color:#0f172a;">In Phiếu Giao Hàng Chuẩn Sàn (A6 · Gộp Lô PDF)</div>
-            <button class="modal-close-btn" onclick="window.closeModal('modal-print-shipping-label')">✕</button>
-          </div>
-          <div class="modal-body" style="padding:16px 20px;">
-            <div id="print-live-core-banner" data-scope-status="LIVE_CORE_A6_PRINT" style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:12px; color:#166534;">
-              Tự động tải tem A6 Shopee/Lazada hoặc chuẩn A6 TikTok, lưu R2 và gộp toàn bộ đơn đã chọn thành <strong>1 file PDF nhiều trang</strong> để in hàng loạt.
-            </div>
-            <input type="text" id="print-batch-note-input" class="input" placeholder="Ghi chú lô in (nếu có)..." style="width:100%; font-size:12.5px; margin-bottom:12px;" />
-            <div class="feature-tabs" style="margin-bottom:12px; background:#f1f5f9; padding:3px; border-radius:8px; display:flex;">
-              <button class="feature-tab-btn active" id="print-tab-unprinted" onclick="switchPrintFilterTab('unprinted')" style="font-size:12px; flex:1;">Chưa in</button>
-              <button class="feature-tab-btn" id="print-tab-printed" onclick="switchPrintFilterTab('printed')" style="font-size:12px; flex:1;">Đã in</button>
-              <button class="feature-tab-btn" id="print-tab-all" onclick="switchPrintFilterTab('all')" style="font-size:12px; flex:1;">Tất cả</button>
-            </div>
-            <div class="shv-prn-modal-grid">
-              <div id="print-modal-channel-tree" class="shv-prn-tree-box"></div>
-              <div class="shv-prn-right-col">
-                <div id="print-modal-summary-box" style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:10px 12px; font-size:12.5px; color:#1e40af; margin-bottom:10px;">
-                  Bạn đang chọn <strong id="print-selected-count">0</strong> đơn.
-                </div>
-                <div id="print-modal-order-preview" class="shv-prn-preview-box"></div>
-              </div>
-            </div>
-            <div style="display:flex; justify-content:space-between; align-items:center; padding-top:14px; border-top:1px solid #f1f5f9; margin-top:12px; flex-wrap:wrap; gap:8px;">
-              <div style="font-size:13px; font-weight:600; color:#334155;">Số đơn sẽ in: <span id="print-will-print-count" style="color:var(--primary); font-size:18px; font-weight:800; margin-left:4px;">0</span></div>
-              <div style="display:flex; gap:8px;">
-                <button class="btn btn-outline" style="font-size:12px;" onclick="executePrintShippingLabels(true)">In lại</button>
-                <button class="btn btn-primary" style="font-size:12.5px; font-weight:700; padding:6px 18px;" onclick="executePrintShippingLabels(false)">Bắt đầu IN</button>
-              </div>
-            </div>
-          </div>
-          <div class="modal-footer" style="padding:12px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:space-between; align-items:center; background:#f8fafc;">
-            <div style="display:flex; gap:14px; font-size:12px; flex-wrap:wrap;">
-              <a href="javascript:void(0)" onclick="window.closeModal('modal-print-shipping-label'); openDrawerWatermark();" style="color:#0284c7; text-decoration:none; font-weight:700;">Tuỳ chỉnh phiếu giao hàng</a>
-              <a href="javascript:void(0)" onclick="window.closeModal('modal-print-shipping-label'); if(window.OmiHubPrintManager) window.OmiHubPrintManager.openPrintHistoryWorkspace();" style="color:#0f172a; text-decoration:none; font-weight:700;">Lịch sử in đơn</a>
-            </div>
-            <button class="btn btn-outline" style="font-size:12px;" onclick="window.closeModal('modal-print-shipping-label')">Đóng</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- DRAWER CHỈNH SỬA WATERMARK -->
-      <div class="drawer-backdrop" id="drawer-edit-watermark">
-        <div class="drawer-box" style="max-width:760px;">
-          <div style="padding:14px 20px; border-bottom:1px solid #e2e8f0; display:flex; align-items:center; justify-content:space-between; background:#ffffff;">
-            <div style="display:flex; align-items:center; gap:12px;">
-              <button style="background:none; border:none; font-size:18px; cursor:pointer; color:#64748b;" onclick="closeDrawerWatermark()">✕</button>
-              <div style="font-weight:700; font-size:15px; color:#0f172a;">Chỉnh sửa watermark</div>
-            </div>
-            <div style="display:flex; align-items:center; gap:8px;">
+    container.innerHTML = `<div class="modal-backdrop" id="modal-prepare-orders">
+<div class="modal-box" style="max-width:540px;">
+<div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:16px 20px;">
+<div style="font-weight:700; font-size:15px; color:#0f172a;">Chuẩn Bị Hàng (Gọi API Sàn Cấp MVĐ)</div>
+<button class="modal-close-btn" onclick="window.closeModal('modal-prepare-orders')">✕</button>
+</div>
+<div class="modal-body" style="padding:20px;">
+<div class="feature-tabs" style="margin-bottom:16px; background:#f1f5f9; padding:3px; border-radius:8px;">
+<button class="feature-tab-btn active" style="font-size:12.5px; padding:6px 14px; flex:1;" onclick="switchPrepMode(this, 'manual')">Chuẩn Bị Hàng Thủ Công</button>
+<button class="feature-tab-btn" style="font-size:12.5px; padding:6px 14px; flex:1;" onclick="switchPrepMode(this, 'auto')">Chuẩn Bị Hàng Tự Động</button>
+</div>
+<div id="prepare-partial-scope-warning" style="display:none; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:12px; color:#92400e;"></div>
+<div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:12px; margin-bottom:16px; font-size:12.5px; color:#1e40af;">Chuẩn bị hàng cho đơn đã chọn. Hệ thống sẽ gọi API sàn để nhận mã Tracking ngay lập tức và lưu hệ thống.</div>
+<div style="display:flex; flex-direction:column; gap:12px; font-size:13px;">
+<label style="display:flex; align-items:center; gap:8px; cursor:pointer;"><input type="checkbox" id="prep-opt-preorder" checked/><span>Không chuẩn bị đơn <strong>ĐẶT TRƯỚC (Pre-order)</strong></span></label>
+<label style="display:flex; align-items:center; gap:8px; cursor:pointer;"><input type="checkbox" id="prep-opt-single" /><span>Chỉ chuẩn bị đơn có <strong>1 mặt hàng</strong></span></label>
+<div style="border-top:1px solid #f1f5f9; padding-top:12px;">
+<div style="font-weight:600; font-size:12px; color:#475569; margin-bottom:8px;">Thời gian lấy hàng mong muốn:</div>
+<div style="display:flex; gap:16px;">
+<label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="radio" name="prep-time" value="earliest" checked/><span>Sớm nhất (Ca sáng)</span></label>
+<label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="radio" name="prep-time" value="latest"/><span>Muộn nhất (Ca chiều)</span></label>
+</div>
+</div>
+<div style="border-top:1px solid #f1f5f9; padding-top:12px;">
+<div style="font-weight:600; font-size:12px; color:#475569; margin-bottom:8px;">Hình thức bàn giao cho bưu tá:</div>
+<div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+<div class="prep-method-box active" id="method-pickup" onclick="selectPrepMethod('pickup')" style="border:2px solid var(--primary); padding:10px; border-radius:8px; cursor:pointer; background:#eff6ff;"><div style="font-weight:700; color:var(--primary); font-size:12.5px;">Yêu cầu lấy hàng (Pick-up)</div><div style="font-size:11px; color:#64748b; margin-top:2px;">Bưu tá shipper đến tận kho lấy</div></div>
+<div class="prep-method-box" id="method-dropoff" onclick="selectPrepMethod('dropoff')" style="border:1px solid #cbd5e1; padding:10px; border-radius:8px; cursor:pointer; background:#fff;"><div style="font-weight:700; color:#334155; font-size:12.5px;">Gửi tại bưu cục (Drop-off)</div><div style="font-size:11px; color:#64748b; margin-top:2px;">Shop tự mang ra bưu cục gửi</div></div>
+</div>
+</div>
+</div>
+</div>
+<div class="modal-footer" style="padding:14px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:flex-end; gap:10px;">
+<button class="btn btn-outline" onclick="window.closeModal('modal-prepare-orders')">Huỷ bỏ</button>
+<button class="btn btn-primary" onclick="confirmBatchPrepareOrders()">Xác nhận chuẩn bị hàng</button>
+</div>
+</div>
+</div>
+<div class="modal-backdrop" id="modal-print-shipping-label">
+<div class="modal-box" style="max-width:760px; width:96vw;">
+<div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:14px 20px;">
+<div style="font-weight:700; font-size:15px; color:#0f172a;">In Phiếu Giao Hàng Chuẩn Sàn (A6 · Gộp Lô PDF)</div>
+<button class="modal-close-btn" onclick="window.closeModal('modal-print-shipping-label')">✕</button>
+</div>
+<div class="modal-body" style="padding:16px 20px;">
+<div id="print-live-core-banner" data-scope-status="LIVE_CORE_A6_PRINT" style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:12px; color:#166534;">Tự động tải tem A6 Shopee/Lazada hoặc chuẩn A6 TikTok, lưu trữ an toàn và gộp toàn bộ đơn đã chọn thành <strong>1 file PDF nhiều trang</strong> để in hàng loạt.</div>
+<input type="text" id="print-batch-note-input" class="input" placeholder="Ghi chú lô in (nếu có)..." style="width:100%; font-size:12.5px; margin-bottom:12px;" />
+<div class="feature-tabs" style="margin-bottom:12px; background:#f1f5f9; padding:3px; border-radius:8px; display:flex;">
+<button class="feature-tab-btn active" id="print-tab-unprinted" onclick="switchPrintFilterTab('unprinted')" style="font-size:12px; flex:1;">Chưa in</button>
+<button class="feature-tab-btn" id="print-tab-printed" onclick="switchPrintFilterTab('printed')" style="font-size:12px; flex:1;">Đã in</button>
+<button class="feature-tab-btn" id="print-tab-all" onclick="switchPrintFilterTab('all')" style="font-size:12px; flex:1;">Tất cả</button>
+</div>
+<div class="shv-prn-modal-grid">
+<div id="print-modal-channel-tree" class="shv-prn-tree-box"></div>
+<div class="shv-prn-right-col">
+<div id="print-modal-summary-box" style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:10px 12px; font-size:12.5px; color:#1e40af; margin-bottom:10px;">Bạn đang chọn <strong id="print-selected-count">0</strong> đơn.</div>
+<div id="print-modal-order-preview" class="shv-prn-preview-box"></div>
+</div>
+</div>
+<div style="display:flex; justify-content:space-between; align-items:center; padding-top:14px; border-top:1px solid #f1f5f9; margin-top:12px; flex-wrap:wrap; gap:8px;">
+<div style="font-size:13px; font-weight:600; color:#334155;">Số đơn sẽ in: <span id="print-will-print-count" style="color:var(--primary); font-size:18px; font-weight:800; margin-left:4px;">0</span></div>
+<div style="display:flex; gap:8px;">
+<button class="btn btn-outline" style="font-size:12px;" onclick="executePrintShippingLabels(true)">In lại</button>
+<button class="btn btn-primary" style="font-size:12.5px; font-weight:700; padding:6px 18px;" onclick="executePrintShippingLabels(false)">Bắt đầu IN</button>
+</div>
+</div>
+</div>
+<div class="modal-footer" style="padding:12px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:space-between; align-items:center; background:#f8fafc;">
+<div style="display:flex; gap:14px; font-size:12px; flex-wrap:wrap;">
+<a href="javascript:void(0)" onclick="window.closeModal('modal-print-shipping-label'); openDrawerWatermark();" style="color:#0284c7; text-decoration:none; font-weight:700;">Tuỳ chỉnh phiếu giao hàng</a>
+<a href="javascript:void(0)" onclick="window.closeModal('modal-print-shipping-label'); if(window.OmiHubPrintManager) window.OmiHubPrintManager.openPrintHistoryWorkspace();" style="color:#0f172a; text-decoration:none; font-weight:700;">Lịch sử in đơn</a>
+</div>
+<button class="btn btn-outline" style="font-size:12px;" onclick="window.closeModal('modal-print-shipping-label')">Đóng</button>
+</div>
+</div>
+</div>
+<div class="drawer-backdrop" id="drawer-edit-watermark">
+<div class="drawer-box" style="max-width:760px;">
+<div style="padding:14px 20px; border-bottom:1px solid #e2e8f0; display:flex; align-items:center; justify-content:space-between; background:#ffffff;">
+<div style="display:flex; align-items:center; gap:12px;">
+<button style="background:none; border:none; font-size:18px; cursor:pointer; color:#64748b;" onclick="closeDrawerWatermark()">✕</button>
+<div style="font-weight:700; font-size:15px; color:#0f172a;">Chỉnh sửa watermark</div>
+</div>
+<div style="display:flex; align-items:center; gap:8px;">
               <button id="btn-watermark-status-toggle" onclick="toggleWatermarkActive()" style="background:#2563eb; color:#fff; border:none; padding:4px 12px; border-radius:20px; font-size:11.5px; font-weight:700; cursor:pointer;">
                 Đang bật
               </button>
-              <button class="btn btn-primary" style="font-size:12px; padding:6px 14px;" onclick="window.showToast('Trình tạo watermark tùy biến đang hoàn thiện.');">
-                + Tạo watermark
-              </button>
-            </div>
-          </div>
-          <div style="display:flex; height:calc(100vh - 65px);">
-            <div style="flex:1; border-right:1px solid #e2e8f0; padding:16px 20px; overflow-y:auto;">
-              <div class="feature-tabs" style="margin-bottom:16px; background:#f1f5f9; padding:3px; border-radius:8px;">
-                <button class="feature-tab-btn active" onclick="switchWatermarkPlatform('Shopee')">Shopee</button>
-                <button class="feature-tab-btn" onclick="switchWatermarkPlatform('Tiktok')">Tiktok</button>
-                <button class="feature-tab-btn" onclick="switchWatermarkPlatform('Lazada')">Lazada</button>
-              </div>
-              <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:20px;">
-                <div class="watermark-item-card" onclick="selectWatermarkTemplate('mau-7')" style="border:1px solid #cbd5e1; border-radius:8px; padding:10px 14px; cursor:pointer; display:flex; justify-content:space-between; align-items:center;">
-                  <div>
-                    <div style="font-weight:700; font-size:13px; color:#0f172a;">› Mẫu 7 </div>
-                    <div style="font-size:11px; color:#64748b; margin-top:2px;">Lời nhắn mẫu: Quay video khi khui hàng</div>
-                  </div>
-                  <span style="background:#ecfdf5; color:#059669; font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px;">Hình ảnh</span>
-                </div>
-                <div class="watermark-item-card" onclick="selectWatermarkTemplate('mau-6')" style="border:1px solid #cbd5e1; border-radius:8px; padding:10px 14px; cursor:pointer; display:flex; justify-content:space-between; align-items:center;">
-                  <div>
-                    <div style="font-weight:700; font-size:13px; color:#0f172a;">› Mẫu 6 </div>
-                    <div style="font-size:11px; color:#64748b; margin-top:2px;">Dập chìm thông tin mã đơn & hotline</div>
-                  </div>
-                  <span style="background:#fff7ed; color:#c2410c; font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px;">Thông tin đơn</span>
-                </div>
-              </div>
-              <div style="border-top:1px solid #e2e8f0; padding-top:16px;">
-                <div style="font-weight:700; font-size:13px; margin-bottom:12px;">Tùy Chỉnh Lời Nhắn & Hotline:</div>
-                <div style="margin-bottom:12px;">
-                  <label style="font-weight:600; font-size:11.5px; color:#475569; display:block; margin-bottom:4px;">Lời nhắn Watermark:</label>
-                  <input type="text" id="watermark-input-message" class="text-input" style="width:100%; font-size:12px;" placeholder="Nhập lời nhắn watermark (VD: Quay video khi khui hàng)..." oninput="updateWatermarkPreview()"/>
-                </div>
-                <div>
-                  <label style="font-weight:600; font-size:11.5px; color:#475569; display:block; margin-bottom:4px;">Hotline khiếu nại & đổi trả:</label>
-                  <input type="text" id="watermark-input-hotline" class="text-input" style="width:100%; font-size:12px;" placeholder="Nhập số điện thoại hotline hỗ trợ..." oninput="updateWatermarkPreview()"/>
-                </div>
-              </div>
-            </div>
-            <div style="width:340px; background:#f8fafc; padding:20px; display:flex; flex-direction:column; align-items:center; justify-content:center;">
-              <div style="font-size:11px; font-weight:700; color:#64748b; margin-bottom:10px; text-transform:uppercase;">Xem Trước Tem A6 (100×150mm)</div>
-              <div style="width:230px; height:340px; background:#ffffff; border:1px solid #cbd5e1; border-radius:4px; box-shadow:0 4px 12px rgba(0,0,0,0.06); padding:10px; display:flex; flex-direction:column; justify-content:space-between;">
-                <div>
-                  <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #000; padding-bottom:6px;">
-                    <div id="watermark-preview-platform-title" style="font-weight:900; font-size:13px; color:var(--primary);">Shopee</div>
-                    <div id="watermark-preview-carrier-title" style="font-size:9px; font-family:monospace; color:#64748b;">Phiếu giao hàng</div>
-                  </div>
-                  <div style="padding:10px 0; text-align:center;">
-                    <div style="font-size:16px; font-weight:900; font-family:monospace;">17-HY-101-C2</div>
-                    <div style="width:140px; height:32px; background:repeating-linear-gradient(90deg, #000 0px, #000 2px, transparent 2px, transparent 4px); margin:8px auto;"></div>
-                  </div>
-                </div>
-                <div id="watermark-live-preview-box"></div>
-                <div id="watermark-preview-hotline-footer" style="border-top:1px solid #e2e8f0; padding-top:6px; font-size:9.5px; color:#64748b; text-align:center;">
-                  Hotline khiếu nại & đổi trả sản phẩm: Chưa thiết lập
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- MODAL PHÂN CÔNG NHẶT HÀNG -->
-      <div class="modal-backdrop" id="modal-assign-picking">
-        <div class="modal-box" style="max-width:500px;">
-          <div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:14px 20px;">
-            <div style="font-weight:700; font-size:15px; color:#0f172a;">Phân Công Nhặt Hàng</div>
-            <button class="modal-close-btn" onclick="window.closeModal('modal-assign-picking')">✕</button>
-          </div>
-          <div class="modal-body" style="padding:20px;">
-            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px; margin-bottom:16px; font-size:12.5px; color:#334155;">
-              Bạn đang chọn <strong id="pick-selected-count" style="color:var(--primary);">0</strong> đơn hàng để gom nhặt.
-            </div>
-            <div id="pick-partial-scope-warning" style="display:none; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:12px; color:#92400e;"></div>
-            <div style="margin-bottom:14px;">
-              <label style="font-weight:600; font-size:12px; color:#475569; display:block; margin-bottom:6px;">Nhân viên kho phụ trách nhặt hàng:</label>
-              <select id="pick-assignee-select" class="select-input" style="width:100%; height:36px; font-size:12.5px;">
-                <option>Huy Vân (Kho Chính)</option>
-                <option>Nhân viên kho 01</option>
-                <option>Nhân viên kho 02</option>
-              </select>
-            </div>
-            <div>
-              <label style="font-weight:600; font-size:12px; color:#475569; display:block; margin-bottom:6px;">Ghi chú đợt nhặt hàng:</label>
-              <textarea id="pick-note-input" class="text-input" style="width:100%; height:60px; font-size:12px;" placeholder="Ví dụ: Đợt nhặt ca sáng Shopee + TikTok..."></textarea>
-            </div>
-          </div>
-          <div class="modal-footer" style="padding:12px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:space-between; align-items:center; background:#f8fafc;">
-            <span style="font-size:12px; color:#64748b;">Gom nhặt hàng theo vị trí kệ kho</span>
-            <div style="display:flex; gap:8px;">
-              <button class="btn btn-outline" style="font-size:12px;" onclick="window.closeModal('modal-assign-picking')">Đóng</button>
-              <button class="btn btn-primary" style="font-size:12.5px; font-weight:700;" onclick="savePickAssignment()">Xác nhận phân công</button>
-            </div>
-          </div>
-        </div>
-      </div>
+<button class="btn btn-primary" style="font-size:12px; padding:6px 14px;" onclick="window.showToast('Trình tạo watermark tùy biến đang hoàn thiện.');">+ Tạo watermark</button>
+</div>
+</div>
+<div style="display:flex; height:calc(100vh - 65px);">
+<div style="flex:1; border-right:1px solid #e2e8f0; padding:16px 20px; overflow-y:auto;">
+<div class="feature-tabs" style="margin-bottom:16px; background:#f1f5f9; padding:3px; border-radius:8px;">
+<button class="feature-tab-btn active" onclick="switchWatermarkPlatform('Shopee')">Shopee</button>
+<button class="feature-tab-btn" onclick="switchWatermarkPlatform('Tiktok')">Tiktok</button>
+<button class="feature-tab-btn" onclick="switchWatermarkPlatform('Lazada')">Lazada</button>
+</div>
+<div style="display:flex; flex-direction:column; gap:10px; margin-bottom:20px;">
+<div class="watermark-item-card" onclick="selectWatermarkTemplate('mau-7')" style="border:1px solid #cbd5e1; border-radius:8px; padding:10px 14px; cursor:pointer; display:flex; justify-content:space-between; align-items:center;">
+<div><div style="font-weight:700; font-size:13px; color:#0f172a;">› Mẫu 7 </div><div style="font-size:11px; color:#64748b; margin-top:2px;">Lời nhắn mẫu: Quay video khi khui hàng</div></div>
+<span style="background:#ecfdf5; color:#059669; font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px;">Hình ảnh</span>
+</div>
+<div class="watermark-item-card" onclick="selectWatermarkTemplate('mau-6')" style="border:1px solid #cbd5e1; border-radius:8px; padding:10px 14px; cursor:pointer; display:flex; justify-content:space-between; align-items:center;">
+<div><div style="font-weight:700; font-size:13px; color:#0f172a;">› Mẫu 6 </div><div style="font-size:11px; color:#64748b; margin-top:2px;">Dập chìm thông tin mã đơn & hotline</div></div>
+<span style="background:#fff7ed; color:#c2410c; font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px;">Thông tin đơn</span>
+</div>
+</div>
+<div style="border-top:1px solid #e2e8f0; padding-top:16px;">
+<div style="font-weight:700; font-size:13px; margin-bottom:12px;">Tùy Chỉnh Lời Nhắn & Hotline:</div>
+<div style="margin-bottom:12px;">
+<label style="font-weight:600; font-size:11.5px; color:#475569; display:block; margin-bottom:4px;">Lời nhắn Watermark:</label>
+<input type="text" id="watermark-input-message" class="text-input" style="width:100%; font-size:12px;" placeholder="Nhập lời nhắn watermark (VD: Quay video khi khui hàng)..." oninput="updateWatermarkPreview()"/>
+</div>
+<div>
+<label style="font-weight:600; font-size:11.5px; color:#475569; display:block; margin-bottom:4px;">Hotline khiếu nại & đổi trả:</label>
+<input type="text" id="watermark-input-hotline" class="text-input" style="width:100%; font-size:12px;" placeholder="Nhập số điện thoại hotline hỗ trợ..." oninput="updateWatermarkPreview()"/>
+</div>
+</div>
+</div>
+<div style="width:340px; background:#f8fafc; padding:20px; display:flex; flex-direction:column; align-items:center; justify-content:center;">
+<div style="font-size:11px; font-weight:700; color:#64748b; margin-bottom:10px; text-transform:uppercase;">Xem Trước Tem A6 (100×150mm)</div>
+<div style="width:230px; height:340px; background:#ffffff; border:1px solid #cbd5e1; border-radius:4px; box-shadow:0 4px 12px rgba(0,0,0,0.06); padding:10px; display:flex; flex-direction:column; justify-content:space-between;">
+<div>
+<div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #000; padding-bottom:6px;">
+<div id="watermark-preview-platform-title" style="font-weight:900; font-size:13px; color:var(--primary);">Shopee</div>
+<div id="watermark-preview-carrier-title" style="font-size:9px; font-family:monospace; color:#64748b;">Phiếu giao hàng</div>
+</div>
+<div style="padding:10px 0; text-align:center;">
+<div style="font-size:16px; font-weight:900; font-family:monospace;">17-HY-101-C2</div>
+<div style="width:140px; height:32px; background:repeating-linear-gradient(90deg, #000 0px, #000 2px, transparent 2px, transparent 4px); margin:8px auto;"></div>
+</div>
+</div>
+<div id="watermark-live-preview-box"></div>
+<div id="watermark-preview-hotline-footer" style="border-top:1px solid #e2e8f0; padding-top:6px; font-size:9.5px; color:#64748b; text-align:center;">Hotline khiếu nại & đổi trả sản phẩm: Chưa thiết lập</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="modal-backdrop" id="modal-assign-picking">
+<div class="modal-box" style="max-width:500px;">
+<div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:14px 20px;">
+<div style="font-weight:700; font-size:15px; color:#0f172a;">Phân Công Nhặt Hàng</div>
+<button class="modal-close-btn" onclick="window.closeModal('modal-assign-picking')">✕</button>
+</div>
+<div class="modal-body" style="padding:20px;">
+<div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px; margin-bottom:16px; font-size:12.5px; color:#334155;">Bạn đang chọn <strong id="pick-selected-count" style="color:var(--primary);">0</strong> đơn hàng để gom nhặt.</div>
+<div id="pick-partial-scope-warning" style="display:none; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:12px; color:#92400e;"></div>
+<div style="margin-bottom:14px;">
+<label style="font-weight:600; font-size:12px; color:#475569; display:block; margin-bottom:6px;">Nhân viên kho phụ trách nhặt hàng:</label>
+<select id="pick-assignee-select" class="select-input" style="width:100%; height:36px; font-size:12.5px;"><option>Huy Vân (Kho Chính)</option><option>Nhân viên kho 01</option><option>Nhân viên kho 02</option></select>
+</div>
+<div>
+<label style="font-weight:600; font-size:12px; color:#475569; display:block; margin-bottom:6px;">Ghi chú đợt nhặt hàng:</label>
+<textarea id="pick-note-input" class="text-input" style="width:100%; height:60px; font-size:12px;" placeholder="Ví dụ: Đợt nhặt ca sáng Shopee + TikTok..."></textarea>
+</div>
+</div>
+<div class="modal-footer" style="padding:12px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:space-between; align-items:center; background:#f8fafc;">
+<span style="font-size:12px; color:#64748b;">Gom nhặt hàng theo vị trí kệ kho</span>
+<div style="display:flex; gap:8px;">
+<button class="btn btn-outline" style="font-size:12px;" onclick="window.closeModal('modal-assign-picking')">Đóng</button>
+<button class="btn btn-primary" style="font-size:12.5px; font-weight:700;" onclick="savePickAssignment()">Xác nhận phân công</button>
+</div>
+</div>
+</div>
+</div>
 
       <!-- MODAL XEM HÀNG (QUICK VIEW ITEMS) -->
       <div class="modal-backdrop" id="modal-view-items">

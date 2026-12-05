@@ -21,6 +21,17 @@ import {
 } from './order-metadata.util.ts';
 import { OrderLogisticsTimelineService } from './order-logistics-timeline.service.ts';
 import {
+  batchEnrichOrderReadModels,
+  buildBucketPredicateSql,
+  queryOrderBucketCounts,
+  resolveOrderBySql,
+  type OrderBucketCountsSnapshot,
+  type OrderFinanceSummary,
+  type OrderOmsReadModel,
+  type OrderPickSummary,
+  type OrderSortMode,
+} from './order-read-model.service.ts';
+import {
   MAX_STORED_TIMELINE_EVENTS,
   type OrderLogisticsTimelineSummary,
 } from './order-logistics-timeline.util.ts';
@@ -143,6 +154,9 @@ export interface OrderWithItems extends OrderEntity {
   readonly source_created_at_status?: OrderSourceCreatedAtStatus;
   readonly data_integrity_status?: OrderDataIntegrityStatus;
   readonly logistics_timeline?: OrderLogisticsTimelineSummary;
+  readonly oms?: OrderOmsReadModel;
+  readonly finance_summary?: OrderFinanceSummary;
+  readonly pick_summary?: OrderPickSummary;
 }
 
 export interface OrderQueryFilter {
@@ -155,6 +169,13 @@ export interface OrderQueryFilter {
   readonly search?: string;
   readonly orderSn?: string;
   readonly channel?: string;
+  readonly mainBucket?: string;
+  readonly subBucket?: string;
+  readonly printState?: string;
+  readonly shippingSpeed?: string;
+  readonly skuSearch?: string;
+  readonly sort?: OrderSortMode | string;
+  readonly bucket?: R2Bucket;
   readonly scope?: OrderPeriodScope;
   readonly month?: string;
   readonly createdFromMs?: number;
@@ -294,9 +315,9 @@ export class OrderService {
       baseBindArgs.push(filter.channel.trim());
     }
 
+    const schemaCols = await inspectOrdersMetadataColumns(db);
     if (filter.search?.trim()) {
       const search = filter.search.trim();
-      const schemaCols = await inspectOrdersMetadataColumns(db);
       if (schemaCols.hasPackageNumber) {
         baseWhereClauses.push('(order_sn = ? OR tracking_number = ? OR package_number = ?)');
         baseBindArgs.push(search, search, search);
@@ -304,6 +325,21 @@ export class OrderService {
         baseWhereClauses.push('(order_sn = ? OR tracking_number = ?)');
         baseBindArgs.push(search, search);
       }
+    }
+
+    const bucketSql = buildBucketPredicateSql(
+      {
+        mainBucket: filter.mainBucket,
+        subBucket: filter.subBucket,
+        printState: filter.printState,
+        shippingSpeed: filter.shippingSpeed,
+        skuSearch: filter.skuSearch,
+      },
+      schemaCols
+    );
+    if (bucketSql.clauses.length > 0) {
+      baseWhereClauses.push(...bucketSql.clauses);
+      baseBindArgs.push(...bucketSql.binds);
     }
 
     const hasExactLookup = Boolean(filter.orderSn?.trim() || filter.search?.trim());
@@ -447,7 +483,8 @@ export class OrderService {
 
     const baseWhereSql = baseWhereClauses.length > 0 ? `WHERE ${baseWhereClauses.join(' AND ')}` : '';
     const dataWhereSql = dataWhereClauses.length > 0 ? `WHERE ${dataWhereClauses.join(' AND ')}` : '';
-    const orderBySql = dateFilterApplied ? 'ORDER BY created_at DESC, id DESC' : 'ORDER BY updated_at DESC, id DESC';
+    const sortResolution = resolveOrderBySql(filter.sort, dateFilterApplied);
+    const orderBySql = sortResolution.orderBySql;
 
     // Data query FIRST using composite index (updated_at DESC, id DESC or created_at DESC, id DESC)
     const dataQuery = decodedCursor
@@ -467,12 +504,52 @@ export class OrderService {
       ? await db.prepare(dataQuery).bind(...dataBindArgs, limit + 1).all<OrderEntity>()
       : await db.prepare(dataQuery).bind(...dataBindArgs, limit + 1, offset).all<OrderEntity>();
 
-    const rawOrders = dataRes.results ?? [];
+    let rawOrders = dataRes.results ?? [];
+    if (
+      rawOrders.length === 0 &&
+      !decodedCursor &&
+      page === 1 &&
+      filter.search?.trim() &&
+      !filter.orderSn?.trim() &&
+      baseWhereClauses.length > 0
+    ) {
+      const searchStr = filter.search.trim();
+      const escapedSearch = `%${searchStr.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')}%`;
+      const searchClauseIdx = baseWhereClauses.findIndex((c) => c.startsWith('(order_sn = ? OR tracking_number = ?'));
+      const searchBindCount = schemaCols.hasPackageNumber ? 3 : 2;
+      if (searchClauseIdx >= 0) {
+        const nonSearchClauses = [
+          ...baseWhereClauses.slice(0, searchClauseIdx),
+          ...baseWhereClauses.slice(searchClauseIdx + 1),
+        ];
+        const prefixBindCount = baseWhereClauses
+          .slice(0, searchClauseIdx)
+          .reduce((n, clause) => n + (clause.match(/\?/g) || []).length, 0);
+        const nonSearchBinds = [
+          ...baseBindArgs.slice(0, prefixBindCount),
+          ...baseBindArgs.slice(prefixBindCount + searchBindCount),
+        ];
+        if (upperCreatedBoundMs !== undefined) {
+          nonSearchClauses.push('created_at < ?');
+          nonSearchBinds.push(upperCreatedBoundMs);
+        }
+        if (trailingPeriodClause) {
+          nonSearchClauses.push(trailingPeriodClause);
+        }
+        nonSearchClauses.push(
+          "(LOWER(COALESCE(buyer_name,'')) LIKE LOWER(?) ESCAPE '\\' OR EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = orders.id AND (UPPER(COALESCE(oi.sku,'')) LIKE UPPER(?) ESCAPE '\\' OR UPPER(COALESCE(oi.item_name,'')) LIKE UPPER(?) ESCAPE '\\')))"
+        );
+        nonSearchBinds.push(escapedSearch, escapedSearch, escapedSearch);
+        const fallbackSql = `SELECT * FROM orders WHERE ${nonSearchClauses.join(' AND ')} ${orderBySql} LIMIT ?;`;
+        const fallbackRes = await db.prepare(fallbackSql).bind(...nonSearchBinds, limit + 1).all<OrderEntity>();
+        rawOrders = fallbackRes.results ?? [];
+      }
+    }
     const hasNext = rawOrders.length > limit;
     const orders = hasNext ? rawOrders.slice(0, limit) : rawOrders;
 
     let nextCursor: string | null = null;
-    if (hasNext && orders.length > 0) {
+    if (hasNext && orders.length > 0 && sortResolution.usesDefaultCursorOrder) {
       const lastOrder = orders[orders.length - 1];
       const cursorTs = dateFilterApplied
         ? Number(lastOrder.created_at)
@@ -513,6 +590,11 @@ export class OrderService {
         warehouseStatus: filter.warehouseStatus || '',
         status: !filter.warehouseStatus && filter.status ? filter.status : '',
         channel: filter.channel?.trim() || '',
+        mainBucket: filter.mainBucket || '',
+        subBucket: filter.subBucket || '',
+        printState: filter.printState || '',
+        shippingSpeed: filter.shippingSpeed || '',
+        skuSearch: filter.skuSearch || '',
         dateFilterApplied,
         scope: periodMeta?.scope || '',
         month: periodMeta?.month || '',
@@ -586,16 +668,21 @@ export class OrderService {
           }
         );
 
+        const readModelsByKey = await batchEnrichOrderReadModels(db, filter.bucket, orders);
+
         return {
           orders: orders.map((o) => {
             const items = itemsByOrderId.get(o.id) || [];
             const timeline = timelinesByOrderId.get(o.id);
+            const rmKey = `${String(o.channel || '').trim().toLowerCase()}\0${String(o.shop_id || '').trim()}\0${String(o.order_sn || '').trim()}`;
+            const rm = readModelsByKey.get(rmKey);
             return {
               ...o,
               source_created_at_status: resolveOrderSourceCreatedAtStatus(o.created_at),
               data_integrity_status: evaluateOrderDataIntegrity(o, items),
               items,
               ...(timeline ? { logistics_timeline: timeline } : {}),
+              ...(rm ? { oms: rm.oms, finance_summary: rm.finance, pick_summary: rm.pick } : {}),
             };
           }),
           total,
@@ -607,14 +694,18 @@ export class OrderService {
     } catch (_err) {
       // In case of mockDb in unit tests or older schema without order_items
     }
+    const fallbackReadModels = await batchEnrichOrderReadModels(db, filter.bucket, orders);
     return {
       orders: orders.map((o) => {
         const items = (o as any).items || [];
+        const rmKey = `${String(o.channel || '').trim().toLowerCase()}\0${String(o.shop_id || '').trim()}\0${String(o.order_sn || '').trim()}`;
+        const rm = fallbackReadModels.get(rmKey);
         return {
           ...o,
           source_created_at_status: resolveOrderSourceCreatedAtStatus(o.created_at),
           data_integrity_status: evaluateOrderDataIntegrity(o, items),
           items,
+          ...(rm ? { oms: rm.oms, finance_summary: rm.finance, pick_summary: rm.pick } : {}),
         };
       }),
       total,
@@ -622,6 +713,82 @@ export class OrderService {
       nextCursor,
       ...(periodMeta ? { period: periodMeta } : {}),
     };
+  }
+
+  /**
+   * Authoritative server-side bucket counters across the active shop/period/channel scope.
+   */
+  async getOrderBucketCounts(
+    db: D1Database,
+    filter: Pick<
+      OrderQueryFilter,
+      'tenantId' | 'role' | 'shopId' | 'allowedShopIds' | 'channel' | 'scope' | 'month' | 'createdFromMs' | 'createdToMs' | 'referenceNowMs'
+    > & { readonly useCache?: boolean } = {}
+  ): Promise<OrderBucketCountsSnapshot> {
+    const requestedShopId = filter.shopId?.trim() || '';
+    const whereClauses: string[] = ["(order_sn NOT LIKE 'SHP_%' AND order_sn NOT LIKE 'LZD_%')"];
+    const bindArgs: unknown[] = [];
+
+    if (requestedShopId) {
+      whereClauses.push('shop_id = ?');
+      bindArgs.push(requestedShopId);
+    } else if (filter.allowedShopIds && filter.allowedShopIds.length > 0 && !filter.allowedShopIds.includes('*')) {
+      whereClauses.push(`shop_id IN (${filter.allowedShopIds.map(() => '?').join(',')})`);
+      bindArgs.push(...filter.allowedShopIds);
+    }
+
+    if (filter.channel?.trim() && filter.channel.trim().toLowerCase() !== 'all') {
+      whereClauses.push('channel = ?');
+      bindArgs.push(filter.channel.trim().toLowerCase());
+    }
+
+    const hasExplicitFrom = typeof filter.createdFromMs === 'number' && Number.isFinite(filter.createdFromMs);
+    const hasExplicitTo = typeof filter.createdToMs === 'number' && Number.isFinite(filter.createdToMs);
+    const rawScope = typeof filter.scope === 'string' ? filter.scope.trim() : '';
+    const rawMonth = typeof filter.month === 'string' ? filter.month.trim() : '';
+
+    if (hasExplicitFrom || hasExplicitTo) {
+      if (hasExplicitFrom) {
+        whereClauses.push('created_at >= ?');
+        bindArgs.push(filter.createdFromMs);
+      } else {
+        whereClauses.push('created_at > 0');
+      }
+      if (hasExplicitTo) {
+        whereClauses.push('created_at < ?');
+        bindArgs.push(filter.createdToMs);
+      }
+    } else if (rawScope === 'month' || (rawMonth !== '' && rawScope !== 'all')) {
+      const range = resolveVietnamMonthRange(rawMonth);
+      whereClauses.push('created_at >= ? AND created_at < ?');
+      bindArgs.push(range.startMs, range.endMs);
+    } else if (rawScope === 'current_month') {
+      const range = resolveVietnamMonthRange(getVietnamCurrentMonthKey(filter.referenceNowMs));
+      whereClauses.push('created_at >= ? AND created_at < ?');
+      bindArgs.push(range.startMs, range.endMs);
+    } else if (rawScope === 'history') {
+      const range = resolveVietnamMonthRange(getVietnamCurrentMonthKey(filter.referenceNowMs));
+      whereClauses.push('created_at > 0 AND created_at < ?');
+      bindArgs.push(range.startMs);
+    }
+
+    return queryOrderBucketCounts(db, {
+      tenantId: filter.tenantId,
+      role: filter.role,
+      shopId: requestedShopId || undefined,
+      allowedShopIds: filter.allowedShopIds,
+      channel: filter.channel,
+      whereClauses,
+      bindArgs,
+      scopeKeySuffix: JSON.stringify({
+        ch: filter.channel?.trim() || '',
+        sc: rawScope || '',
+        mo: rawMonth || '',
+        from: hasExplicitFrom ? filter.createdFromMs : null,
+        to: hasExplicitTo ? filter.createdToMs : null,
+      }),
+      useCache: filter.useCache,
+    });
   }
 
   /**

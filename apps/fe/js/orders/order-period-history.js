@@ -31,6 +31,14 @@
     lastPeriodMeta: null,
     lastSilentRefreshAt: 0,
     initialLoaded: false,
+    mainBucket: '',
+    subBucket: '',
+    printState: '',
+    shippingSpeed: '',
+    skuSearch: '',
+    sort: '',
+    bucketCounts: null,
+    searchTimer: null,
   };
   var silentRefreshInFlight = false;
   var silentRefreshBackoffUntil = 0;
@@ -112,7 +120,7 @@
       : [];
   }
 
-  function getActiveQuery() {
+  function getActiveQuery(extra) {
     var query = {
       scope: activeState.scope,
       page: INITIAL_AUTO_PAGES,
@@ -121,6 +129,19 @@
     };
     if (activeState.scope === 'month' && activeState.month) {
       query.month = activeState.month;
+    }
+    if (activeState.mainBucket && activeState.mainBucket !== 'all') query.main_bucket = activeState.mainBucket;
+    if (activeState.subBucket && activeState.subBucket !== 'all') query.sub_bucket = activeState.subBucket;
+    if (activeState.printState && activeState.printState !== 'all') query.print_state = activeState.printState;
+    if (activeState.shippingSpeed && activeState.shippingSpeed !== 'all') query.shipping_speed = activeState.shippingSpeed;
+    if (activeState.skuSearch) query.sku_search = activeState.skuSearch;
+    if (activeState.sort) query.sort = activeState.sort;
+    if (extra && typeof extra === 'object') {
+      Object.keys(extra).forEach(function (k) {
+        if (extra[k] !== undefined && extra[k] !== null && extra[k] !== '') {
+          query[k] = extra[k];
+        }
+      });
     }
     return query;
   }
@@ -141,7 +162,111 @@
       loading: activeState.loading,
       loadingMore: activeState.loadingMore,
       hasMore: hasMorePages(),
+      bucketCounts: activeState.bucketCounts,
     };
+  }
+
+  async function refreshBucketCounts(extraQuery) {
+    var reqFn = requester();
+    if (!reqFn) return null;
+    var token = (window.localStorage && typeof window.localStorage.getItem === 'function'
+      ? (window.localStorage.getItem('omihub_staff_token') || '')
+      : '').trim();
+    if (!token) return null;
+    try {
+      var bq = { scope: activeState.scope || 'current_month' };
+      if (activeState.scope === 'month' && activeState.month) bq.month = activeState.month;
+      if (extraQuery && extraQuery.shop_id) bq.shop_id = extraQuery.shop_id;
+      if (extraQuery && extraQuery.channel) bq.channel = extraQuery.channel;
+      var res = await reqFn('GET', '/api/v1/orders/bucket-counts', { query: bq });
+      if (res && res.ok && res.json && res.json.data && typeof res.json.data.all === 'number') {
+        activeState.bucketCounts = res.json.data;
+        if (!window.__OMIHUB_LIVE_STATE__) window.__OMIHUB_LIVE_STATE__ = {};
+        window.__OMIHUB_LIVE_STATE__.bucketCounts = res.json.data;
+        if (window.OmiHubOrdersDesktop && typeof window.OmiHubOrdersDesktop.applyBucketCounts === 'function') {
+          window.OmiHubOrdersDesktop.applyBucketCounts(res.json.data);
+        }
+        if (window.OmiHubOrdersMobileWebApp && typeof window.OmiHubOrdersMobileWebApp.sync === 'function') {
+          window.OmiHubOrdersMobileWebApp.sync();
+        }
+        return res.json.data;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  async function fetchServerPage(targetPage, opts) {
+    var reqFn = requester();
+    if (!reqFn) return null;
+    var reqSeq = ++activeState.requestSeq;
+    var pageNum = Math.max(1, Number(targetPage || 1));
+    var q = getActiveQuery({ page: pageNum, limit: activeState.limit || DEFAULT_LIMIT });
+    if (opts && opts.search) q.search = opts.search;
+    activeState.loading = true;
+    try {
+      var res = await reqFn('GET', '/api/v1/orders', { query: q });
+      if (activeState.requestSeq !== reqSeq) return null;
+      if (!res || !res.ok || !res.json || !Array.isArray(res.json.data)) {
+        return null;
+      }
+      clearOrdersLoadError();
+      var orders = mergeOrdersByKey([], [res.json.data]);
+      if (!window.__OMIHUB_LIVE_STATE__) window.__OMIHUB_LIVE_STATE__ = {};
+      window.__OMIHUB_LIVE_STATE__.orders = orders;
+      window.__OMIHUB_LIVE_STATE__.ordersLoadedOnce = true;
+      activeState.initialLoaded = true;
+      activeState.loadedPage = pageNum;
+      var meta = res.json.meta || {};
+      syncPaginationFromMeta(meta, true, orders.length);
+      if (typeof window.renderOrdersTable === 'function') window.renderOrdersTable(orders);
+      if (typeof window.updateOrderTabCounters === 'function') window.updateOrderTabCounters(orders);
+      updateActivePeriodLabel(meta.period || activeState.lastPeriodMeta, orders.length, activeState.totalServer);
+      renderLoadMoreBar();
+      return orders;
+    } catch (_) {
+      return null;
+    } finally {
+      if (activeState.requestSeq === reqSeq) activeState.loading = false;
+    }
+  }
+
+  function goToServerPage(page) {
+    return fetchServerPage(Math.max(1, Number(page || 1)));
+  }
+
+  function setServerLimit(limit) {
+    var parsed = Number(limit || 200);
+    if (parsed !== 50 && parsed !== 100 && parsed !== 200) parsed = 200;
+    activeState.limit = parsed;
+    return fetchServerPage(1);
+  }
+
+  function selectServerBucket(mainBucket, subBucket) {
+    activeState.mainBucket = mainBucket || 'all';
+    activeState.subBucket = (mainBucket === 'cho-lay-hang' && subBucket && subBucket !== 'all') ? subBucket : '';
+    return fetchServerPage(1);
+  }
+
+  function applyServerFilters(opts) {
+    var o = opts && typeof opts === 'object' ? opts : {};
+    if ('sort' in o) activeState.sort = o.sort || 'updated_desc';
+    if ('printState' in o) activeState.printState = o.printState || '';
+    if ('shippingSpeed' in o) activeState.shippingSpeed = o.shippingSpeed || '';
+    if ('skuSearch' in o) activeState.skuSearch = String(o.skuSearch || '').trim();
+    if ('limit' in o) {
+      var lim = Number(o.limit || 200);
+      if (lim === 50 || lim === 100 || lim === 200) activeState.limit = lim;
+    }
+    return Promise.all([fetchServerPage(1, { search: o.search || '' }), refreshBucketCounts()]);
+  }
+
+  function scheduleServerSearch(q) {
+    if (activeState.searchTimer) clearTimeout(activeState.searchTimer);
+    var clean = String(q || '').trim();
+    activeState.searchTimer = setTimeout(function () {
+      activeState.searchTimer = null;
+      fetchServerPage(1, { search: clean });
+    }, 280);
   }
 
   function invalidateSummaryCache() {
@@ -421,7 +546,7 @@
       '<div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">' +
         '<div>' +
           '<div style="font-weight:700; font-size:14px; color:#0f172a;">Lưu Trữ Định Kỳ Hằng Tháng (Đơn Hoàn Tất &gt; 60 Ngày)</div>' +
-          '<div style="font-size:12px; color:#64748b; margin-top:2px;">Mã hóa AES-256-GCM di động trên mọi máy, lưu R2 và kiểm tra giải mã phục hồi tức thì (không chạy cron 10 phút, 0 bản ghi hệ thống bị xóa).</div>' +
+          '<div style="font-size:12px; color:#64748b; margin-top:2px;">Mã hóa AES-256-GCM di động trên mọi máy, lưu trữ đám mây và kiểm tra giải mã phục hồi tức thì (không chạy tự động ngầm, 0 bản ghi hệ thống bị xóa).</div>' +
         '</div>' +
         '<button type="button" class="btn btn-secondary" id="btn-refresh-archive-batches">Tải lại danh sách lô</button>' +
       '</div>' +
@@ -572,7 +697,7 @@
       }
       updateActivePeriodLabel(meta.period || activeState.lastPeriodMeta, orders.length, activeState.totalServer);
       renderLoadMoreBar();
-      await refreshSummary();
+      await Promise.all([refreshSummary(), refreshBucketCounts()]);
     } catch (err) {
       if (activeState.requestSeq === reqSeq) {
         var netErr = setOrdersLoadError(err);
@@ -1056,8 +1181,8 @@
               '<span class="status-badge" style="background:' + badgeBg + '; color:' + badgeColor + ';">' + esc(b.status) + '</span>' +
             '</div>' +
             '<div style="font-size:11px; color:#475569; margin-top:4px;">' +
-              'R2 Key: <code>' + esc(b.r2_archive_key || '—') + '</code> • ' +
-              'Phục hồi R2: <strong>' + (b.restore_verified_at ? 'ĐÃ XÁC MINH SHA-256' : 'CHƯA XÁC MINH') + '</strong> • ' +
+              'Mã lưu trữ: <code>' + esc(b.r2_archive_key || '—') + '</code> • ' +
+              'Kiểm tra phục hồi: <strong>' + (b.restore_verified_at ? 'ĐÃ XÁC MINH SHA-256' : 'CHƯA XÁC MINH') + '</strong> • ' +
               'Bỏ qua (chờ/khiếu nại): <strong>' + Number(b.skipped_pending_count || 0) + '/' + Number(b.skipped_complaint_count || 0) + '</strong> • ' +
               '<strong>0 bản ghi hệ thống bị xóa</strong>' +
             '</div>' +
@@ -1108,7 +1233,7 @@
         resultEl.style.color = '#047857';
         resultEl.innerHTML =
           'Đã đóng gói lô <code>' + esc(r.batchId) + '</code> (kỳ <strong>' + esc(r.periodKey) + '</strong>): ' +
-          '<strong>' + Number(r.orderCount || 0) + '</strong> đơn > 60 ngày, giải mã kiểm tra R2 <strong>PASS</strong>, trạng thái Drive: <strong>' + esc(r.status) + '</strong>, ' +
+          '<strong>' + Number(r.orderCount || 0) + '</strong> đơn > 60 ngày, giải mã kiểm tra lưu trữ <strong>PASS</strong>, trạng thái Drive: <strong>' + esc(r.status) + '</strong>, ' +
           '<strong>0 đơn bị xóa khỏi hệ thống</strong>.';
       }
       await loadArchiveBatches();
@@ -1160,6 +1285,12 @@
     silentRefreshCurrentPeriod: silentRefreshCurrentPeriod,
     getLastSyncAt: function () { return activeState.lastSilentRefreshAt || 0; },
     toggleArchivePanel: toggleArchivePanel,
+    refreshBucketCounts: refreshBucketCounts,
+    goToServerPage: goToServerPage,
+    setServerLimit: setServerLimit,
+    selectServerBucket: selectServerBucket,
+    applyServerFilters: applyServerFilters,
+    scheduleServerSearch: scheduleServerSearch,
   };
 
   if (typeof document.addEventListener === 'function' && typeof window !== 'undefined' && !window.__OMIHUB_ORDERS_AUTOREFRESH_BOUND__) {
@@ -1806,6 +1937,10 @@
   }
 
   function syncDesktopChannelBar(defs, activeChannel) {
+    if (byId('orders-desktop-workbench-host')) return;
+    if (window.OmiHubOrderRouter && typeof window.OmiHubOrderRouter.getActiveSurface === 'function' && window.OmiHubOrderRouter.getActiveSurface() === 'mobile') {
+      return;
+    }
     var bar = ensureDesktopChannelBarMounted();
     if (!bar) return;
     var pillsHtml = defs.map(function (d) {
@@ -1882,6 +2017,19 @@
   }
 
   function ensureMountedRoot() {
+    if (window.OmiHubOrderRouter && typeof window.OmiHubOrderRouter.getActiveSurface === 'function') {
+      var activeSurface = window.OmiHubOrderRouter.getActiveSurface();
+      if (activeSurface !== 'mobile') {
+        var staleMob = byId(ROOT_ID);
+        if (staleMob && typeof staleMob.remove === 'function') staleMob.remove();
+        return null;
+      }
+      if (window.OmiHubOrdersMobileWebApp) {
+        var staleLegacy = byId(ROOT_ID);
+        if (staleLegacy && typeof staleLegacy.remove === 'function') staleLegacy.remove();
+        return byId('orders-mobile-webapp-host');
+      }
+    }
     var view = byId('view-order-list');
     if (!view) return null;
     var root = byId(ROOT_ID);
@@ -2352,6 +2500,17 @@
     if (window.OmiHubWarehouseOps && typeof window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen === 'function' && window.OmiHubWarehouseOps.isWarehouseWorkspaceOpen()) {
       return;
     }
+    if (window.OmiHubOrderRouter && typeof window.OmiHubOrderRouter.getActiveSurface === 'function') {
+      if (window.OmiHubOrderRouter.getActiveSurface() !== 'mobile') {
+        var staleMobRoot = byId(ROOT_ID);
+        if (staleMobRoot && typeof staleMobRoot.remove === 'function') staleMobRoot.remove();
+        return;
+      }
+      if (window.OmiHubOrdersMobileWebApp && typeof window.OmiHubOrdersMobileWebApp.sync === 'function') {
+        window.OmiHubOrdersMobileWebApp.sync();
+        return;
+      }
+    }
     var root = ensureMountedRoot();
     if (!root) return;
     mobileState.authRequired = Boolean(byId('orders-auth-error-row'));
@@ -2371,6 +2530,10 @@
   }
 
   function renderAuthNotice() {
+    if (window.OmiHubOrderRouter && window.OmiHubOrderRouter.getActiveSurface && window.OmiHubOrderRouter.getActiveSurface() === 'mobile' && window.OmiHubOrdersMobileWebApp && typeof window.OmiHubOrdersMobileWebApp.renderAuthNotice === 'function') {
+      window.OmiHubOrdersMobileWebApp.renderAuthNotice();
+      return;
+    }
     mobileState.authRequired = true;
     var root = ensureMountedRoot();
     if (!root) return;
@@ -3059,6 +3222,12 @@
 
   window.OmiHubOrdersMobile = {
     init: init,
+    mount: function (hostEl) {
+      if (window.OmiHubOrdersMobileWebApp && typeof window.OmiHubOrdersMobileWebApp.mount === 'function') {
+        return window.OmiHubOrdersMobileWebApp.mount(hostEl);
+      }
+      return ensureMountedRoot();
+    },
     sync: sync,
     renderAuthNotice: renderAuthNotice,
     openFilterSheet: openFilterSheet,

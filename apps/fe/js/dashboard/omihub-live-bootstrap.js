@@ -72,6 +72,7 @@
   ];
 
   var lastRoutedHash = null;
+  var lastRoutedOrderSub = null;
 
   function queryAllSafe(selector) {
     return (document && typeof document.querySelectorAll === 'function')
@@ -263,6 +264,23 @@
         drawerBody.innerHTML = allowedRendered.map(function (vid) {
           var meta = resolveShellMeta(vid);
           var activeCls = state.activeView === vid ? ' active' : '';
+          if (vid === 'view-order-list') {
+            var orderSubs = [
+              ['orders', 'Quản lý đơn bán'],
+              ['returns', 'Quản lý trả hàng'],
+              ['print-history', 'Lịch sử in đơn'],
+              ['pick-lists', 'Nhặt hàng'],
+              ['handover-bills', 'Phiếu giao / nhận'],
+            ];
+            return '<div class="mobile-drawer-orders-group" data-mobile-drawer-view="view-order-list">' +
+              '<div class="mobile-drawer-group-title">' + meta.icon + ' <span>Đơn hàng TMĐT</span></div>' +
+              orderSubs.map(function (entry) {
+                return '<button type="button" class="mobile-drawer-link menu-item" data-mobile-drawer-subroute="' + entry[0] + '" onclick="if(window.switchOrderSubRoute){window.switchOrderSubRoute(\'' + entry[0] + '\',this);}else{switchMainView(\'view-order-list\',\'' + entry[1] + '\');}if(typeof toggleMobileDrawer===\'function\')toggleMobileDrawer(false);return false;" style="width:100%;text-align:left;background:transparent;border:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:9px 12px 9px 28px;border-radius:8px;min-height:44px;color:#0f172a;font-size:13.5px;font-weight:600;">' +
+                  '<span class="menu-title">' + escapeShellHtml(entry[1]) + '</span>' +
+                '</button>';
+              }).join('') +
+            '</div>';
+          }
           return '<button type="button" class="mobile-drawer-link menu-item' + activeCls + '" data-mobile-drawer-view="' + escapeShellHtml(vid) + '" onclick="switchMainView(\'' + escapeShellHtml(vid) + '\',\'' + escapeShellHtml(meta.title) + '\');if(typeof toggleMobileDrawer===\'function\')toggleMobileDrawer(false);return false;" style="width:100%;text-align:left;background:transparent;border:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;min-height:44px;color:#0f172a;font-size:14px;font-weight:600;">' +
             '<span class="menu-icon">' + meta.icon + '</span>' +
             '<span class="menu-title">' + escapeShellHtml(meta.title) + '</span>' +
@@ -402,16 +420,20 @@
 
     toggleMobileDrawerSurface(false);
 
+    var orderSubHash = (routeOpts && routeOpts.orderSubRoute && resolvedViewId === 'view-order-list')
+      ? resolveOrderHashForSubRoute(routeOpts.orderSubRoute)
+      : meta.hash;
+
     if (routeOpts && routeOpts.fromHistory) {
       if (resolvedViewId !== viewId && window.history && typeof window.history.replaceState === 'function') {
-        try { window.history.replaceState({ viewId: resolvedViewId }, '', meta.hash); } catch (_) {}
+        try { window.history.replaceState({ viewId: resolvedViewId }, '', orderSubHash); } catch (_) {}
       }
       lastRoutedHash = String(window.location.hash || '');
-    } else if (window.location.hash !== meta.hash) {
+    } else if (window.location.hash !== orderSubHash) {
       if (window.history && typeof window.history.pushState === 'function') {
-        try { window.history.pushState({ viewId: resolvedViewId }, '', meta.hash); } catch (_) {}
+        try { window.history.pushState({ viewId: resolvedViewId }, '', orderSubHash); } catch (_) {}
       }
-      lastRoutedHash = String(window.location.hash || meta.hash);
+      lastRoutedHash = String(window.location.hash || orderSubHash);
     } else {
       lastRoutedHash = String(window.location.hash || '');
     }
@@ -434,13 +456,26 @@
       }
     }
 
-    if (resolvedViewId === 'view-order-list' && window.OmiHubOrderPeriodHistory) {
-      if (typeof window.OmiHubOrderPeriodHistory.init === 'function') {
-        window.OmiHubOrderPeriodHistory.init();
+    if (resolvedViewId === 'view-order-list') {
+      var activeOrderSub = (routeOpts && routeOpts.orderSubRoute)
+        || resolveOrderSubRouteFromHash(window.location.hash || '')
+        || 'orders';
+      lastRoutedOrderSub = activeOrderSub;
+      if (window.OmiHubOrderRouter && typeof window.OmiHubOrderRouter.activate === 'function') {
+        window.OmiHubOrderRouter.activate(activeOrderSub, { fromShell: true });
+      } else {
+        if (window.OmiHubOrderPeriodHistory) {
+          if (typeof window.OmiHubOrderPeriodHistory.init === 'function') {
+            window.OmiHubOrderPeriodHistory.init();
+          }
+          if (typeof window.OmiHubOrderPeriodHistory.ensureLoaded === 'function') {
+            window.OmiHubOrderPeriodHistory.ensureLoaded();
+          }
+        }
       }
-      if (typeof window.OmiHubOrderPeriodHistory.ensureLoaded === 'function') {
-        window.OmiHubOrderPeriodHistory.ensureLoaded();
-      }
+      syncOrderSubNavActive(activeOrderSub);
+    } else {
+      lastRoutedOrderSub = null;
     }
     if (resolvedViewId === 'view-organization-members' && window.OmiHubOwnerAccess && window.OmiHubOwnerAccess.refreshProfile) {
       window.OmiHubOwnerAccess.refreshProfile();
@@ -452,10 +487,62 @@
   }
   window.switchMainView = switchMainView;
 
+  var ORDER_SUBROUTE_META = {
+    'orders': { hash: '#orders', title: 'Quản lý đơn bán', navId: 'nav-order-list' },
+    'returns': { hash: '#order-returns', title: 'Quản lý trả hàng', navId: 'nav-order-returns' },
+    'print-history': { hash: '#print-history', title: 'Lịch sử in đơn', navId: 'nav-order-print-history' },
+    'pick-lists': { hash: '#pick-lists', title: 'Nhặt hàng', navId: 'nav-order-pick-lists' },
+    'handover-bills': { hash: '#handover-bills', title: 'Phiếu giao / nhận', navId: 'nav-order-handover-bills' },
+  };
+
+  function resolveOrderSubRouteFromHash(hash) {
+    var clean = String(hash || '').toLowerCase();
+    if (clean === '#order-returns' || clean === '#returns' || clean === '#tra-hang') return 'returns';
+    if (clean === '#print-history' || clean === '#lich-su-in') return 'print-history';
+    if (clean === '#pick-lists' || clean === '#nhat-hang') return 'pick-lists';
+    if (clean === '#handover-bills' || clean === '#phieu-giao-nhan') return 'handover-bills';
+    if (clean === '#orders' || clean === '#order-list' || clean === '#view-order-list' || clean === '#don-hang') return 'orders';
+    return null;
+  }
+
+  function resolveOrderHashForSubRoute(subRoute) {
+    return (ORDER_SUBROUTE_META[subRoute] && ORDER_SUBROUTE_META[subRoute].hash) || '#orders';
+  }
+
+  function syncOrderSubNavActive(subRoute) {
+    var subKey = ORDER_SUBROUTE_META[subRoute] ? subRoute : 'orders';
+    var meta = ORDER_SUBROUTE_META[subKey];
+    var navEl = getElSafe(meta.navId);
+    queryAllSafe('#nav-group-orders .submenu-item').forEach(function (el) {
+      if (el.classList) el.classList.remove('active');
+    });
+    if (navEl && navEl.classList) {
+      navEl.classList.add('active');
+    }
+    var headingEl = getElSafe('topbar-view-heading');
+    if (headingEl && state.activeView === 'view-order-list') {
+      headingEl.textContent = meta.title;
+    }
+    var headerTitleEl = getElSafe('mobile-active-view-title');
+    if (headerTitleEl && state.activeView === 'view-order-list') {
+      headerTitleEl.textContent = meta.title;
+    }
+  }
+
+  window.switchOrderSubRoute = function (subRoute, navEl) {
+    var key = ORDER_SUBROUTE_META[subRoute] ? subRoute : 'orders';
+    var meta = ORDER_SUBROUTE_META[key];
+    switchMainView('view-order-list', meta.title, navEl || getElSafe(meta.navId), { orderSubRoute: key });
+    syncOrderSubNavActive(key);
+  };
+
   function resolveViewFromHash(hash) {
     var clean = String(hash || '').toLowerCase();
+    var orderSub = resolveOrderSubRouteFromHash(clean);
+    if (orderSub) {
+      return ['view-order-list', ORDER_SUBROUTE_META[orderSub].title, orderSub];
+    }
     if (clean === '#shops' || clean === '#shop-list' || clean === '#view-shop-list' || clean === '#gian-hang') return ['view-shop-list', 'Gian hàng liên kết'];
-    if (clean === '#order-list' || clean === '#orders' || clean === '#view-order-list' || clean === '#don-hang') return ['view-order-list', 'Quản lý đơn hàng'];
     if (clean === '#product-list' || clean === '#products' || clean === '#view-product-list' || clean === '#san-pham') return ['view-product-list', 'Sản phẩm kho'];
     if (clean === '#stock-warning' || clean === '#view-stock-warning') return ['view-stock-warning', 'Cảnh báo tồn kho'];
     if (clean === '#staff' || clean === '#organization-members' || clean === '#view-organization-members') return ['view-organization-members', 'Nhân sự & Phân quyền'];
@@ -471,9 +558,9 @@
     var curHash = String(window.location.hash || '');
     var resolved = resolveViewFromHash(curHash);
     var targetView = isViewAllowed(resolved[0]) ? resolved[0] : (isViewAllowed(defaultViewId) ? defaultViewId : resolved[0]);
-    if (lastRoutedHash === curHash && state.activeView === targetView) return;
+    if (lastRoutedHash === curHash && state.activeView === targetView && (!resolved[2] || lastRoutedOrderSub === resolved[2])) return;
     lastRoutedHash = curHash;
-    switchMainView(resolved[0], resolved[1], null, { fromHistory: true });
+    switchMainView(resolved[0], resolved[1], null, { fromHistory: true, orderSubRoute: resolved[2] || undefined });
   }
 
   function applyInitialShellFromHash() {
@@ -496,6 +583,9 @@
       var titleEl = getElSafe('mobile-active-view-title');
       if (titleEl) {
         titleEl.textContent = m.shortTitle || resolved[1] || m.title;
+      }
+      if (initialView === 'view-order-list') {
+        syncOrderSubNavActive(resolved[2] || 'orders');
       }
     }
   }

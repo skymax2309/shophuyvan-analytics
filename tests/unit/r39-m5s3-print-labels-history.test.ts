@@ -597,7 +597,10 @@ describe('M5 Slice 3: Thermal A6 Print Labels, R2 Storage & Print History', () =
   });
 
   it('TC-M5S3-05: uses OMIHUB_MASTER_ENCRYPTION_KEY in index.ts and invokes ShopeeConnector live download with MARKETPLACE_PDF', async () => {
-    const indexSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../services/app/src/index.ts'), 'utf8');
+    const indexSrc =
+      fs.readFileSync(path.resolve(import.meta.dirname, '../../services/app/src/index.ts'), 'utf8') +
+      '\n' +
+      fs.readFileSync(path.resolve(import.meta.dirname, '../../services/app/src/modules/orders/orders.routes.ts'), 'utf8');
     assert.ok(!indexSrc.includes('validatedEnv.MASTER_ENCRYPTION_KEY'), 'index.ts must not reference undefined MASTER_ENCRYPTION_KEY');
     assert.ok(indexSrc.includes('masterEncryptionKey: validatedEnv.OMIHUB_MASTER_ENCRYPTION_KEY'));
 

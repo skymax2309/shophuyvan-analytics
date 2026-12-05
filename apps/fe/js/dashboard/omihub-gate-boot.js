@@ -51,6 +51,9 @@
 
   var AUTHENTICATED_SCRIPTS = [
     './js/dashboard/omihub-live-bootstrap.js',
+    './js/orders/orders-router.js',
+    './js/orders/orders-desktop-view.js',
+    './js/orders/orders-mobile-webapp.js',
     './js/orders/order-row-enhancements.js',
     './js/orders/order-returns-manager.js',
     './js/orders/order-print-manager.js',
