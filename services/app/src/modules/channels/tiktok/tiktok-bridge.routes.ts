@@ -70,8 +70,23 @@ import {
 } from '../../orders/order-logistics-timeline.service.ts';
 import { invalidateOrderReadCache } from '../../orders/order-read-cache.util.ts';
 import { TikTokRemoteQueueService } from './tiktok-remote-queue.service.ts';
-import { resolveQuotaStatus } from '../../../core/d1-quota-guard.ts';
+import {
+  getTikTokReconciliationSummary,
+  loadTikTokOrderSyncState,
+  recordTikTokFinanceReconcileOutcome,
+  recordTikTokOrderBatchProgress,
+  selectMissingTikTokFinanceOrderSns,
+} from './tiktok-reconciliation.service.ts';
+import { resolveQuotaStatus, type D1QuotaStatus } from '../../../core/d1-quota-guard.ts';
 import { ShippingLabelService, isValidPdfBytes } from '../../orders/shipping-label.service.ts';
+
+function isD1QuotaSafeForBackgroundSync(quotaStatus: D1QuotaStatus): boolean {
+  if (!quotaStatus.canExecute('standard')) return false;
+  if (quotaStatus.level === 'NORMAL') {
+    return quotaStatus.maxPercent === null || quotaStatus.maxPercent < 60;
+  }
+  return quotaStatus.level === 'UNKNOWN' && quotaStatus.provenance === 'UNKNOWN';
+}
 
 // ---------------------------------------------------------------------------
 // Types & Context
@@ -582,12 +597,19 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
         if (!result) {
           return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `No bridge session found for shop '${cleanShopId}'`), 404);
         }
-        return c.json(createSuccessResponse(result));
+        const reconciliation = await getTikTokReconciliationSummary(db, cleanShopId).catch(() => null);
+        return c.json(createSuccessResponse(reconciliation ? { ...result, reconciliation } : result));
       }
 
       const scope = shopScope(claims);
       const results = await service.listStatuses(db, scope);
-      return c.json(createSuccessResponse(results));
+      const enriched = await Promise.all(
+        results.map(async (r) => {
+          const reconciliation = await getTikTokReconciliationSummary(db, r.shopId).catch(() => null);
+          return reconciliation ? { ...r, reconciliation } : r;
+        })
+      );
+      return c.json(createSuccessResponse(enriched));
     } catch (err) {
       return fail(c, deps, err);
     }
@@ -1385,12 +1407,15 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
       const enqueued = await queueService.enqueueCommand(c.env.DB, {
         shopId,
         type: rawType,
+        ...(body?.mode !== undefined ? { mode: body.mode } : {}),
         requestedBy: claims.sub,
         requestedFrom: typeof body?.requestedFrom === 'string' ? body.requestedFrom : 'web',
         restart: Boolean(body?.restart),
+        ...(body?.startOffset !== undefined ? { startOffset: Number(body.startOffset) } : {}),
         maxPages: body?.maxPages !== undefined ? Number(body.maxPages) : undefined,
         limit: body?.limit !== undefined ? Number(body.limit) : undefined,
         ...(body?.orderSns !== undefined ? { orderSns: body.orderSns } : {}),
+        ...(body?.targetOrderSns !== undefined ? { targetOrderSns: body.targetOrderSns } : {}),
       });
       const bridgeStatus = await service.getStatus(c.env.DB, shopId);
       return c.json(
@@ -1982,7 +2007,9 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
 
   const remoteQueue = new TikTokRemoteQueueService();
   const AUTO_FINANCE_COOLDOWN_MS = 15 * 60 * 1000;
+  const AUTO_FINANCE_TARGETED_COOLDOWN_MS = 3 * 60 * 1000;
   const AUTO_ORDERS_COOLDOWN_MS = 5 * 60 * 1000;
+  const AUTO_BACKFILL_COOLDOWN_MS = 2 * 60 * 1000;
   const lastAutoFinanceCheckByShop = new Map<string, number>();
   const lastAutoOrdersCheckByShop = new Map<string, number>();
 
@@ -2226,8 +2253,17 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
 
       if (!command && body.enableAutoOrders === true && canAutoPollEnqueue) {
         const lastMemOrdAt = lastAutoOrdersCheckByShop.get(cleanShopId) ?? 0;
-        if (now - lastMemOrdAt >= AUTO_ORDERS_COOLDOWN_MS) {
-          const quotaStatus = await resolveQuotaStatus(c.env ?? {});
+        let headDue = now - lastMemOrdAt >= AUTO_ORDERS_COOLDOWN_MS;
+        let quotaStatusCache: Awaited<ReturnType<typeof resolveQuotaStatus>> | null = null;
+        const getQuota = async () => {
+          if (!quotaStatusCache) {
+            quotaStatusCache = await resolveQuotaStatus(c.env ?? {});
+          }
+          return quotaStatusCache;
+        };
+
+        if (headDue) {
+          const quotaStatus = await getQuota();
           if (quotaStatus.canExecute('standard')) {
             const autoOrdKey = `tiktok_auto_orders_last::${cleanShopId}`;
             let lastDbOrdAt = 0;
@@ -2254,10 +2290,12 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
                 await remoteQueue.enqueueCommand(db, {
                   shopId: cleanShopId,
                   type: 'SYNC_ORDERS',
+                  mode: 'HEAD',
                   requestedBy: 'system_auto_orders',
                   requestedFrom: 'auto_poller',
+                  startOffset: 0,
                   maxPages: 2,
-                  limit: 30,
+                  limit: 40,
                   now,
                 });
                 command = await remoteQueue.claimNextCommand(db, cleanShopId, hostLabel, now);
@@ -2266,6 +2304,37 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
               }
             } else {
               lastAutoOrdersCheckByShop.set(cleanShopId, lastDbOrdAt);
+              headDue = false;
+            }
+          }
+        }
+
+        // Historical/gap order backfill runs safely between head syncs while D1 quota is safe (< 60%)
+        if (!command && !headDue) {
+          const orderSyncState = await loadTikTokOrderSyncState(db, cleanShopId).catch(() => null);
+          if (
+            orderSyncState &&
+            !orderSyncState.backfillComplete &&
+            now - orderSyncState.lastBackfillSyncAt >= AUTO_BACKFILL_COOLDOWN_MS
+          ) {
+            const quotaStatus = await getQuota();
+            if (isD1QuotaSafeForBackgroundSync(quotaStatus)) {
+              try {
+                await remoteQueue.enqueueCommand(db, {
+                  shopId: cleanShopId,
+                  type: 'SYNC_ORDERS',
+                  mode: 'BACKFILL',
+                  requestedBy: 'system_auto_orders_backfill',
+                  requestedFrom: 'auto_poller',
+                  startOffset: Math.max(0, orderSyncState.backfillOffset),
+                  maxPages: 2,
+                  limit: 100,
+                  now,
+                });
+                command = await remoteQueue.claimNextCommand(db, cleanShopId, hostLabel, now);
+              } catch {
+                // Non-fatal: transient conflict/D1 failure leaves backfill state intact for next tick
+              }
             }
           }
         }
@@ -2273,45 +2342,56 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
 
       if (!command && body.enableAutoFinance === true && canAutoPollEnqueue) {
         const lastMemAt = lastAutoFinanceCheckByShop.get(cleanShopId) ?? 0;
-        if (now - lastMemAt >= AUTO_FINANCE_COOLDOWN_MS) {
+        if (now - lastMemAt >= AUTO_FINANCE_TARGETED_COOLDOWN_MS) {
           const quotaStatus = await resolveQuotaStatus(c.env ?? {});
           if (quotaStatus.canExecute('standard')) {
-            const autoFinKey = `tiktok_auto_finance_last::${cleanShopId}`;
-            let lastDbAt = 0;
-            try {
-              const row = await db
-                .prepare('SELECT value FROM system_auth_settings WHERE key = ? LIMIT 1')
-                .bind(autoFinKey)
-                .first<{ value?: string }>();
-              lastDbAt = Number(row?.value ?? 0) || 0;
-            } catch {
-              lastDbAt = 0;
-            }
-            if (now - lastDbAt >= AUTO_FINANCE_COOLDOWN_MS) {
-              lastAutoFinanceCheckByShop.set(cleanShopId, now);
+            const missingSelection = isD1QuotaSafeForBackgroundSync(quotaStatus)
+              ? await selectMissingTikTokFinanceOrderSns(db, cleanShopId, { limit: 15, now }).catch(() => null)
+              : null;
+            const targetOrderSns = missingSelection?.targetOrderSns ?? [];
+            const isTargeted = targetOrderSns.length > 0;
+            const finCooldownMs = isTargeted ? AUTO_FINANCE_TARGETED_COOLDOWN_MS : AUTO_FINANCE_COOLDOWN_MS;
+
+            if (now - lastMemAt >= finCooldownMs) {
+              const autoFinKey = `tiktok_auto_finance_last::${cleanShopId}`;
+              let lastDbAt = 0;
               try {
-                await db
-                  .prepare(
-                    `INSERT INTO system_auth_settings (key, value, updated_at)
-                     VALUES (?, ?, ?)
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
-                  )
-                  .bind(autoFinKey, String(now), now)
-                  .run();
-                await remoteQueue.enqueueCommand(db, {
-                  shopId: cleanShopId,
-                  type: 'SYNC_FINANCE',
-                  requestedBy: 'system_auto_finance',
-                  requestedFrom: 'auto_poller',
-                  limit: 50,
-                  now,
-                });
-                command = await remoteQueue.claimNextCommand(db, cleanShopId, hostLabel, now);
+                const row = await db
+                  .prepare('SELECT value FROM system_auth_settings WHERE key = ? LIMIT 1')
+                  .bind(autoFinKey)
+                  .first<{ value?: string }>();
+                lastDbAt = Number(row?.value ?? 0) || 0;
               } catch {
-                // Non-fatal: active command conflicts or transient D1 issues must not break /commands/poll
+                lastDbAt = 0;
               }
-            } else {
-              lastAutoFinanceCheckByShop.set(cleanShopId, lastDbAt);
+              if (now - lastDbAt >= finCooldownMs) {
+                lastAutoFinanceCheckByShop.set(cleanShopId, now);
+                try {
+                  await db
+                    .prepare(
+                      `INSERT INTO system_auth_settings (key, value, updated_at)
+                       VALUES (?, ?, ?)
+                       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+                    )
+                    .bind(autoFinKey, String(now), now)
+                    .run();
+                  await remoteQueue.enqueueCommand(db, {
+                    shopId: cleanShopId,
+                    type: 'SYNC_FINANCE',
+                    mode: isTargeted ? 'TARGETED' : 'HEAD',
+                    requestedBy: isTargeted ? 'system_auto_finance_targeted' : 'system_auto_finance',
+                    requestedFrom: 'auto_poller',
+                    limit: isTargeted ? targetOrderSns.length : 20,
+                    ...(isTargeted ? { targetOrderSns } : {}),
+                    now,
+                  });
+                  command = await remoteQueue.claimNextCommand(db, cleanShopId, hostLabel, now);
+                } catch {
+                  // Non-fatal: active command conflicts or transient D1 issues must not break /commands/poll
+                }
+              } else {
+                lastAutoFinanceCheckByShop.set(cleanShopId, lastDbAt);
+              }
             }
           }
         }
@@ -2468,6 +2548,26 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
         buyerObservations,
         pendingEstimates
       );
+      const missingOrderSnSet = new Set(
+        result.blockers.filter((b) => b.code === 'ORDER_NOT_FOUND' && b.orderSn).map((b) => String(b.orderSn))
+      );
+      const settledOrderSns = parsedTransactions
+        .filter((tx: any) => tx?.settlementStatus === 2 && tx?.settlementAmountVnd !== null && tx?.settlementAmountVnd !== undefined)
+        .map((tx: any) => String(tx?.orderSn || '').trim())
+        .filter((sn: string) => sn && !missingOrderSnSet.has(sn));
+      const unsettledOrderSns = Array.isArray(body.unsettledOrderSns)
+        ? body.unsettledOrderSns
+            .map((s: any) => String(s || '').trim())
+            .filter(Boolean)
+            .slice(0, 25)
+        : [];
+      if (settledOrderSns.length > 0 || unsettledOrderSns.length > 0) {
+        await recordTikTokFinanceReconcileOutcome(db, cleanShopId, {
+          settledOrderSns,
+          unsettledOrderSns,
+          now,
+        }).catch(() => {});
+      }
       if (result.syncedCount > 0 || result.estimatedSyncedCount > 0 || result.replayedCount > 0) {
         try {
           await db
@@ -2612,6 +2712,26 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
       if (ingestResult.ingested > 0) {
         invalidateOrderReadCache(db, cleanShopId);
       }
+
+      const batchMode =
+        body.mode === 'BACKFILL' || activeCmd.mode === 'BACKFILL'
+          ? 'BACKFILL'
+          : 'HEAD';
+      const batchStartOffset =
+        Number.isInteger(Number(body.startOffset)) && Number(body.startOffset) >= 0
+          ? Math.trunc(Number(body.startOffset))
+          : Number.isInteger(Number(activeCmd.startOffset)) && Number(activeCmd.startOffset) >= 0
+            ? Math.trunc(Number(activeCmd.startOffset))
+            : 0;
+      await recordTikTokOrderBatchProgress(db, cleanShopId, {
+        mode: batchMode,
+        startOffset: batchStartOffset,
+        fetchedCount: rawPage.orders.length,
+        hasMore: Boolean(rawPage.hasMore),
+        sellerReportedTotalCount: Number(rawPage.totalCount ?? 0),
+        blockedOrders: mapped.blockedOrders,
+        now,
+      }).catch(() => {});
 
       let timelinesRefreshedCount = 0;
       let timelinesUpdatedCount = 0;

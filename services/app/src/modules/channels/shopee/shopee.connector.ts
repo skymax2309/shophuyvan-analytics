@@ -469,7 +469,7 @@ export class ShopeeConnector implements IChannelConnector {
     const validFromSec = Number.isFinite(requestedFromSec) ? requestedFromSec : timeTo - 3 * 24 * 60 * 60;
     const timeFrom = Math.max(timeTo - FIFTEEN_DAYS_SEC + 60, validFromSec);
     if (timeFrom >= timeTo) {
-      return { orders: [], hasMore: false };
+      return { orders: [], hasMore: false, upstreamSubrequestsUsed: 0 };
     }
     const pageSize = Math.min(100, Math.max(1, filter.pageSize ?? 50));
 
@@ -503,6 +503,7 @@ export class ShopeeConnector implements IChannelConnector {
     }
 
     const listRes = await this.fetcher(listUrl.toString(), { method: 'GET' });
+    let subrequestsUsed = 1;
     const listJson = (await listRes.json()) as any;
     if (!listRes.ok || listJson?.error) {
       throw new Error(`SHOPEE_FETCH_ORDER_LIST_FAILED: ${listJson?.error || listRes.status} - ${listJson?.message || 'Unknown error'}`);
@@ -513,7 +514,7 @@ export class ShopeeConnector implements IChannelConnector {
     const hasMore = Boolean(listJson.response?.more);
 
     if (orderList.length === 0) {
-      return { orders: [], nextCursor, hasMore };
+      return { orders: [], nextCursor, hasMore, upstreamSubrequestsUsed: subrequestsUsed };
     }
 
     // Step 2: Hydrate order details in chunks of 50 per Shopee spec
@@ -545,6 +546,7 @@ export class ShopeeConnector implements IChannelConnector {
         'buyer_username,item_list,package_list,shipping_carrier,total_amount,currency,payment_method,pay_time'
       );
 
+      subrequestsUsed++;
       const detailRes = await this.fetcher(detailUrl.toString(), { method: 'GET' });
       const detailJson = (await detailRes.json()) as any;
       if (!detailRes.ok || detailJson?.error) {
@@ -555,7 +557,11 @@ export class ShopeeConnector implements IChannelConnector {
       rawOrders.push(...chunkOrders);
     }
     const existingTrackingMap = filter.existingTrackingByOrderSn ?? {};
-    let trackingLookupBudget = MAX_SHOPEE_TRACKING_HYDRATION_PER_PAGE;
+    const requestedTrackingLimit =
+      typeof filter.maxTrackingLookups === 'number' && Number.isInteger(filter.maxTrackingLookups) && filter.maxTrackingLookups >= 0
+        ? Math.min(MAX_SHOPEE_TRACKING_HYDRATION_PER_PAGE, filter.maxTrackingLookups)
+        : MAX_SHOPEE_TRACKING_HYDRATION_PER_PAGE;
+    let trackingLookupBudget = requestedTrackingLimit;
     const TRACKING_ELIGIBLE_STATUSES = new Set([
       'READY_TO_SHIP',
       'PROCESSED',
@@ -589,6 +595,11 @@ export class ShopeeConnector implements IChannelConnector {
         readonly shippingCarrier?: string;
       }> = [];
 
+      const shouldLookupTracking =
+        filter.skipUnarrangedReadyToShipTracking === true
+          ? uniquePkgNums.length > 0 || (TRACKING_ELIGIBLE_STATUSES.has(statusUpper) && statusUpper !== 'READY_TO_SHIP')
+          : uniquePkgNums.length > 0 || TRACKING_ELIGIBLE_STATUSES.has(statusUpper);
+
       if (uniquePkgNums.length <= 1 && cachedTracking && isGenuineCarrierTracking(cachedTracking, orderSn)) {
         trackingNumber = cachedTracking;
         if (primaryPackageNumber) {
@@ -601,18 +612,17 @@ export class ShopeeConnector implements IChannelConnector {
               : {}),
           });
         }
-      } else if (
-        trackingLookupBudget > 0 &&
-        (uniquePkgNums.length > 0 || TRACKING_ELIGIBLE_STATUSES.has(statusUpper))
-      ) {
+      } else if (trackingLookupBudget > 0 && shouldLookupTracking) {
         const realTrackings: string[] = [];
         for (let idx = 0; idx < packageTargets.length; idx++) {
           if (trackingLookupBudget <= 0) break;
           const pkgNum = packageTargets[idx] || undefined;
           trackingLookupBudget--;
+          subrequestsUsed++;
           let lookup = await this.getTrackingNumber(auth, orderSn, pkgNum);
           if (!lookup.ok && pkgNum && uniquePkgNums.length === 1 && lookup.errorCode === 'error_param' && trackingLookupBudget > 0) {
             trackingLookupBudget--;
+            subrequestsUsed++;
             lookup = await this.getTrackingNumber(auth, orderSn);
           }
           if (lookup.trackingNumber && !realTrackings.includes(lookup.trackingNumber)) {
@@ -699,6 +709,7 @@ export class ShopeeConnector implements IChannelConnector {
       orders: normalizedOrders,
       nextCursor,
       hasMore,
+      upstreamSubrequestsUsed: subrequestsUsed,
     };
   }
 

@@ -856,7 +856,9 @@ describe('R39 TikTok authenticated Seller Center private response contract, read
       maxPages: 3,
       maxOrders: 50,
       pageDelayMs: 650,
+      startOffset: 0,
     });
+    assert.equal(validateBoundedSyncOptions({ startOffset: 200 }).startOffset, 200);
     assert.throws(() => validateBoundedSyncOptions({ maxPages: 6 }), /SYNC_BOUNDS_INVALID/);
     assert.throws(() => validateBoundedSyncOptions({ maxOrders: 101 }), /SYNC_BOUNDS_INVALID/);
     assert.throws(() => validateBoundedSyncOptions({ pageDelayMs: 300 }), /SYNC_BOUNDS_INVALID/);

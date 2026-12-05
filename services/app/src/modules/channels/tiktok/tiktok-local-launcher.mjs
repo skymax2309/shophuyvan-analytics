@@ -530,7 +530,8 @@ export function createDefaultChromeController({
   }
 
   return {
-    async ensureShopChromeTab(entry) {
+    async ensureShopChromeTab(entry, opts = {}) {
+      const backgroundOnly = opts?.backgroundOnly === true;
       const cdpUrl = `http://127.0.0.1:${entry.cdpPort}`;
       const existingPages = await tryListPages(entry.cdpPort);
       if (existingPages !== null) {
@@ -549,8 +550,8 @@ export function createDefaultChromeController({
           err.code = 'CDP_TARGET_MISSING';
           throw err;
         }
-        // Endpoint First: avoid stealing user focus when an authorized Seller Center tab is already open.
-        if (!reusedExistingTab || !isAuthorizedSellerCenterWorkspaceUrl(chosen.url)) {
+        // Endpoint First & Rule 23: background auto-poller must NEVER steal focus or pop windows.
+        if (!backgroundOnly && (!reusedExistingTab || !isAuthorizedSellerCenterWorkspaceUrl(chosen.url))) {
           await focusTab(cdpUrl, chosen.id);
         }
         return {
@@ -561,6 +562,12 @@ export function createDefaultChromeController({
           reusedExistingTab,
           tabCount,
         };
+      }
+
+      if (backgroundOnly) {
+        const err = new Error('CHROME_BROWSER_CLOSED: Dedicated Seller Center Chrome is not running in background poll mode.');
+        err.code = 'CHROME_BROWSER_CLOSED';
+        throw err;
       }
 
       const chromeBin = resolveChromeBinary(chromeExecutable);
@@ -1105,6 +1112,7 @@ export function createTikTokLocalLauncher({
         parsedTransactions: Array.isArray(financeResult?.parsedTransactions) ? financeResult.parsedTransactions : [],
         pendingEstimates: Array.isArray(financeResult?.pendingEstimates) ? financeResult.pendingEstimates : [],
         buyerObservations: Array.isArray(financeResult?.buyerObservations) ? financeResult.buyerObservations : [],
+        unsettledOrderSns: Array.isArray(financeResult?.unsettledOrderSns) ? financeResult.unsettledOrderSns : [],
       },
       financeFetcher ?? catalogFetcher ?? fetch
     );
@@ -1123,6 +1131,8 @@ export function createTikTokLocalLauncher({
     rawPage,
     sellerCenterEndpointAttestation,
     rawSellerCenterLogisticDetails = [],
+    startOffset = undefined,
+    mode = undefined,
   }) {
     const res = await signAndPostCollectorInternal(
       '/api/internal/tiktok-bridge/orders-batch',
@@ -1132,6 +1142,8 @@ export function createTikTokLocalLauncher({
         providerLabel: TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
         rawPage,
         sellerCenterEndpointAttestation,
+        ...(Number.isInteger(startOffset) && startOffset >= 0 ? { startOffset } : {}),
+        ...(typeof mode === 'string' && mode ? { mode } : {}),
         ...(Array.isArray(rawSellerCenterLogisticDetails) && rawSellerCenterLogisticDetails.length > 0
           ? { rawSellerCenterLogisticDetails }
           : {}),
@@ -1439,8 +1451,9 @@ export function createTikTokLocalLauncher({
 
   async function runSingleRemoteCommand(entry, cmd, serverCheckpoint) {
     const shopId = entry.shopId;
+    const isBackgroundAuto = cmd.requestedFrom === 'auto_poller';
     const ensureOpenTab = async () => {
-      const tabSession = await controller.ensureShopChromeTab(entry);
+      const tabSession = await controller.ensureShopChromeTab(entry, { backgroundOnly: isBackgroundAuto });
       return tabSession;
     };
 
@@ -1461,7 +1474,9 @@ export function createTikTokLocalLauncher({
           });
           return;
         }
-        await controller.focusShopTab?.(entry, tabSession.targetId).catch(() => {});
+        if (!isBackgroundAuto) {
+          await controller.focusShopTab?.(entry, tabSession.targetId).catch(() => {});
+        }
         await reportCommandCompletion({
           shopId,
           commandId: cmd.id,
@@ -1523,7 +1538,7 @@ export function createTikTokLocalLauncher({
 
         const terminalStatus =
           syncOut.code === 'REAUTH_REQUIRED' || syncOut.code === 'CAPTCHA_REQUIRED' ? 'REAUTH_REQUIRED' : 'FAILED';
-        if (terminalStatus === 'REAUTH_REQUIRED') {
+        if (terminalStatus === 'REAUTH_REQUIRED' && !isBackgroundAuto) {
           await controller.focusShopTab?.(entry, tabSession.targetId).catch(() => {});
         }
         await reportCommandCompletion({
@@ -1579,8 +1594,10 @@ export function createTikTokLocalLauncher({
 
       if (cmd.type === 'SYNC_FINANCE') {
         const tabSession = await ensureOpenTab();
-        const rawLimit = Number(cmd.limit || 50);
-        const financeLimit = Math.min(50, Math.max(1, Number.isInteger(rawLimit) ? rawLimit : 50));
+        const rawLimit = Number(cmd.limit || 20);
+        const financeLimit = Math.min(50, Math.max(1, Number.isInteger(rawLimit) ? rawLimit : 20));
+        const targetOrderSns = Array.isArray(cmd.targetOrderSns) ? cmd.targetOrderSns : [];
+        const isTargetedFinance = cmd.mode === 'TARGETED' || targetOrderSns.length > 0;
         let financeResult;
         try {
           financeResult = await readFinanceViaCdp({
@@ -1588,12 +1605,13 @@ export function createTikTokLocalLauncher({
             shopId,
             limit: financeLimit,
             includeUnsettled: true,
-            includeBuyerOrders: true,
+            includeBuyerOrders: !isTargetedFinance,
+            ...(targetOrderSns.length > 0 ? { targetOrderSns } : {}),
             ...(tabSession.targetId ? { tabId: tabSession.targetId } : {}),
           });
         } catch (finErr) {
           const finCode = extractCatalogErrorCode(finErr);
-          if (finCode === 'REAUTH_REQUIRED' || finCode === 'CAPTCHA_REQUIRED' || finCode === 'CATALOG_SESSION_REAUTH_REQUIRED') {
+          if (!isBackgroundAuto && (finCode === 'REAUTH_REQUIRED' || finCode === 'CAPTCHA_REQUIRED' || finCode === 'CATALOG_SESSION_REAUTH_REQUIRED')) {
             await controller.focusShopTab?.(entry, tabSession.targetId).catch(() => {});
           }
           throw finErr;
@@ -1617,6 +1635,7 @@ export function createTikTokLocalLauncher({
         const unsettledSkippedCount = Number(financeResult?.unsettledSkippedCount ?? 0);
         const pendingEstimatesCount = Number(financeResult?.pendingEstimatesCount ?? 0);
         const skippedMissingOrderCount = Number(postData.skippedMissingOrderCount ?? 0);
+        const unsettledLookupCount = Array.isArray(financeResult?.unsettledOrderSns) ? financeResult.unsettledOrderSns.length : 0;
         await reportCommandCompletion({
           shopId,
           commandId: cmd.id,
@@ -1631,9 +1650,10 @@ export function createTikTokLocalLauncher({
             settledCount,
             scannedRecords,
             unsettledSkippedCount,
+            unsettledLookupCount,
             pendingEstimatesCount,
             skippedMissingOrderCount,
-            message: `TikTok tài chính: đồng bộ ${syncedCount} quyết toán mới, ${estimatedSyncedCount} ước tính, ${replayedCount} đã khớp, ${settledCount} đơn đã quyết toán.`,
+            message: `TikTok tài chính (${isTargetedFinance ? 'đối soát thiếu' : 'gần đây'}): ${syncedCount} quyết toán mới, ${estimatedSyncedCount} ước tính, ${replayedCount} đã khớp, ${settledCount} đơn đã quyết toán.`,
           },
         });
         return;
@@ -1641,6 +1661,8 @@ export function createTikTokLocalLauncher({
 
       if (cmd.type === 'SYNC_ORDERS') {
         const tabSession = await ensureOpenTab();
+        const isBackfill = cmd.mode === 'BACKFILL';
+        const startOffset = Number.isInteger(Number(cmd.startOffset)) && Number(cmd.startOffset) >= 0 ? Math.trunc(Number(cmd.startOffset)) : 0;
         const maxPages = Math.min(5, Math.max(1, Number(cmd.maxPages || 2)));
         const maxOrders = Math.min(100, Math.max(1, Number(cmd.limit || 20)));
         let batch;
@@ -1651,11 +1673,12 @@ export function createTikTokLocalLauncher({
             maxPages,
             maxOrders,
             pageDelayMs: 800,
+            startOffset,
             ...(tabSession.targetId ? { tabId: tabSession.targetId } : {}),
           });
         } catch (ordErr) {
           const ordErrCode = extractCatalogErrorCode(ordErr);
-          if (REMOTE_COMMAND_REAUTH_ERROR_CODES.has(ordErrCode)) {
+          if (!isBackgroundAuto && REMOTE_COMMAND_REAUTH_ERROR_CODES.has(ordErrCode)) {
             await controller.focusShopTab?.(entry, tabSession.targetId).catch(() => {});
           }
           throw ordErr;
@@ -1686,7 +1709,7 @@ export function createTikTokLocalLauncher({
           activeOrderIds.push(cleanSn);
           if (activeOrderIds.length >= 5) break;
         }
-        if (activeOrderIds.length < 5) {
+        if (!isBackfill && activeOrderIds.length < 5) {
           for (const o of orders) {
             const oid = String(o?.orderId || '').trim();
             if (!oid || seenActiveOrderIds.has(oid)) continue;
@@ -1716,7 +1739,7 @@ export function createTikTokLocalLauncher({
               : [];
           } catch (logErr) {
             const logErrCode = extractCatalogErrorCode(logErr);
-            if (REMOTE_COMMAND_REAUTH_ERROR_CODES.has(logErrCode)) {
+            if (!isBackgroundAuto && REMOTE_COMMAND_REAUTH_ERROR_CODES.has(logErrCode)) {
               await controller.focusShopTab?.(entry, tabSession.targetId).catch(() => {});
               throw logErr;
             }
@@ -1737,12 +1760,14 @@ export function createTikTokLocalLauncher({
         let syncedOrdersCount = 0;
         let skippedUnchangedCount = 0;
         let verifiedOrdersCount = 0;
+        let blockedOrdersCount = 0;
         let timelinesRefreshedCount = 0;
         let timelinesUpdatedCount = 0;
 
         for (let chunkIdx = 0; chunkIdx < orderChunks.length; chunkIdx++) {
           const chunk = orderChunks[chunkIdx];
           const isLastChunk = chunkIdx === orderChunks.length - 1;
+          const chunkStartOffset = startOffset + chunkIdx * chunkCap;
           const chunkRawPage = {
             source: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
             sellerId: fullRawPage.sellerId,
@@ -1765,18 +1790,21 @@ export function createTikTokLocalLauncher({
             rawPage: chunkRawPage,
             sellerCenterEndpointAttestation: chunkAttestation,
             rawSellerCenterLogisticDetails: chunkIdx === 0 ? rawSellerCenterLogisticDetails : [],
+            startOffset: chunkStartOffset,
+            mode: isBackfill ? 'BACKFILL' : 'HEAD',
           });
           registry.recordVerified(shopId, chunkAttestation.maskedAccountIdentity);
           lastAttestedByShopId.set(shopId, Date.now());
           syncedOrdersCount += Number(postData.syncedOrdersCount ?? 0);
           skippedUnchangedCount += Number(postData.skippedUnchangedCount ?? 0);
           verifiedOrdersCount += Number(postData.verifiedOrdersCount ?? chunk.length);
+          blockedOrdersCount += Number(postData.blockedOrdersCount ?? 0);
           timelinesRefreshedCount += Number(postData.timelinesRefreshedCount ?? 0);
           timelinesUpdatedCount += Number(postData.timelinesUpdatedCount ?? 0);
         }
 
-        // Best-effort pre-cache official Seller Center A6 PDFs for pre-TTS PROCESSED orders
-        if (effectiveCollectorKey && typeof readShippingLabelsBounded === 'function') {
+        // Best-effort pre-cache official Seller Center A6 PDFs for pre-TTS PROCESSED orders (head sync only)
+        if (!isBackfill && effectiveCollectorKey && typeof readShippingLabelsBounded === 'function') {
           try {
             const labelCandidates = [];
             const fulfillUnitIdsByOrderId = {};
@@ -1835,11 +1863,15 @@ export function createTikTokLocalLauncher({
           sellerCenterEndpointAttestation: completeAttestation,
           result: {
             verifiedOrdersCount,
+            blockedOrdersCount,
             syncedOrdersCount,
             skippedUnchangedCount,
             timelinesRefreshedCount,
             timelinesUpdatedCount,
-            message: `TikTok đơn hàng: ${verifiedOrdersCount} đơn đọc được (${syncedOrdersCount} mới/cập nhật, ${timelinesUpdatedCount} hành trình mới).`,
+            nextOffset: batch?.nextOffset ?? startOffset + orders.length,
+            sellerReportedTotalCount: reportedTotal,
+            hasMore: Boolean(batch?.hasMore),
+            message: `TikTok đơn hàng (${isBackfill ? `bù offset=${startOffset}` : 'mới nhất'}): ${verifiedOrdersCount} đơn đọc được (${syncedOrdersCount} mới/cập nhật, ${timelinesUpdatedCount} hành trình mới).`,
           },
         });
       }

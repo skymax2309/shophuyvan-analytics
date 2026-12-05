@@ -37,17 +37,22 @@ export interface TikTokStockPushTarget {
   readonly targetQty: number;
 }
 
+export type TikTokRemoteCommandMode = 'HEAD' | 'BACKFILL' | 'TARGETED';
+
 export interface TikTokRemoteCommand {
   readonly id: string;
   readonly shopId: string;
   readonly type: TikTokRemoteCommandType;
   readonly status: TikTokRemoteCommandStatus;
+  readonly mode?: TikTokRemoteCommandMode;
   readonly requestedBy: string;
   readonly requestedFrom: string;
   readonly restart?: boolean;
+  readonly startOffset?: number;
   readonly maxPages?: number;
   readonly limit?: number;
   readonly orderSns?: ReadonlyArray<string>;
+  readonly targetOrderSns?: ReadonlyArray<string>;
   readonly items?: ReadonlyArray<TikTokStockPushTarget>;
   readonly claimedBy?: string | null;
   readonly claimedAt?: number | null;
@@ -184,10 +189,16 @@ function sanitizeResultSummary(raw: unknown): Record<string, unknown> | null {
     'unsettledSkippedCount',
     'pendingEstimatesCount',
     'skippedMissingOrderCount',
+    'skippedAlreadySettledCount',
     'verifiedOrdersCount',
+    'blockedOrdersCount',
     'syncedOrdersCount',
     'timelinesRefreshedCount',
     'timelinesUpdatedCount',
+    'nextOffset',
+    'sellerReportedTotalCount',
+    'hasMore',
+    'unsettledLookupCount',
   ]) {
     const val = src[key];
     if (typeof val === 'number' && Number.isFinite(val)) {
@@ -558,12 +569,15 @@ export class TikTokRemoteQueueService {
     params: {
       readonly shopId: string;
       readonly type: TikTokRemoteCommandType;
+      readonly mode?: TikTokRemoteCommandMode;
       readonly requestedBy: string;
       readonly requestedFrom?: string;
       readonly restart?: boolean;
+      readonly startOffset?: number;
       readonly maxPages?: number;
       readonly limit?: number;
       readonly orderSns?: ReadonlyArray<string>;
+      readonly targetOrderSns?: ReadonlyArray<string>;
       readonly items?: ReadonlyArray<TikTokStockPushTarget>;
       readonly now?: number;
     }
@@ -587,6 +601,59 @@ export class TikTokRemoteQueueService {
     let validatedItems: ReadonlyArray<TikTokStockPushTarget> | undefined;
     if (params.type === 'PUSH_STOCK') {
       validatedItems = validateStockItems(params.items ?? []);
+    }
+
+    let cleanMode: TikTokRemoteCommandMode | undefined;
+    if (params.mode !== undefined) {
+      const m = String(params.mode).trim().toUpperCase();
+      if (m !== 'HEAD' && m !== 'BACKFILL' && m !== 'TARGETED') {
+        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'mode must be HEAD, BACKFILL, or TARGETED.');
+      }
+      if (m === 'BACKFILL' && params.type !== 'SYNC_ORDERS') {
+        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'BACKFILL mode is only supported on SYNC_ORDERS.');
+      }
+      if (m === 'TARGETED' && params.type !== 'SYNC_FINANCE') {
+        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'TARGETED mode is only supported on SYNC_FINANCE.');
+      }
+      cleanMode = m as TikTokRemoteCommandMode;
+    }
+
+    let cleanStartOffset: number | undefined;
+    if (params.startOffset !== undefined) {
+      if (params.type !== 'SYNC_ORDERS') {
+        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'startOffset is only supported on SYNC_ORDERS.');
+      }
+      const off = Number(params.startOffset);
+      if (!Number.isInteger(off) || off < 0 || off > 100_000) {
+        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'startOffset must be an integer between 0 and 100000.');
+      }
+      cleanStartOffset = off;
+    }
+
+    let cleanTargetOrderSns: ReadonlyArray<string> | undefined;
+    if (params.targetOrderSns !== undefined) {
+      if (params.type !== 'SYNC_FINANCE') {
+        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'targetOrderSns is only supported on SYNC_FINANCE.');
+      }
+      if (!Array.isArray(params.targetOrderSns)) {
+        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'targetOrderSns must be an array of 1 to 20 order IDs.');
+      }
+      const dedupedTargets: string[] = [];
+      const seenTargets = new Set<string>();
+      for (const rawSn of params.targetOrderSns) {
+        const cleanSn = typeof rawSn === 'string' ? rawSn.trim() : '';
+        if (!/^[A-Za-z0-9_-]{6,64}$/.test(cleanSn)) {
+          throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'Each targetOrderSns entry must be 6..64 chars [A-Za-z0-9_-].');
+        }
+        if (!seenTargets.has(cleanSn)) {
+          seenTargets.add(cleanSn);
+          dedupedTargets.push(cleanSn);
+        }
+      }
+      if (dedupedTargets.length === 0 || dedupedTargets.length > 20) {
+        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'targetOrderSns for SYNC_FINANCE must contain between 1 and 20 order IDs.');
+      }
+      cleanTargetOrderSns = dedupedTargets;
     }
 
     let cleanOrderSns: ReadonlyArray<string> | undefined;
@@ -695,17 +762,24 @@ export class TikTokRemoteQueueService {
       shopId: cleanShopId,
       type: params.type,
       status: 'QUEUED',
+      ...(cleanMode ? { mode: cleanMode } : {}),
       requestedBy: sanitizeSafeText(params.requestedBy, 'staff', 64),
       requestedFrom: sanitizeSafeText(params.requestedFrom, 'web', 48),
       ...(params.type === 'SYNC_CATALOG' ? { restart: Boolean(params.restart), ...(cleanMaxPages ? { maxPages: cleanMaxPages } : {}) } : {}),
       ...(params.type === 'SYNC_ORDERS'
         ? {
+            ...(cleanStartOffset !== undefined ? { startOffset: cleanStartOffset } : {}),
             ...(cleanMaxPages ? { maxPages: cleanMaxPages } : {}),
             ...(cleanFinanceLimit ? { limit: cleanFinanceLimit } : {}),
             ...(cleanOrderSns && cleanOrderSns.length > 0 ? { orderSns: cleanOrderSns } : {}),
           }
         : {}),
-      ...(params.type === 'SYNC_FINANCE' && cleanFinanceLimit ? { limit: cleanFinanceLimit } : {}),
+      ...(params.type === 'SYNC_FINANCE'
+        ? {
+            ...(cleanFinanceLimit ? { limit: cleanFinanceLimit } : {}),
+            ...(cleanTargetOrderSns && cleanTargetOrderSns.length > 0 ? { targetOrderSns: cleanTargetOrderSns } : {}),
+          }
+        : {}),
       ...(params.type === 'PUSH_STOCK' && validatedItems ? { items: validatedItems } : {}),
       claimedBy: null,
       claimedAt: null,

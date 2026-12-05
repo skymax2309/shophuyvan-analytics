@@ -856,6 +856,7 @@ export class LazadaOmsConnector implements IChannelConnector {
       accessToken,
       apiParams: orderListParams,
     });
+    let subrequestsUsed = 1;
 
     const rawOrders: any[] = listData.data?.orders ?? [];
     const totalCount = Number(listData.data?.countTotal ?? rawOrders.length);
@@ -863,7 +864,7 @@ export class LazadaOmsConnector implements IChannelConnector {
     const hasMore = nextOffset < totalCount;
 
     if (rawOrders.length === 0) {
-      return { orders: [], nextCursor: undefined, hasMore: false };
+      return { orders: [], nextCursor: undefined, hasMore: false, upstreamSubrequestsUsed: subrequestsUsed };
     }
 
     // Batch fetch order items via /orders/items/get preserving stringified integer IDs
@@ -871,6 +872,7 @@ export class LazadaOmsConnector implements IChannelConnector {
     const itemsByOrderId = new Map<string, any[]>();
     let batchItemsFailed = false;
     try {
+      subrequestsUsed++;
       const itemsData = await this.callSignedLazadaEndpoint({
         baseUrl: LAZADA_VN_API_BASE_URL,
         apiPath: '/orders/items/get',
@@ -923,6 +925,7 @@ export class LazadaOmsConnector implements IChannelConnector {
       const declaredCount = Number(o.items_count ?? 0);
       if (currentItems.length === 0 && (batchItemsFailed || declaredCount > 0)) {
         singleItemRetries++;
+        subrequestsUsed++;
         const singleRes = await this.fetchOrderItemsWithStatus(auth, oid);
         if (singleRes.fetchStatus === 'ERROR') {
           singleRetryFailedIds.add(oid);
@@ -1011,6 +1014,7 @@ export class LazadaOmsConnector implements IChannelConnector {
       orders: normalizedOrders,
       nextCursor: hasMore ? String(nextOffset) : undefined,
       hasMore,
+      upstreamSubrequestsUsed: subrequestsUsed,
     };
   }
 

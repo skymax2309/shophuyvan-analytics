@@ -1501,7 +1501,7 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
       assert.ok(pollJson1.data.command, 'First CONNECTED_VERIFIED poll should auto-claim SYNC_FINANCE');
       assert.equal(pollJson1.data.command.type, 'SYNC_FINANCE');
       assert.equal(pollJson1.data.command.status, 'RUNNING');
-      assert.equal(pollJson1.data.command.limit, 50);
+      assert.equal(pollJson1.data.command.limit, 20);
       assert.equal(pollJson1.data.command.requestedBy, 'system_auto_finance');
 
       // Ingest pending estimate via /finance-batch
@@ -2345,7 +2345,7 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
       ).json()) as any;
       assert.equal(resStaleOrd.data.sessionStatus.effectiveStatus, 'SYNC_STALE');
       assert.equal(resStaleOrd.data.command?.type, 'SYNC_ORDERS', 'SYNC_STALE must still auto-enqueue SYNC_ORDERS to self-heal');
-      assert.equal(resStaleOrd.data.command?.limit, 30, 'Auto SYNC_ORDERS limit should be 30');
+      assert.equal(resStaleOrd.data.command?.limit, 40, 'Auto SYNC_ORDERS limit should be 40');
 
       const pollStaleFin = signCollectorHeaders(CATALOG_SECRET, {
         shopId: staleFinShop,

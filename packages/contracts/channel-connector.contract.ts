@@ -99,12 +99,15 @@ export interface OrderFetchFilter {
   readonly pageSize?: number;
   readonly cursor?: string;
   readonly existingTrackingByOrderSn?: Readonly<Record<string, string>>;
+  readonly maxTrackingLookups?: number;
+  readonly skipUnarrangedReadyToShipTracking?: boolean;
 }
 
 export interface NormalizedOrderPage {
   readonly orders: ReadonlyArray<ExternalOrderPayload>;
   readonly nextCursor?: string;
   readonly hasMore: boolean;
+  readonly upstreamSubrequestsUsed?: number;
 }
 
 export interface NormalizedWebhookEvent {

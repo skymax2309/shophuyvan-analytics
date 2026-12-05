@@ -218,12 +218,30 @@ export class CronReconcilerService {
     const startedAt = Date.now();
     const tokenManager = new TokenManagerService(params.masterEncryptionKey);
     const catchupMs = params.catchupWindowMs ?? DEFAULT_CATCHUP_WINDOW_MS;
-    const sinceIso = new Date(startedAt - catchupMs).toISOString();
+    const explicitCatchupOverride = params.catchupWindowMs !== undefined;
 
     const shopsRes = await params.db
       .prepare("SELECT * FROM shops WHERE auth_status = 'ACTIVE' ORDER BY updated_at ASC;")
       .all<ShopRecord>();
-    const activeShops = shopsRes.results ?? [];
+    const rawActiveShops = shopsRes.results ?? [];
+
+    let rotationIdx = 0;
+    try {
+      const rotRow = await params.db
+        .prepare("SELECT value FROM system_auth_settings WHERE key = 'cron_shop_rotation_idx' LIMIT 1")
+        .first<{ value?: string }>();
+      const parsedRot = Number.parseInt(String(rotRow?.value ?? '0'), 10);
+      if (Number.isInteger(parsedRot) && parsedRot >= 0) {
+        rotationIdx = parsedRot;
+      }
+    } catch {
+      // Minimal test fixtures may omit system_auth_settings
+    }
+    const rotationOffset = rawActiveShops.length > 1 ? rotationIdx % rawActiveShops.length : 0;
+    const activeShops =
+      rotationOffset > 0
+        ? [...rawActiveShops.slice(rotationOffset), ...rawActiveShops.slice(0, rotationOffset)]
+        : [...rawActiveShops];
 
     const outcomes: ShopReconcileOutcome[] = [];
     let totalOrdersSynced = 0;
@@ -308,14 +326,34 @@ export class CronReconcilerService {
         let skippedMissingTsForShop = 0;
         let conflictSkippedForShop = 0;
         let failedOrdersForShop = 0;
+        let orderFetchTruncated = false;
         let firstOrderError: string | undefined;
+
+        let shopCatchupMs = catchupMs;
+        const watermarkKey = `cron_order_watermark::${shop.channel}::${shop.shop_id}`;
+        if (!explicitCatchupOverride) {
+          try {
+            const wmRow = await params.db
+              .prepare('SELECT value FROM system_auth_settings WHERE key = ? LIMIT 1')
+              .bind(watermarkKey)
+              .first<{ value?: string }>();
+            const lastSuccessMs = Number(wmRow?.value ?? 0);
+            if (Number.isFinite(lastSuccessMs) && lastSuccessMs > 0 && lastSuccessMs < startedAt) {
+              const gapMs = startedAt - lastSuccessMs;
+              shopCatchupMs = Math.min(14 * 24 * 60 * 60 * 1000, Math.max(catchupMs, gapMs + 30 * 60 * 1000));
+            }
+          } catch {
+            // Minimal test fixtures may omit system_auth_settings
+          }
+        }
+        const shopSinceIso = new Date(startedAt - shopCatchupMs).toISOString();
 
         if (shop.sync_orders === 1) {
           const connector = params.registry.resolve(shop.channel);
           let existingTrackingByOrderSn: Record<string, string> | undefined;
           if (shop.channel === 'shopee') {
             try {
-              const trackingLookbackCutoff = startedAt - Math.max(catchupMs * 2, 14 * 24 * 60 * 60 * 1000);
+              const trackingLookbackCutoff = startedAt - Math.max(shopCatchupMs * 2, 14 * 24 * 60 * 60 * 1000);
               const trackRows = await params.db
                 .prepare(
                   `SELECT order_sn, tracking_number FROM orders
@@ -346,6 +384,8 @@ export class CronReconcilerService {
               readonly updatedAfterIso?: string;
               readonly timeRangeField?: 'create_time' | 'update_time';
               readonly existingTrackingByOrderSn?: Readonly<Record<string, string>>;
+              readonly maxTrackingLookups?: number;
+              readonly skipUnarrangedReadyToShipTracking?: boolean;
             },
             maxPages: number
           ) => {
@@ -353,12 +393,20 @@ export class CronReconcilerService {
             let cursor: string | undefined;
             const seenCursors = new Set<string>();
             for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
-              estimatedSubrequests += 1;
+              if (pageIdx > 0 && (subrequestBudgetExhausted || estimatedSubrequests >= MAX_CRON_ESTIMATED_SUBREQUESTS - 6)) {
+                orderFetchTruncated = true;
+                break;
+              }
               const page = await connector.fetchOrders(authCtx, {
                 ...baseFilter,
                 pageSize: 50,
                 ...(cursor ? { cursor } : {}),
               });
+              const used = Number((page as any)?.upstreamSubrequestsUsed);
+              estimatedSubrequests += Number.isFinite(used) && used > 0 ? Math.trunc(used) : 2;
+              if (estimatedSubrequests >= MAX_CRON_ESTIMATED_SUBREQUESTS - 1) {
+                subrequestBudgetExhausted = true;
+              }
               if (Array.isArray(page.orders) && page.orders.length > 0) {
                 collected.push(...page.orders);
               }
@@ -406,8 +454,11 @@ export class CronReconcilerService {
           const ordersToProcess: Array<any> = [];
           const primaryOrders = await fetchAllBoundedPages(
             {
-              sinceIso,
+              sinceIso: shopSinceIso,
               ...(existingTrackingByOrderSn ? { existingTrackingByOrderSn } : {}),
+              ...(shop.channel === 'shopee'
+                ? { maxTrackingLookups: 4, skipUnarrangedReadyToShipTracking: true }
+                : {}),
             },
             MAX_CRON_ORDER_PAGES_PER_PASS
           );
@@ -415,10 +466,14 @@ export class CronReconcilerService {
 
           // For Lazada, also pull recently updated older orders via `update_after` and merge
           // unseen orders or richer item snapshots without collapsing same-page created events.
-          if (shop.channel === 'lazada') {
+          if (
+            shop.channel === 'lazada' &&
+            !subrequestBudgetExhausted &&
+            estimatedSubrequests < MAX_CRON_ESTIMATED_SUBREQUESTS - 8
+          ) {
             try {
               const updatedOrders = await fetchAllBoundedPages(
-                { updatedAfterIso: sinceIso },
+                { updatedAfterIso: shopSinceIso },
                 4
               );
               mergeSecondaryOrders(ordersToProcess, updatedOrders);
@@ -505,6 +560,19 @@ export class CronReconcilerService {
         totalOrdersConflictSkipped += conflictSkippedForShop;
         if (failedOrdersForShop > 0) {
           errorCount++;
+        } else if (shop.sync_orders === 1 && !orderFetchTruncated) {
+          try {
+            await params.db
+              .prepare(
+                `INSERT INTO system_auth_settings (key, value, updated_at)
+                 VALUES (?, ?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+              )
+              .bind(watermarkKey, String(startedAt), Date.now())
+              .run();
+          } catch {
+            // Minimal mock DBs in unit tests may omit system_auth_settings
+          }
         }
 
         let timelinesRefreshedForShop = 0;
@@ -680,7 +748,7 @@ export class CronReconcilerService {
             const finRes = await params.financeSyncService.syncShopFinance(params.db, {
               shopId: shop.shop_id,
               channel: financeChannel,
-              preset: '7d',
+              preset: '30d',
               limit: finLimit,
               skipExistingSettled: true,
               skipPermissionProbe: true,
@@ -755,6 +823,19 @@ export class CronReconcilerService {
     const finishedAt = Date.now();
     const cronExpr = params.cronExpression || '*/10 * * * *';
 
+    try {
+      await params.db
+        .prepare(
+          `INSERT INTO system_auth_settings (key, value, updated_at)
+           VALUES ('cron_shop_rotation_idx', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+        )
+        .bind(String((rotationIdx + 1) % 1_000_000), finishedAt)
+        .run();
+    } catch {
+      // Minimal mock DBs in unit tests may omit system_auth_settings
+    }
+
     if (params.financeSyncService) {
       try {
         await params.db
@@ -770,6 +851,12 @@ export class CronReconcilerService {
       }
     }
 
+    const failedDetails = outcomes
+      .filter((o) => o.status === 'ERROR' && o.error)
+      .map((o) => `${o.channel}:${o.shopId}:${String(o.error).replace(/[\r\n\t]+/g, ' ').slice(0, 48)}`)
+      .slice(0, 4);
+    const failedSuffix = failedDetails.length > 0 ? ` | failed=[${failedDetails.join('; ')}]` : '';
+
     await params.db
       .prepare(
         `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
@@ -778,7 +865,7 @@ export class CronReconcilerService {
       .bind(
         `aud_cron_${finishedAt}_${crypto.randomUUID().slice(0, 8)}`,
         cronExpr,
-        `Processed ${activeShops.length} active shops, synced ${totalOrdersSynced} orders, skippedUnchanged=${totalOrdersSkippedUnchanged}, skippedStale=${totalOrdersSkippedStale}, skippedMissingTs=${totalOrdersSkippedMissingTimestamp}, conflicts=${totalOrdersConflictSkipped}, timelinesRefreshed=${totalTimelinesRefreshed}, timelinesUpdated=${totalTimelinesUpdated}, errors=${errorCount}`,
+        `Processed ${activeShops.length} active shops, synced ${totalOrdersSynced} orders, skippedUnchanged=${totalOrdersSkippedUnchanged}, skippedStale=${totalOrdersSkippedStale}, skippedMissingTs=${totalOrdersSkippedMissingTimestamp}, conflicts=${totalOrdersConflictSkipped}, timelinesRefreshed=${totalTimelinesRefreshed}, timelinesUpdated=${totalTimelinesUpdated}, errors=${errorCount}${failedSuffix}`.slice(0, 480),
         finishedAt
       )
       .run();
