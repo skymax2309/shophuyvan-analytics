@@ -1447,11 +1447,15 @@ export function registerOrderRoutes(
       if (allowedShopIds && allowedShopIds.length === 0) {
         return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
       }
+      const ownerScope =
+        String(c.req.query('ownerScope') || '').trim().toLowerCase() === 'mine' ? 'mine' : 'all';
       const res = await manifestService.listPickLists(validatedEnv.DB, validatedEnv.BUCKET, {
         status: c.req.query('status') || undefined,
         search: c.req.query('search') || c.req.query('q') || undefined,
         limit: Number(c.req.query('limit') || 25),
         allowedShopIds,
+        ownerScope,
+        operatorId: claims?.sub || undefined,
       });
       return c.json(createSuccessResponse(res));
     } catch (err: any) {
@@ -1504,6 +1508,40 @@ export function registerOrderRoutes(
         return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, msg), 400);
       }
       return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, msg), 500);
+    }
+  });
+
+  app.get('/api/v1/orders/pick-lists/:batchCode/pdf', async (c) => {
+    try {
+      const validatedEnv = validateCloudflareEnv(c.env);
+      enforceStaffRbac(c, { allowedRoles: ['ADMIN', 'WAREHOUSE_LEAD', 'OPERATOR', 'WAREHOUSE_STAFF', 'PACKER', 'CSKH'] });
+      const claims = c.get('staffClaims');
+      const allowedShopIds =
+        claims && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*') ? claims.allowedShopIds : undefined;
+      if (allowedShopIds && allowedShopIds.length === 0) {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+      }
+      const download = c.req.query('download') === '1' || c.req.query('download') === 'true';
+      const res = await manifestService.generatePickListPdf(validatedEnv.DB, validatedEnv.BUCKET, c.req.param('batchCode'), { allowedShopIds });
+      if (!res.ok || !res.pdfBytes) {
+        if (res.reason === 'FORBIDDEN_SHOP_SCOPE') {
+          return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Pick list belongs to another shop.'), 403);
+        }
+        return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, 'Pick list not found.'), 404);
+      }
+      const cleanName = res.filename || 'pick_list.pdf';
+      return new Response(res.pdfBytes, {
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="${cleanName}"`,
+          'Cache-Control': 'private, max-age=120',
+        },
+      });
+    } catch (err: any) {
+      if (isForbiddenError(err)) {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+      }
+      return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
     }
   });
 
@@ -1580,6 +1618,7 @@ export function registerOrderRoutes(
       const res = await manifestService.listHandoverManifests(validatedEnv.DB, validatedEnv.BUCKET, {
         carrier: c.req.query('carrier') || undefined,
         status: c.req.query('status') || undefined,
+        manifestType: c.req.query('manifestType') || undefined,
         search: c.req.query('search') || c.req.query('q') || undefined,
         limit: Number(c.req.query('limit') || 25),
         allowedShopIds,
@@ -1622,6 +1661,8 @@ export function registerOrderRoutes(
         shopId,
         allowedShopIds,
         operatorId: claims?.sub || 'operator',
+        manifestType: body?.manifestType === 'RETURN_RECEIPT' ? 'RETURN_RECEIPT' : 'DELIVERY',
+        initialStatus: String(body?.initialStatus || '').trim().toUpperCase() === 'DRAFT' ? 'DRAFT' : 'CONFIRMED',
       });
       return c.json(createSuccessResponse(res));
     } catch (err: any) {
@@ -1698,6 +1739,37 @@ export function registerOrderRoutes(
           'Cache-Control': 'private, max-age=300',
         },
       });
+    } catch (err: any) {
+      if (isForbiddenError(err)) {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+      }
+      return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
+    }
+  });
+
+  app.delete('/api/v1/orders/handover-manifests/:manifestCode', async (c) => {
+    try {
+      const validatedEnv = validateCloudflareEnv(c.env);
+      enforceStaffRbac(c, { allowedRoles: ['ADMIN', 'WAREHOUSE_LEAD', 'OPERATOR', 'WAREHOUSE_STAFF', 'PACKER'] });
+      const claims = c.get('staffClaims');
+      const allowedShopIds =
+        claims && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*') ? claims.allowedShopIds : undefined;
+      if (allowedShopIds && allowedShopIds.length === 0) {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+      }
+      const res = await manifestService.deleteHandoverManifest(validatedEnv.DB, validatedEnv.BUCKET, c.req.param('manifestCode'), {
+        allowedShopIds,
+      });
+      if (!res.deleted) {
+        if (res.code === 'FORBIDDEN_SHOP_SCOPE') {
+          return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Manifest belongs to another shop.'), 403);
+        }
+        if (res.code === 'MANIFEST_ALREADY_COMMITTED') {
+          return c.json(createErrorResponse('MANIFEST_ALREADY_COMMITTED', 'Chỉ có thể xoá phiếu bàn giao ở trạng thái Nháp.'), 409);
+        }
+        return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, 'Handover manifest not found.'), 404);
+      }
+      return c.json(createSuccessResponse(res));
     } catch (err: any) {
       if (isForbiddenError(err)) {
         return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);

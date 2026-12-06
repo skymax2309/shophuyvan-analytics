@@ -1242,3 +1242,81 @@
   padding-top: 8px;
   border-top: 1px solid #e2e8f0;
 }
+
+/* C3 Scrollable SKU Modal + Returns Table Wrapper + Warehouse Filter Bar */
+#modal-ret-sku-summary .modal-box,
+#modal-confirm-return-receipt .modal-box,
+#modal-pick-list-detail .modal-box {
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+
+#modal-ret-sku-summary .shv-ret-modal-body,
+#modal-confirm-return-receipt .shv-ret-modal-body,
+#modal-pick-list-detail .modal-body {
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.shv-ret-desk-card,
+.shv-ret-table-wrap {
+  overflow-x: auto;
+}
+
+.shv-wh-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.shv-wh-pill-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.shv-wh-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.shv-wh-pill.is-active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.shv-wh-type-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.shv-wh-type-badge.is-delivery {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.shv-wh-type-badge.is-return {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.shv-wh-draft-badge {
+  background: #f1f5f9;
+  color: #475569;
+}

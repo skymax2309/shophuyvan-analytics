@@ -1,0 +1,28 @@
+{
+    "schema":  "shv-work-item/v1",
+    "id":  "SHV-R39-C3-PICK-HANDOVER-CLEANUP-20261206",
+    "owner":  "AGY",
+    "scope":  "analytics",
+    "repo":  "analytics",
+    "lane":  "r39-c3-pick-handover-cleanup",
+    "status":  "ACTIVE",
+    "baseCommit":  "4f297680d8176279314c82116550dc7e00080456",
+    "paths":  [
+                  "services/app/src/modules/orders/manifest.service.ts",
+                  "services/app/src/modules/orders/orders.routes.ts",
+                  "apps/fe/js/orders/order-warehouse-ops.js",
+                  "apps/fe/js/orders/order-row-enhancements.js",
+                  "apps/fe/css/orders/orders-desktop.css",
+                  "apps/fe/css/r35-erp-mobile.css",
+                  "scripts/test-ui-design-system-guard.mjs",
+                  "docs/runbooks/RUNBOOK_ORDER_FULFILLMENT.md",
+                  "tests/unit/r39-c3-pick-handover-separation.test.ts",
+                  "governance/work-scopes/SHV-R39-C3-PICK-HANDOVER-CLEANUP-20261206.json"
+              ],
+    "graphTargets":  [
+                         "services/app/src/modules/orders/manifest.service.ts",
+                         "services/app/src/modules/orders/orders.routes.ts",
+                         "apps/fe/js/orders/order-warehouse-ops.js",
+                         "apps/fe/js/orders/order-row-enhancements.js"
+                     ]
+}

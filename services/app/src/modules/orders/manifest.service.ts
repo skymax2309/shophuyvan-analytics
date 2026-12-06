@@ -4,6 +4,7 @@
  * and formal Carrier Handover Manifest PDF generation (`handover_manifests` + R2 PDF/JSON).
  */
 
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { invalidateOrderReadCache } from './order-read-cache.util.ts';
 
 export interface PickListResult {
@@ -22,6 +23,8 @@ export interface HandoverResult {
   readonly carrier: string;
   readonly packageCount: number;
   readonly r2PdfKey: string;
+  readonly status?: 'DRAFT' | 'CONFIRMED' | 'HANDED_OVER';
+  readonly manifestType?: 'DELIVERY' | 'RETURN_RECEIPT';
 }
 
 export interface AggregatedPickItem {
@@ -56,6 +59,7 @@ export interface HandoverManifestView {
   readonly driver_name: string | null;
   readonly driver_phone: string | null;
   readonly status: 'DRAFT' | 'CONFIRMED' | 'HANDED_OVER';
+  readonly manifest_type?: 'DELIVERY' | 'RETURN_RECEIPT';
   readonly r2_pdf_key: string | null;
   readonly note: string | null;
   readonly operator_id: string | null;
@@ -342,12 +346,16 @@ export class ManifestService {
       readonly search?: string;
       readonly limit?: number;
       readonly allowedShopIds?: ReadonlyArray<string>;
+      readonly ownerScope?: 'mine' | 'all';
+      readonly operatorId?: string;
     }
   ): Promise<{ readonly pickLists: ReadonlyArray<PickListView> }> {
     const limit = Math.min(50, Math.max(1, Number(params.limit || 25)));
     const fetchLimit = Math.min(120, Math.max(limit * 3, 50));
     const statusFilter =
       params.status && params.status !== 'all' ? String(params.status).trim().toUpperCase() : undefined;
+    const ownerFilter =
+      params.ownerScope === 'mine' && params.operatorId ? String(params.operatorId).trim().toLowerCase() : '';
     const searchLower = String(params.search || '').trim().toLowerCase();
     const allowedSet = resolveAllowedShopSet(params.allowedShopIds);
     if (allowedSet && allowedSet.size === 0) {
@@ -388,6 +396,12 @@ export class ManifestService {
       const items: AggregatedPickItem[] = Array.isArray(detail?.items) ? detail.items : [];
       const assignee = detail?.assignee ? String(detail.assignee) : row.operator_id || null;
       const note = detail?.note ? String(detail.note) : null;
+
+      if (ownerFilter) {
+        const opMatch = String(row.operator_id || '').trim().toLowerCase() === ownerFilter;
+        const asMatch = String(assignee || '').trim().toLowerCase() === ownerFilter;
+        if (!opMatch && !asMatch) continue;
+      }
 
       if (searchLower) {
         const hay = [
@@ -525,6 +539,8 @@ export class ManifestService {
       readonly shopId?: string;
       readonly allowedShopIds?: ReadonlyArray<string>;
       readonly operatorId: string;
+      readonly manifestType?: 'DELIVERY' | 'RETURN_RECEIPT';
+      readonly initialStatus?: 'DRAFT' | 'CONFIRMED';
     }
   ): Promise<HandoverResult> {
     const uniqueOrderSns = Array.from(
@@ -634,13 +650,18 @@ export class ManifestService {
     });
     if (orderRows.length > maxRowsOnPage) {
       lines.push(
-        `BT /F1 9 Tf 40 ${Math.max(y, 120)} Td (... va ${orderRows.length - maxRowsOnPage} kien hang khac trong danh sach R2) Tj ET`
+        `BT /F1 9 Tf 40 ${Math.max(y, 120)} Td (... va ${orderRows.length - maxRowsOnPage} kien hang khac trong danh sach chi tiet) Tj ET`
       );
     }
 
     lines.push('0.5 w 36 96 m 559.28 96 l S');
     lines.push('BT /F2 9.5 Tf 64 78 Td (NGUOI GIAO HANG (KY TEN)) Tj ET');
     lines.push('BT /F2 9.5 Tf 370 78 Td (BUU TA / TAI XE XAC NHAN) Tj ET');
+
+    const manifestType: 'DELIVERY' | 'RETURN_RECEIPT' =
+      params.manifestType === 'RETURN_RECEIPT' ? 'RETURN_RECEIPT' : 'DELIVERY';
+    const initialStatus: 'DRAFT' | 'CONFIRMED' =
+      String(params.initialStatus || '').trim().toUpperCase() === 'DRAFT' ? 'DRAFT' : 'CONFIRMED';
 
     const pdfBytes = buildA4PdfBytes(`Carrier Handover Manifest - ${manifestCode}`, lines.join('\n'));
 
@@ -649,6 +670,8 @@ export class ManifestService {
       r2MetaKey,
       JSON.stringify({
         manifestCode,
+        manifestType,
+        status: initialStatus,
         carrier: cleanCarrierInput,
         packageCount: uniqueOrderSns.length,
         driverName: params.driverName ?? null,
@@ -673,7 +696,7 @@ export class ManifestService {
     await db
       .prepare(
         `INSERT INTO handover_manifests (id, manifest_code, shipping_carrier, package_count, driver_name, driver_phone, status, r2_pdf_key, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'CONFIRMED', ?, ?);`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`
       )
       .bind(
         manifestId,
@@ -682,6 +705,7 @@ export class ManifestService {
         uniqueOrderSns.length,
         params.driverName ?? null,
         params.driverPhone ?? null,
+        initialStatus,
         r2PdfKey,
         now
       )
@@ -693,6 +717,8 @@ export class ManifestService {
       carrier: cleanCarrierInput,
       packageCount: uniqueOrderSns.length,
       r2PdfKey,
+      status: initialStatus,
+      manifestType,
     };
   }
 
@@ -705,6 +731,7 @@ export class ManifestService {
     params: {
       readonly carrier?: string;
       readonly status?: string;
+      readonly manifestType?: string;
       readonly search?: string;
       readonly limit?: number;
       readonly allowedShopIds?: ReadonlyArray<string>;
@@ -716,6 +743,8 @@ export class ManifestService {
       params.carrier && params.carrier !== 'all' ? String(params.carrier).trim() : undefined;
     const statusFilter =
       params.status && params.status !== 'all' ? String(params.status).trim().toUpperCase() : undefined;
+    const typeFilter =
+      params.manifestType && params.manifestType !== 'all' ? String(params.manifestType).trim().toUpperCase() : undefined;
     const searchLower = String(params.search || '').trim().toLowerCase();
     const allowedSet = resolveAllowedShopSet(params.allowedShopIds);
     if (allowedSet && allowedSet.size === 0) {
@@ -758,6 +787,10 @@ export class ManifestService {
         }
       }
 
+      const mType: 'DELIVERY' | 'RETURN_RECEIPT' =
+        meta?.manifestType === 'RETURN_RECEIPT' ? 'RETURN_RECEIPT' : 'DELIVERY';
+      if (typeFilter && mType !== typeFilter) continue;
+
       const orders = Array.isArray(meta?.orders) ? meta.orders : [];
       if (searchLower) {
         const hay = [
@@ -781,6 +814,7 @@ export class ManifestService {
         driver_name: row.driver_name ?? null,
         driver_phone: row.driver_phone ?? null,
         status: rowStatus as HandoverManifestView['status'],
+        manifest_type: mType,
         r2_pdf_key: row.r2_pdf_key ?? null,
         note: meta?.note ? String(meta.note) : null,
         operator_id: meta?.operatorId ? String(meta.operatorId) : null,
@@ -884,6 +918,147 @@ export class ManifestService {
       ok: true,
       pdfBytes: bytes,
       manifestCode: String(found.row.manifest_code),
+    };
+  }
+
+  /**
+   * Generates a formatted A4 printable Pick List PDF from scoped pick list SKU lines.
+   */
+  async generatePickListPdf(
+    db: D1Database,
+    bucket: R2Bucket,
+    idOrCode: string,
+    params?: { readonly allowedShopIds?: ReadonlyArray<string> }
+  ): Promise<{
+    readonly ok: boolean;
+    readonly reason?: 'NOT_FOUND' | 'FORBIDDEN_SHOP_SCOPE';
+    readonly pdfBytes?: Uint8Array;
+    readonly batchCode?: string;
+    readonly filename?: string;
+  }> {
+    const detail = await this.getPickListDetail(db, bucket, idOrCode, {
+      allowedShopIds: params?.allowedShopIds,
+    });
+    if (!detail.ok || !detail.pickList) {
+      return { ok: false, reason: detail.reason || 'NOT_FOUND' };
+    }
+    const pl = detail.pickList;
+    const pdfDoc = await PDFDocument.create();
+    const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+
+    const safeAscii = (val: unknown, maxLen = 72) =>
+      String(val ?? '')
+        .replace(/đ/g, 'd')
+        .replace(/Đ/g, 'D')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^\x20-\x7e]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, maxLen);
+
+    let page = pdfDoc.addPage([595.28, 841.89]);
+    let y = 804;
+    const drawText = (txt: string, x: number, size: number, bold = false) => {
+      page.drawText(txt, {
+        x,
+        y,
+        size,
+        font: bold ? fontBold : fontRegular,
+      });
+    };
+
+    drawText('OMIHUB ERP - PHIEU NHAT HANG KHO', 38, 13, true);
+    y -= 20;
+    drawText(`Ma phieu: ${safeAscii(pl.batch_code, 40)}   |   Trang thai: ${safeAscii(pl.status, 20)}`, 38, 9.5);
+    y -= 15;
+    drawText(`Nhan vien: ${safeAscii(pl.assignee || pl.operator_id || 'Kho chinh', 40)}   |   So don: ${pl.order_count} | Tong SP: ${pl.total_items}`, 38, 9.5);
+    y -= 15;
+    if (pl.note) {
+      drawText(`Ghi chu: ${safeAscii(pl.note, 80)}`, 38, 9);
+      y -= 15;
+    }
+    drawText('------------------------------------------------------------------------------------------', 38, 9);
+    y -= 16;
+    drawText('STT   SKU                      SL    SAN PHAM / DON HANG', 38, 9.5, true);
+    y -= 16;
+
+    const items = Array.isArray(pl.items) ? pl.items : [];
+    items.forEach((it, idx) => {
+      if (y < 68) {
+        page = pdfDoc.addPage([595.28, 841.89]);
+        y = 804;
+        drawText(`PHIEU NHAT HANG (TIEP): ${safeAscii(pl.batch_code, 40)}`, 38, 10, true);
+        y -= 20;
+      }
+      const stt = String(idx + 1).padEnd(5, ' ');
+      const sku = safeAscii(it.sku || 'NOSKU', 24).padEnd(25, ' ');
+      const qty = String(Number(it.totalQuantity || 0)).padEnd(5, ' ');
+      const name = safeAscii(it.itemName || '', 42);
+      drawText(`${stt} ${sku} ${qty} ${name}`, 38, 9);
+      y -= 13;
+      const sns = Array.isArray(it.orderSns) ? it.orderSns.slice(0, 6).map((s) => `#${safeAscii(s, 22)}`).join(', ') : '';
+      if (sns) {
+        drawText(`      Don: ${sns}${it.orderSns.length > 6 ? ` (+${it.orderSns.length - 6})` : ''}`, 38, 8);
+        y -= 13;
+      }
+    });
+
+    const pdfBytes = await pdfDoc.save();
+    const cleanCode = String(pl.batch_code || 'pick_list').replace(/[^a-zA-Z0-9_-]/g, '_');
+    return {
+      ok: true,
+      pdfBytes,
+      batchCode: pl.batch_code,
+      filename: `${cleanCode}.pdf`,
+    };
+  }
+
+  /**
+   * Deletes ONLY a DRAFT handover manifest after enforcing shop RBAC scope.
+   * Rejects confirmed/handed-over manifests with MANIFEST_ALREADY_COMMITTED.
+   */
+  async deleteHandoverManifest(
+    db: D1Database,
+    bucket: R2Bucket,
+    idOrCode: string,
+    params?: { readonly allowedShopIds?: ReadonlyArray<string> }
+  ): Promise<{
+    readonly ok: boolean;
+    readonly deleted: boolean;
+    readonly code?: 'NOT_FOUND' | 'FORBIDDEN_SHOP_SCOPE' | 'MANIFEST_ALREADY_COMMITTED';
+    readonly manifestCode?: string;
+  }> {
+    const found = await this.findManifestScoped(db, bucket, idOrCode, params?.allowedShopIds);
+    if (!found.ok || !found.row) {
+      return { ok: false, deleted: false, code: found.reason || 'NOT_FOUND' };
+    }
+    const row = found.row;
+    const status = String(row.status || '').trim().toUpperCase();
+    if (status !== 'DRAFT') {
+      return {
+        ok: false,
+        deleted: false,
+        code: 'MANIFEST_ALREADY_COMMITTED',
+        manifestCode: String(row.manifest_code),
+      };
+    }
+
+    await db.prepare('DELETE FROM handover_manifests WHERE id = ?;').bind(row.id).run();
+
+    if (typeof (bucket as any).delete === 'function' && typeof row.r2_pdf_key === 'string' && row.r2_pdf_key) {
+      const metaKey = row.r2_pdf_key.endsWith('.pdf') ? row.r2_pdf_key.replace(/\.pdf$/i, '.json') : null;
+      await Promise.allSettled([
+        bucket.delete(row.r2_pdf_key),
+        metaKey ? bucket.delete(metaKey) : Promise.resolve(),
+      ]);
+    }
+
+    return {
+      ok: true,
+      deleted: true,
+      manifestCode: String(row.manifest_code),
     };
   }
 }

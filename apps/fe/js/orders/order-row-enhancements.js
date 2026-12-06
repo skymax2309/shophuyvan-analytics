@@ -205,7 +205,7 @@
       '<div class="modal-box" style="max-width:460px;">' +
         '<div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:14px 20px;">' +
           '<div style="font-weight:700; font-size:15px; color:#0f172a;">Ghi chú nội bộ đơn <span id="shv-note-modal-ordersn" style="color:var(--primary); font-family:monospace;"></span></div>' +
-          '<button type="button" class="modal-close-btn" id="shv-note-modal-close">✕</button>' +
+          '<button type="button" class="modal-close-btn" id="shv-note-modal-close" aria-label="Đóng"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>' +
         '</div>' +
         '<div class="modal-body" style="padding:16px 20px;">' +
           '<label for="shv-order-internal-note-input" style="display:block; font-size:12px; font-weight:600; color:#475569; margin-bottom:6px;">Nội dung dặn dò kho / CSKH (tối đa 500 ký tự):</label>' +
@@ -464,7 +464,7 @@
       '<div class="modal-box" style="max-width:460px;">' +
         '<div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:14px 20px;">' +
           '<div style="font-weight:700; font-size:15px; color:#0f172a;">Cài Đặt Hiển Thị Đơn Hàng</div>' +
-          '<button type="button" class="modal-close-btn" id="shv-vs-close">✕</button>' +
+          '<button type="button" class="modal-close-btn" id="shv-vs-close" aria-label="Đóng"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>' +
         '</div>' +
         '<div class="modal-body" style="padding:18px 20px; display:flex; flex-direction:column; gap:14px;">' +
           '<label class="shv-vs-toggle-row">' +

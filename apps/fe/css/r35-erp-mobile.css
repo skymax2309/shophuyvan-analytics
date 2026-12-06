@@ -4242,3 +4242,35 @@ body[data-active-view="view-order-list"] .canvas-stage.mobile-frame-active .cont
   gap: 10px;
 }
 
+/* C3 Mobile Scrollable Modal + Warehouse Filter Pills */
+#modal-ret-sku-summary .modal-box,
+#modal-pick-list-detail .modal-box,
+#modal-wh-delete-draft .modal-box {
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+
+#modal-ret-sku-summary .shv-ret-modal-body,
+#modal-pick-list-detail .modal-body {
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.shv-wh-mob-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0 6px;
+}
+
+.shv-wh-mob-pills-scroll {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  padding: 4px 0;
+}
+
