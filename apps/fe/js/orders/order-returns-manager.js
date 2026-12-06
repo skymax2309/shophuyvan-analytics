@@ -95,8 +95,12 @@
     return pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ' ' + pad(d.getUTCDate()) + '/' + pad(d.getUTCMonth() + 1) + '/' + d.getUTCFullYear();
   }
 
+  function isRowNeedsReconcile(row) {
+    return Boolean(row && row.ui_status === 'RESTOCKED' && row.needs_restock_reconcile);
+  }
+
   function isRowDone(row) {
-    return row && (row.ui_status === 'RESTOCKED' || row.ui_status === 'DAMAGED');
+    return Boolean(row && ((row.ui_status === 'RESTOCKED' && !row.needs_restock_reconcile) || row.ui_status === 'DAMAGED'));
   }
 
   function channelBadgeHtml(channel) {
@@ -117,8 +121,11 @@
     return '<span class="shv-ret-type-badge is-refund">Trả hàng / Hoàn tiền</span>';
   }
 
-  function uiStatusBadgeHtml(uiStatus) {
+  function uiStatusBadgeHtml(uiStatus, needsReconcile) {
     if (uiStatus === 'RESTOCKED') {
+      if (needsReconcile) {
+        return '<span class="shv-ret-status-badge is-reconcile-warn">Đã nhận · Chưa cộng sổ kho</span>';
+      }
       return '<span class="shv-ret-status-badge is-restocked">Đã nhận hàng hoàn (Đã cộng kho)</span>';
     }
     if (uiStatus === 'DAMAGED') {
@@ -422,14 +429,18 @@
     var allChecked = selectable.length > 0 && selectable.every(function (r) { return state.selectedIds.has(r.id); });
 
     var rowsHtml = state.items.map(function (row) {
+      var needsReconcile = isRowNeedsReconcile(row);
       var done = isRowDone(row);
       var checked = !done && state.selectedIds.has(row.id);
       var checkboxCell = done
         ? '<td class="shv-ret-cb-cell"><span class="shv-ret-cb-done">-</span></td>'
         : '<td class="shv-ret-cb-cell"><input type="checkbox" class="shv-ret-row-cb" data-ret-select="' + esc(row.id) + '" aria-label="Chọn đơn ' + esc(row.order_sn) + '"' + (checked ? ' checked' : '') + ' /></td>';
-      var actionHtml = done
-        ? '<span class="shv-ret-confirmed-note">' + (row.ui_status === 'RESTOCKED' ? 'Đã nhập kho' : 'Đã nhận (Hỏng)') + '</span>'
-        : '<button type="button" class="btn btn-primary btn-sm shv-ret-confirm-btn" data-ret-action="open-confirm" data-ret-id="' + esc(row.id) + '">Xác nhận đã nhận hoàn</button>';
+      var qtyNote = Number(row.restocked_ledger_qty || 0) > 0 ? (' (+' + Number(row.restocked_ledger_qty) + ')') : '';
+      var actionHtml = needsReconcile
+        ? '<div class="shv-ret-reconcile-wrap"><div class="shv-ret-reconcile-warn">Chưa cộng sổ kho (0 SKU)</div><button type="button" class="btn btn-primary btn-sm shv-ret-confirm-btn" data-ret-action="open-confirm" data-ret-id="' + esc(row.id) + '">Nhập kho bổ sung</button></div>'
+        : done
+          ? '<span class="shv-ret-confirmed-note">' + (row.ui_status === 'RESTOCKED' ? ('Đã nhập kho' + qtyNote) : 'Đã nhận (Hỏng)') + '</span>'
+          : '<button type="button" class="btn btn-primary btn-sm shv-ret-confirm-btn" data-ret-action="open-confirm" data-ret-id="' + esc(row.id) + '">Xác nhận đã nhận hoàn</button>';
       var returnIdLine = row.return_sn && row.return_sn !== row.order_sn
         ? '<div class="shv-ret-subcode">Mã hoàn: <span>' + esc(row.return_sn) + '</span> ' + copyChipHtml(row.return_sn, 'mã hoàn') + '</div>'
         : '';
@@ -455,7 +466,7 @@
           '<td>' +
             trackingLine +
             (row.shipping_carrier ? '<div class="shv-ret-carrier">' + esc(row.shipping_carrier) + '</div>' : '') +
-            '<div class="shv-ret-status-wrap">' + uiStatusBadgeHtml(row.ui_status) + '</div>' +
+            '<div class="shv-ret-status-wrap">' + uiStatusBadgeHtml(row.ui_status, needsReconcile) + '</div>' +
           '</td>' +
           '<td>' +
             '<div class="shv-ret-ch-wrap">' + channelBadgeHtml(row.channel) + '</div>' +
@@ -501,14 +512,18 @@
     }
 
     var cards = state.items.map(function (row) {
+      var needsReconcile = isRowNeedsReconcile(row);
       var done = isRowDone(row);
       var checked = !done && state.selectedIds.has(row.id);
       var cbHtml = done
         ? ''
         : '<input type="checkbox" class="shv-ord-mob-cb shv-ret-mob-cb" data-ret-select="' + esc(row.id) + '" aria-label="Chọn đơn hoàn ' + esc(row.order_sn) + '"' + (checked ? ' checked' : '') + ' />';
-      var btnHtml = done
-        ? '<span class="shv-ret-confirmed-note">' + (row.ui_status === 'RESTOCKED' ? 'Đã nhập lại kho' : 'Đã nhận (Hàng hỏng)') + '</span>'
-        : '<button type="button" class="r35-btn r35-btn-primary shv-ret-mob-confirm" data-ret-action="open-confirm" data-ret-id="' + esc(row.id) + '">Xác nhận đã nhận hoàn</button>';
+      var qtyNote = Number(row.restocked_ledger_qty || 0) > 0 ? (' (+' + Number(row.restocked_ledger_qty) + ')') : '';
+      var btnHtml = needsReconcile
+        ? '<div class="shv-ret-reconcile-wrap"><div class="shv-ret-reconcile-warn">Chưa cộng sổ kho (0 SKU)</div><button type="button" class="r35-btn r35-btn-primary shv-ret-mob-confirm" data-ret-action="open-confirm" data-ret-id="' + esc(row.id) + '">Nhập kho bổ sung</button></div>'
+        : done
+          ? '<span class="shv-ret-confirmed-note">' + (row.ui_status === 'RESTOCKED' ? ('Đã nhập lại kho' + qtyNote) : 'Đã nhận (Hàng hỏng)') + '</span>'
+          : '<button type="button" class="r35-btn r35-btn-primary shv-ret-mob-confirm" data-ret-action="open-confirm" data-ret-id="' + esc(row.id) + '">Xác nhận đã nhận hoàn</button>';
 
       var reasonDisplayMob = row.reason_vi || row.reason;
       return (
@@ -522,7 +537,7 @@
           '</div>' +
           '<div class="shv-ret-mob-badges">' +
             typeBadgeHtml(row.return_type) +
-            uiStatusBadgeHtml(row.ui_status) +
+            uiStatusBadgeHtml(row.ui_status, needsReconcile) +
           '</div>' +
           renderFinanceCoreHtml(row) +
           (row.tracking_number ? '<div class="shv-ret-mob-trk">MVĐ: <strong>' + esc(row.tracking_number) + '</strong>' + (row.shipping_carrier ? (' · ' + esc(row.shipping_carrier)) : '') + '</div>' : '') +
@@ -661,6 +676,8 @@
         '</div>' +
         '<div class="modal-body shv-ret-modal-body">' +
           '<div id="shv-ret-modal-items" class="shv-ret-modal-items"></div>' +
+          '<div id="shv-ret-modal-warn" class="shv-ret-modal-warn" style="display:none;"></div>' +
+          '<div id="shv-ret-modal-error" class="shv-ret-modal-error" style="display:none;"></div>' +
           '<div class="shv-ret-radio-group">' +
             '<label class="shv-ret-radio-opt">' +
               '<input type="radio" name="shv_ret_condition" value="SELLABLE" checked />' +
@@ -691,6 +708,25 @@
     return wrap;
   }
 
+  function renderModalUnmappedWarning(unmappedSkus) {
+    var warnEl = document.getElementById('shv-ret-modal-warn');
+    if (!warnEl) return;
+    if (!Array.isArray(unmappedSkus) || unmappedSkus.length === 0) {
+      warnEl.style.display = 'none';
+      warnEl.textContent = '';
+      return;
+    }
+    warnEl.style.display = 'block';
+    warnEl.textContent = 'Lưu ý: Đơn có SKU chưa liên kết kho (' + unmappedSkus.join(', ') + '). Nếu chọn Hàng còn tốt và không có SKU nào nối kho, hệ thống sẽ giữ nguyên đơn chưa nhập kho cho tới khi bạn liên kết SKU.';
+  }
+
+  function clearModalError() {
+    var errEl = document.getElementById('shv-ret-modal-error');
+    if (!errEl) return;
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+  }
+
   function openConfirmModal(returnId) {
     var target = state.items.find(function (x) { return x.id === returnId; });
     if (!target) return;
@@ -702,6 +738,12 @@
     if (snEl) snEl.textContent = '#' + target.order_sn;
     var itemsEl = document.getElementById('shv-ret-modal-items');
     if (itemsEl) itemsEl.innerHTML = renderItemsSummaryHtml(target.items);
+    var unmappedInTarget = (Array.isArray(target.items) ? target.items : [])
+      .filter(function (it) { return !it.warehouse_linked && !it.master_sku; })
+      .map(function (it) { return String(it.sku || it.item_name || '').trim(); })
+      .filter(Boolean);
+    renderModalUnmappedWarning(unmappedInTarget);
+    clearModalError();
     var radios = modal.querySelectorAll('input[name="shv_ret_condition"]');
     for (var i = 0; i < radios.length; i++) radios[i].checked = radios[i].value === 'SELLABLE';
     var noteEl = document.getElementById('shv-ret-modal-note');
@@ -722,13 +764,24 @@
     modal.classList.toggle('shv-mob-sheet-mode', resolveSurface() === 'mobile');
     var snEl = document.getElementById('shv-ret-modal-ordersn');
     if (snEl) snEl.textContent = '(' + ids.length + ' đơn hàng loạt)';
+    var selectedRows = state.items.filter(function (x) { return state.selectedIds.has(x.id); });
     var itemsEl = document.getElementById('shv-ret-modal-items');
     if (itemsEl) {
-      var selectedRows = state.items.filter(function (x) { return state.selectedIds.has(x.id); });
       itemsEl.innerHTML = selectedRows.slice(0, 8).map(function (r) {
         return '<div class="shv-ret-batch-preview-row"><strong>#' + esc(r.order_sn) + '</strong> · ' + esc(r.shop_name) + '</div>';
       }).join('') + (selectedRows.length > 8 ? '<div class="shv-ret-muted">+' + (selectedRows.length - 8) + ' đơn khác</div>' : '');
     }
+    var unmappedSet = [];
+    selectedRows.forEach(function (r) {
+      (Array.isArray(r.items) ? r.items : []).forEach(function (it) {
+        if (!it.warehouse_linked && !it.master_sku) {
+          var s = String(it.sku || '').trim();
+          if (s && unmappedSet.indexOf(s) === -1) unmappedSet.push(s);
+        }
+      });
+    });
+    renderModalUnmappedWarning(unmappedSet);
+    clearModalError();
     var radios = modal.querySelectorAll('input[name="shv_ret_condition"]');
     for (var i = 0; i < radios.length; i++) radios[i].checked = radios[i].value === 'SELLABLE';
     var noteEl = document.getElementById('shv-ret-modal-note');
@@ -858,6 +911,7 @@
     var submitBtn = document.getElementById('shv-ret-modal-submit');
 
     state.confirming = true;
+    clearModalError();
     if (submitBtn) {
       submitBtn.disabled = true;
       submitBtn.textContent = 'Đang xử lý...';
@@ -872,24 +926,38 @@
           });
       if (!res || !res.ok || !res.json || !res.json.success) {
         var errMsg = (res && res.json && res.json.error && res.json.error.message) || 'Không thể xác nhận nhận hoàn';
-        if (typeof window.showToast === 'function') window.showToast(esc(errMsg), 3500);
+        var errEl = document.getElementById('shv-ret-modal-error');
+        if (errEl) {
+          errEl.style.display = 'block';
+          errEl.textContent = errMsg;
+        }
+        if (typeof window.showToast === 'function') window.showToast(esc(errMsg), 5000);
         return;
       }
       var data = res.json.data || {};
       if (typeof window.closeModal === 'function') window.closeModal(MODAL_ID);
       else if (modal) modal.classList.remove('active');
 
+      var detailsText = Array.isArray(data.restockedDetails) && data.restockedDetails.length
+        ? data.restockedDetails.map(function (d) { return d.masterSku + ' +' + Number(d.quantity || 0); }).join(', ')
+        : ((data.restockedSkus ? data.restockedSkus.length : 0) + ' SKU');
+      var unmappedWarn = Array.isArray(data.unmappedSkus) && data.unmappedSkus.length
+        ? (' · Chưa nối kho: ' + data.unmappedSkus.join(', '))
+        : '';
+
       if (isBatch) {
         state.selectedIds.clear();
         state.confirmBatchIds = [];
+        var batchUnmapped = Number(data.unmappedCount || 0) > 0 ? (' · Bỏ qua ' + Number(data.unmappedCount) + ' đơn chưa nối SKU') : '';
         var batchMsg = 'Đã xác nhận nhận hoàn ' + Number(data.confirmedCount || 0) + ' đơn' +
-          (condition === 'SELLABLE' ? (' (+kho ' + (data.restockedSkus ? data.restockedSkus.length : 0) + ' SKU)') : ' (Hàng hỏng)');
-        if (typeof window.showToast === 'function') window.showToast(batchMsg, 3500);
+          (condition === 'SELLABLE' ? (' (+kho ' + detailsText + ')') : ' (Hàng hỏng)') + batchUnmapped + unmappedWarn;
+        if (typeof window.showToast === 'function') window.showToast(esc(batchMsg), 4800);
       } else {
+        var actionLabel = data.reconciled ? 'Đã nhập kho bổ sung đơn #' : 'Đã nhận hoàn đơn #';
         var msg = condition === 'DAMAGED'
           ? ('Đã ghi nhận nhận hàng hỏng đơn #' + esc(target.order_sn))
-          : ('Đã nhận hoàn đơn #' + esc(target.order_sn) + ' (+kho ' + (data.restockedSkus ? data.restockedSkus.length : 0) + ' SKU)');
-        if (typeof window.showToast === 'function') window.showToast(msg, 3500);
+          : (actionLabel + esc(target.order_sn) + ' (+kho ' + esc(detailsText) + esc(unmappedWarn) + ')');
+        if (typeof window.showToast === 'function') window.showToast(msg, 4500);
       }
       await loadReturns();
     } catch (err) {

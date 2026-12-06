@@ -1709,7 +1709,7 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
         operationId:'catalog-page:'+String(checkpoint.revision+1),expectedRevision:checkpoint.revision,cursor:checkpoint.nextCursor,
       });
       let autoActivated: Awaited<ReturnType<typeof catalogService.autoActivateCatalogPageMappings>> | null = null;
-      if (!saved.replayed && page.products.length > 0) {
+      if (page.products.length > 0) {
         try {
           autoActivated = await catalogService.autoActivateCatalogPageMappings(
             db,

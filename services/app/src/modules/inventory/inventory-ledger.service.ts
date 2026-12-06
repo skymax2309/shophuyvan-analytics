@@ -1555,17 +1555,54 @@ export class InventoryLedgerService {
   }
 
   /**
+   * Resolves Product-Core/legacy/warehouse restock components for a marketplace SKU.
+   */
+  async resolveReturnRestockComponents(
+    db: D1Database,
+    params: { readonly channel?: string; readonly shopId: string; readonly rawSku: string; readonly quantity: number }
+  ): Promise<ReadonlyArray<{ masterSku: string; quantity: number }> | null> {
+    return this.skuMappingService.resolveReturnRestockComponents(db, params);
+  }
+
+  /**
    * Restocks physical inventory when a returned order arrives at the warehouse.
    */
-  async restockReturnedOrder(db: D1Database, params: OrderLifecycleParams): Promise<void> {
+  async restockReturnedOrder(
+    db: D1Database,
+    params: OrderLifecycleParams & { readonly preResolved?: boolean }
+  ): Promise<{
+    readonly restocked: ReadonlyArray<{ masterSku: string; quantity: number; stockAfter: number; idempotentReplay: boolean }>;
+  }> {
     await this.assertMigration0009Ready(db);
+    const aggregated = new Map<string, number>();
     for (const item of params.items) {
-      const { masterSku, quantity } = await this.resolveMasterSkuAndQty(db, params.shopId, item.sku, item.quantity);
+      const cleanSku = String(item.sku || '').trim();
+      const qty = Math.trunc(Number(item.quantity || 0));
+      if (!cleanSku || qty <= 0) continue;
+      if (params.preResolved) {
+        aggregated.set(cleanSku, (aggregated.get(cleanSku) ?? 0) + qty);
+      } else {
+        const comps = await this.skuMappingService.resolveReturnRestockComponents(db, {
+          channel: params.channel,
+          shopId: params.shopId,
+          rawSku: cleanSku,
+          quantity: qty,
+        });
+        if (!comps || comps.length === 0) {
+          throw new InventoryLedgerError('SKU_NOT_FOUND', 404, `SKU "${cleanSku}" not found in inventory.`);
+        }
+        for (const comp of comps) {
+          aggregated.set(comp.masterSku, (aggregated.get(comp.masterSku) ?? 0) + comp.quantity);
+        }
+      }
+    }
+    const restocked: Array<{ masterSku: string; quantity: number; stockAfter: number; idempotentReplay: boolean }> = [];
+    for (const [masterSku, totalQty] of aggregated.entries()) {
       const idempotencyKey = `return:${params.channel}:${params.shopId}:${params.orderSn}:${masterSku}`;
-      await this.adjustStockAtomic(db, {
+      const res = await this.adjustStockAtomic(db, {
         idempotencyKey,
         sku: masterSku,
-        deltaPhysical: quantity,
+        deltaPhysical: totalQty,
         deltaReserved: 0,
         movementType: 'RETURN_RESTOCK',
         operatorId: params.operatorId,
@@ -1573,7 +1610,14 @@ export class InventoryLedgerService {
         orderSn: params.orderSn,
         note: params.note || `Order ${params.orderSn} returned restock`,
       });
+      restocked.push({
+        masterSku,
+        quantity: totalQty,
+        stockAfter: Number(res.physicalAfter ?? res.new_stock ?? 0),
+        idempotentReplay: Boolean(res.replayed),
+      });
     }
+    return { restocked };
   }
 
   // ==============================================================================

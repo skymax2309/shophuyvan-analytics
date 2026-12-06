@@ -148,7 +148,17 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
         operatorId: claims.sub,
       });
 
-      return c.json(createSuccessResponse(result));
+      let autoActivated: Awaited<ReturnType<typeof skuMappingService.autoActivateForMasterSku>> | null = null;
+      const savedSku = String((result as any)?.sku || body?.sku || '').trim();
+      if (savedSku) {
+        try {
+          autoActivated = await skuMappingService.autoActivateForMasterSku(db, savedSku, claims.sub);
+        } catch {
+          // Additive: catalog tables may be absent in isolated unit DBs; never fail product upsert.
+        }
+      }
+
+      return c.json(createSuccessResponse({ ...result, autoActivated }));
     } catch (err) {
       return fail(c, deps, err);
     }
@@ -696,7 +706,7 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
       operationId:'catalog-page:'+String(expectedRevision+1),expectedRevision,cursor:checkpoint.nextCursor,
     });
     let autoActivated:Awaited<ReturnType<typeof skuMappingService.autoActivateCatalogPageMappings>>|null=null;
-    if(!saved.replayed&&page.products.length>0){
+    if(page.products.length>0){
       try{
         autoActivated=await skuMappingService.autoActivateCatalogPageMappings(db,channel,shopId,page.products,actor);
       }catch{

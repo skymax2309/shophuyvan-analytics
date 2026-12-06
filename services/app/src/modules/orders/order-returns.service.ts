@@ -7,7 +7,7 @@
 import type { ConnectorRegistry } from '../../core/connector-registry.ts';
 import type { ShopRecord } from '../auth/shop-credentials.service.ts';
 import { TokenManagerService } from '../auth/token-manager.service.ts';
-import { InventoryLedgerError, type InventoryLedgerService } from '../inventory/inventory-ledger.service.ts';
+import type { InventoryLedgerService } from '../inventory/inventory-ledger.service.ts';
 import { isGenuineCarrierTracking } from './order-metadata.util.ts';
 import { invalidateOrderReadCache } from './order-read-cache.util.ts';
 import type { OrderFinanceSummary } from './order-read-model.service.ts';
@@ -55,6 +55,9 @@ export interface ReturnOrderView {
   readonly reason_vi?: string | null;
   readonly finance_summary?: OrderFinanceSummary | null;
   readonly restocked: number;
+  readonly restocked_ledger_count?: number;
+  readonly restocked_ledger_qty?: number;
+  readonly needs_restock_reconcile?: boolean;
   readonly r2_video_key: string | null;
   readonly items: ReadonlyArray<ReturnOrderItemPreview>;
   readonly created_at: number;
@@ -1168,22 +1171,33 @@ export class OrderReturnsService {
     const offset = Math.max(0, Number(params.offset || 0) || 0);
     const paged = filtered.slice(offset, offset + limit);
 
-    const financeMap = await batchLoadFinanceCoreForReturns(
-      db,
-      params.bucket,
-      ordersMap,
-      paged.map((r) => ({
-        shop_id: r.shop_id,
-        order_sn: r.order_sn,
-        channel: r.channel,
-        total_amount: r.total_amount || r.refund_amount,
-      }))
-    );
+    const [financeMap, restockLedgerMap] = await Promise.all([
+      batchLoadFinanceCoreForReturns(
+        db,
+        params.bucket,
+        ordersMap,
+        paged.map((r) => ({
+          shop_id: r.shop_id,
+          order_sn: r.order_sn,
+          channel: r.channel,
+          total_amount: r.total_amount || r.refund_amount,
+        }))
+      ),
+      this.batchLoadReturnRestockLedger(db, paged),
+    ]);
 
-    const pagedWithFinance: ReturnOrderView[] = paged.map((row) => ({
-      ...row,
-      finance_summary: financeMap.get(`${row.shop_id}\0${row.order_sn}`) ?? null,
-    }));
+    const pagedWithFinance: ReturnOrderView[] = paged.map((row) => {
+      const ledgerStats = restockLedgerMap.get(`${row.shop_id}\0${row.order_sn}`) ?? { count: 0, totalQty: 0 };
+      const markedRestocked = row.return_status === 'RESTOCKED' || Number(row.restocked || 0) === 1;
+      const needsReconcile = markedRestocked && row.return_status !== 'RECEIVED' && ledgerStats.count === 0;
+      return {
+        ...row,
+        restocked_ledger_count: ledgerStats.count,
+        restocked_ledger_qty: ledgerStats.totalQty,
+        needs_restock_reconcile: needsReconcile,
+        finance_summary: financeMap.get(`${row.shop_id}\0${row.order_sn}`) ?? null,
+      };
+    });
 
     return {
       items: pagedWithFinance,
@@ -1206,16 +1220,18 @@ export class OrderReturnsService {
     }
   ): Promise<{
     readonly ok: boolean;
-    readonly reason?: 'NOT_FOUND' | 'FORBIDDEN_SHOP_SCOPE';
+    readonly reason?: 'NOT_FOUND' | 'FORBIDDEN_SHOP_SCOPE' | 'UNMAPPED_RETURN_SKUS' | 'NO_RETURN_ITEMS';
     readonly alreadyConfirmed?: boolean;
+    readonly reconciled?: boolean;
     readonly condition: ReturnConditionInput;
     readonly restockedSkus: ReadonlyArray<string>;
+    readonly restockedDetails?: ReadonlyArray<{ readonly masterSku: string; readonly quantity: number; readonly stockAfter?: number }>;
     readonly unmappedSkus: ReadonlyArray<string>;
     readonly item?: ReturnOrderView;
   }> {
     const cleanId = String(params.returnId || '').trim();
     if (!cleanId) {
-      return { ok: false, reason: 'NOT_FOUND', condition: 'SELLABLE', restockedSkus: [], unmappedSkus: [] };
+      return { ok: false, reason: 'NOT_FOUND', condition: 'SELLABLE', restockedSkus: [], restockedDetails: [], unmappedSkus: [] };
     }
 
     const row = await db
@@ -1224,31 +1240,52 @@ export class OrderReturnsService {
       .first<any>();
 
     if (!row) {
-      return { ok: false, reason: 'NOT_FOUND', condition: 'SELLABLE', restockedSkus: [], unmappedSkus: [] };
+      return { ok: false, reason: 'NOT_FOUND', condition: 'SELLABLE', restockedSkus: [], restockedDetails: [], unmappedSkus: [] };
     }
 
     if (params.shopId && row.shop_id !== params.shopId) {
-      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE', condition: 'SELLABLE', restockedSkus: [], unmappedSkus: [] };
+      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE', condition: 'SELLABLE', restockedSkus: [], restockedDetails: [], unmappedSkus: [] };
     }
     if (params.allowedShopIds && !params.allowedShopIds.includes(row.shop_id)) {
-      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE', condition: 'SELLABLE', restockedSkus: [], unmappedSkus: [] };
+      return { ok: false, reason: 'FORBIDDEN_SHOP_SCOPE', condition: 'SELLABLE', restockedSkus: [], restockedDetails: [], unmappedSkus: [] };
     }
 
     const condition: ReturnConditionInput = params.condition === 'DAMAGED' ? 'DAMAGED' : 'SELLABLE';
-    if (row.return_status === 'RESTOCKED' || Number(row.restocked || 0) === 1 || row.return_status === 'RECEIVED') {
+    if (row.return_status === 'RECEIVED') {
       const { items } = await this.listReturns(db, { shopId: row.shop_id, autoBackfill: false, limit: 200 });
       return {
         ok: true,
         alreadyConfirmed: true,
-        condition: row.return_status === 'RECEIVED' ? 'DAMAGED' : 'SELLABLE',
+        condition: 'DAMAGED',
         restockedSkus: [],
+        restockedDetails: [],
         unmappedSkus: [],
         item: items.find((i) => i.id === row.id),
       };
     }
 
+    let reconcileMode = false;
+    if (row.return_status === 'RESTOCKED' || Number(row.restocked || 0) === 1) {
+      const existingLedgerCount = await this.countReturnRestockLedger(db, row.shop_id, row.order_sn);
+      if (existingLedgerCount > 0) {
+        const { items } = await this.listReturns(db, { shopId: row.shop_id, autoBackfill: false, limit: 200 });
+        return {
+          ok: true,
+          alreadyConfirmed: true,
+          condition: 'SELLABLE',
+          restockedSkus: [],
+          restockedDetails: [],
+          unmappedSkus: [],
+          item: items.find((i) => i.id === row.id),
+        };
+      }
+      // Previously marked RESTOCKED with 0 stock movements written: allow real recovery/reconciliation.
+      reconcileMode = true;
+    }
+
     const nowMs = Date.now();
-    const restockedSkus: string[] = [];
+    let restockedSkus: string[] = [];
+    let restockedDetails: Array<{ masterSku: string; quantity: number; stockAfter?: number }> = [];
     const unmappedSkus: string[] = [];
     const trimmedNote = typeof params.note === 'string' && params.note.trim() ? params.note.trim().slice(0, 200) : '';
     const updatedReason = trimmedNote
@@ -1259,14 +1296,23 @@ export class OrderReturnsService {
       : row.reason ?? null;
 
     if (condition === 'DAMAGED') {
-      const dmgRes = await db
-        .prepare(
-          `UPDATE return_orders
-           SET return_status = 'RECEIVED', restocked = 0, reason = ?, updated_at = ?
-           WHERE id = ? AND return_status NOT IN ('RECEIVED', 'RESTOCKED') AND restocked = 0;`
-        )
-        .bind(updatedReason, nowMs, row.id)
-        .run();
+      const dmgRes = reconcileMode
+        ? await db
+            .prepare(
+              `UPDATE return_orders
+               SET return_status = 'RECEIVED', restocked = 0, reason = ?, updated_at = ?
+               WHERE id = ? AND return_status <> 'RECEIVED';`
+            )
+            .bind(updatedReason, nowMs, row.id)
+            .run()
+        : await db
+            .prepare(
+              `UPDATE return_orders
+               SET return_status = 'RECEIVED', restocked = 0, reason = ?, updated_at = ?
+               WHERE id = ? AND return_status NOT IN ('RECEIVED', 'RESTOCKED') AND restocked = 0;`
+            )
+            .bind(updatedReason, nowMs, row.id)
+            .run();
       if (Number((dmgRes as any)?.meta?.changes ?? 0) === 0) {
         const { items } = await this.listReturns(db, { shopId: row.shop_id, autoBackfill: false, limit: 200 });
         return {
@@ -1274,6 +1320,7 @@ export class OrderReturnsService {
           alreadyConfirmed: true,
           condition: 'DAMAGED',
           restockedSkus: [],
+          restockedDetails: [],
           unmappedSkus: [],
           item: items.find((i) => i.id === row.id),
         };
@@ -1287,9 +1334,20 @@ export class OrderReturnsService {
       const aggregatedBySku = new Map<string, number>();
       for (const item of orderItems) {
         const cleanSku = String(item.sku || '').trim();
-        const qty = Number(item.quantity || 0);
+        const qty = Math.trunc(Number(item.quantity || 0));
         if (!cleanSku || qty <= 0) continue;
         aggregatedBySku.set(cleanSku, (aggregatedBySku.get(cleanSku) ?? 0) + qty);
+      }
+
+      if (aggregatedBySku.size === 0) {
+        return {
+          ok: false,
+          reason: 'NO_RETURN_ITEMS',
+          condition: 'SELLABLE',
+          restockedSkus: [],
+          restockedDetails: [],
+          unmappedSkus: [],
+        };
       }
 
       let enrichedMasterBySku: Map<string, string> | null = null;
@@ -1298,65 +1356,92 @@ export class OrderReturnsService {
           enrichedMasterBySku = new Map();
           const enrichedMap = await batchEnrichReturnItemsWithProductCore(db, [row], ordersMap, itemsMap);
           for (const item of enrichedMap.get(`${row.shop_id}\0${row.order_sn}`) ?? []) {
-            if (item.warehouse_linked && item.master_sku && item.master_sku !== item.sku) {
-              enrichedMasterBySku.set(item.sku, item.master_sku);
+            if (item.warehouse_linked && item.master_sku) {
+              enrichedMasterBySku.set(String(item.sku || '').trim(), item.master_sku);
             }
           }
         }
         return enrichedMasterBySku.get(channelSku) ?? null;
       };
 
+      const resolvedByMasterSku = new Map<string, number>();
+      for (const [sku, quantity] of aggregatedBySku.entries()) {
+        let comps = await ledgerService.resolveReturnRestockComponents(db, {
+          channel: row.channel,
+          shopId: row.shop_id,
+          rawSku: sku,
+          quantity,
+        });
+        if (!comps || comps.length === 0) {
+          const fallbackMasterSku = await resolveFallbackMasterSku(sku);
+          if (fallbackMasterSku) {
+            comps = await ledgerService.resolveReturnRestockComponents(db, {
+              channel: row.channel,
+              shopId: row.shop_id,
+              rawSku: fallbackMasterSku,
+              quantity,
+            });
+          }
+        }
+        if (!comps || comps.length === 0) {
+          unmappedSkus.push(sku);
+          continue;
+        }
+        for (const comp of comps) {
+          resolvedByMasterSku.set(comp.masterSku, (resolvedByMasterSku.get(comp.masterSku) ?? 0) + comp.quantity);
+        }
+      }
+
+      // Fail-closed: NEVER mark RESTOCKED when 0 master SKUs were resolved to physical inventory
+      if (resolvedByMasterSku.size === 0) {
+        return {
+          ok: false,
+          reason: 'UNMAPPED_RETURN_SKUS',
+          condition: 'SELLABLE',
+          restockedSkus: [],
+          restockedDetails: [],
+          unmappedSkus,
+        };
+      }
+
       const restockNote = params.note
         ? `Nhận hoàn kho đơn #${row.order_sn}: ${params.note}`
         : `Xác nhận nhận hàng hoàn đơn #${row.order_sn}`;
 
-      for (const [sku, quantity] of aggregatedBySku.entries()) {
-        try {
-          await ledgerService.restockReturnedOrder(db, {
-            orderSn: row.order_sn,
-            shopId: row.shop_id,
-            channel: row.channel,
-            items: [{ sku, quantity }],
-            operatorId: params.operatorId,
-            note: restockNote,
-          });
-          restockedSkus.push(sku);
-        } catch (err: any) {
-          if (err instanceof InventoryLedgerError && err.code === 'SKU_NOT_FOUND') {
-            const fallbackMasterSku = await resolveFallbackMasterSku(sku);
-            if (fallbackMasterSku) {
-              try {
-                await ledgerService.restockReturnedOrder(db, {
-                  orderSn: row.order_sn,
-                  shopId: row.shop_id,
-                  channel: row.channel,
-                  items: [{ sku: fallbackMasterSku, quantity }],
-                  operatorId: params.operatorId,
-                  note: restockNote,
-                });
-                restockedSkus.push(fallbackMasterSku);
-                continue;
-              } catch (fallbackErr: any) {
-                if (!(fallbackErr instanceof InventoryLedgerError && fallbackErr.code === 'SKU_NOT_FOUND')) {
-                  throw fallbackErr;
-                }
-              }
-            }
-            unmappedSkus.push(sku);
-          } else {
-            throw err;
-          }
-        }
-      }
+      const restockOut = await ledgerService.restockReturnedOrder(db, {
+        orderSn: row.order_sn,
+        shopId: row.shop_id,
+        channel: row.channel,
+        preResolved: true,
+        items: Array.from(resolvedByMasterSku.entries()).map(([sku, quantity]) => ({ sku, quantity })),
+        operatorId: params.operatorId,
+        note: restockNote,
+      });
 
-      const sellRes = await db
-        .prepare(
-          `UPDATE return_orders
-           SET return_status = 'RESTOCKED', restocked = 1, reason = ?, updated_at = ?
-           WHERE id = ? AND return_status NOT IN ('RECEIVED', 'RESTOCKED') AND restocked = 0;`
-        )
-        .bind(updatedReason, nowMs, row.id)
-        .run();
+      restockedDetails = restockOut.restocked.map((r) => ({
+        masterSku: r.masterSku,
+        quantity: r.quantity,
+        stockAfter: r.stockAfter,
+      }));
+      restockedSkus = restockOut.restocked.map((r) => r.masterSku);
+
+      const sellRes = reconcileMode
+        ? await db
+            .prepare(
+              `UPDATE return_orders
+               SET return_status = 'RESTOCKED', restocked = 1, reason = ?, updated_at = ?
+               WHERE id = ? AND return_status <> 'RECEIVED';`
+            )
+            .bind(updatedReason, nowMs, row.id)
+            .run()
+        : await db
+            .prepare(
+              `UPDATE return_orders
+               SET return_status = 'RESTOCKED', restocked = 1, reason = ?, updated_at = ?
+               WHERE id = ? AND return_status NOT IN ('RECEIVED', 'RESTOCKED') AND restocked = 0;`
+            )
+            .bind(updatedReason, nowMs, row.id)
+            .run();
       if (Number((sellRes as any)?.meta?.changes ?? 0) === 0) {
         const { items } = await this.listReturns(db, { shopId: row.shop_id, autoBackfill: false, limit: 200 });
         return {
@@ -1364,22 +1449,27 @@ export class OrderReturnsService {
           alreadyConfirmed: true,
           condition: 'SELLABLE',
           restockedSkus: [],
+          restockedDetails: [],
           unmappedSkus: [],
           item: items.find((i) => i.id === row.id),
         };
       }
     }
 
+    const detailLabel = restockedDetails.length
+      ? restockedDetails.map((d) => `${d.masterSku}(+${d.quantity})`).join(', ')
+      : '0 SKU';
     await db
       .prepare(
         `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
-         VALUES (?, ?, 'RETURN_RECEIPT_CONFIRMED', 'RETURN_ORDER', ?, ?, ?);`
+         VALUES (?, ?, ?, 'RETURN_ORDER', ?, ?, ?);`
       )
       .bind(
         `aud_ret_${row.order_sn}_${nowMs}_${crypto.randomUUID().slice(0, 6)}`,
         params.operatorId || 'operator',
+        reconcileMode ? 'RETURN_RESTOCK_RECONCILED' : 'RETURN_RECEIPT_CONFIRMED',
         row.id,
-        `Xác nhận nhận hoàn đơn #${row.order_sn} (${condition}): cộng kho ${restockedSkus.length} SKU, chưa liên kết kho ${unmappedSkus.length} SKU.`,
+        `${reconcileMode ? 'Nhập kho bổ sung' : 'Xác nhận nhận hoàn'} đơn #${row.order_sn} (${condition}): cộng kho ${detailLabel}, chưa liên kết kho ${unmappedSkus.length} SKU.`,
         nowMs
       )
       .run();
@@ -1390,8 +1480,10 @@ export class OrderReturnsService {
     return {
       ok: true,
       alreadyConfirmed: false,
+      reconciled: reconcileMode,
       condition,
       restockedSkus,
+      restockedDetails,
       unmappedSkus,
       item: items.find((i) => i.id === row.id),
     };
@@ -1414,13 +1506,16 @@ export class OrderReturnsService {
     readonly condition: ReturnConditionInput;
     readonly confirmedCount: number;
     readonly alreadyConfirmedCount: number;
+    readonly unmappedCount: number;
     readonly notFoundIds: ReadonlyArray<string>;
     readonly restockedSkus: ReadonlyArray<string>;
+    readonly restockedDetails: ReadonlyArray<{ readonly masterSku: string; readonly quantity: number }>;
     readonly unmappedSkus: ReadonlyArray<string>;
     readonly results: ReadonlyArray<{
       readonly returnId: string;
       readonly ok: boolean;
       readonly alreadyConfirmed?: boolean;
+      readonly reconciled?: boolean;
       readonly restockedSkus: ReadonlyArray<string>;
       readonly unmappedSkus: ReadonlyArray<string>;
       readonly reason?: string;
@@ -1434,8 +1529,10 @@ export class OrderReturnsService {
       condition,
       confirmedCount: 0,
       alreadyConfirmedCount: 0,
+      unmappedCount: 0,
       notFoundIds: [] as string[],
       restockedSkus: [] as string[],
+      restockedDetails: [] as Array<{ masterSku: string; quantity: number }>,
       unmappedSkus: [] as string[],
       results: [] as any[],
     };
@@ -1479,13 +1576,15 @@ export class OrderReturnsService {
 
     let confirmedCount = 0;
     let alreadyConfirmedCount = 0;
+    let unmappedCount = 0;
     const notFoundIds: string[] = [];
-    const restockedSkuSet = new Set<string>();
+    const restockedQtyBySku = new Map<string, number>();
     const unmappedSkuSet = new Set<string>();
     const results: Array<{
       returnId: string;
       ok: boolean;
       alreadyConfirmed?: boolean;
+      reconciled?: boolean;
       restockedSkus: ReadonlyArray<string>;
       unmappedSkus: ReadonlyArray<string>;
       reason?: string;
@@ -1502,17 +1601,30 @@ export class OrderReturnsService {
       });
       if (!single.ok) {
         if (single.reason === 'NOT_FOUND') notFoundIds.push(rid);
-        results.push({ returnId: rid, ok: false, restockedSkus: [], unmappedSkus: [], reason: single.reason });
+        if (single.reason === 'UNMAPPED_RETURN_SKUS' || single.reason === 'NO_RETURN_ITEMS') {
+          unmappedCount++;
+          for (const sku of single.unmappedSkus) unmappedSkuSet.add(sku);
+        }
+        results.push({ returnId: rid, ok: false, restockedSkus: [], unmappedSkus: single.unmappedSkus, reason: single.reason });
         continue;
       }
       if (single.alreadyConfirmed) alreadyConfirmedCount++;
       else confirmedCount++;
-      for (const sku of single.restockedSkus) restockedSkuSet.add(sku);
+      if (Array.isArray(single.restockedDetails) && single.restockedDetails.length > 0) {
+        for (const d of single.restockedDetails) {
+          restockedQtyBySku.set(d.masterSku, (restockedQtyBySku.get(d.masterSku) ?? 0) + Number(d.quantity || 0));
+        }
+      } else {
+        for (const sku of single.restockedSkus) {
+          restockedQtyBySku.set(sku, restockedQtyBySku.get(sku) ?? 0);
+        }
+      }
       for (const sku of single.unmappedSkus) unmappedSkuSet.add(sku);
       results.push({
         returnId: rid,
         ok: true,
         alreadyConfirmed: single.alreadyConfirmed,
+        reconciled: single.reconciled,
         restockedSkus: single.restockedSkus,
         unmappedSkus: single.unmappedSkus,
       });
@@ -1523,11 +1635,79 @@ export class OrderReturnsService {
       condition,
       confirmedCount,
       alreadyConfirmedCount,
+      unmappedCount,
       notFoundIds,
-      restockedSkus: Array.from(restockedSkuSet),
+      restockedSkus: Array.from(restockedQtyBySku.keys()),
+      restockedDetails: Array.from(restockedQtyBySku.entries()).map(([masterSku, quantity]) => ({ masterSku, quantity })),
       unmappedSkus: Array.from(unmappedSkuSet),
       results,
     };
+  }
+
+  private async countReturnRestockLedger(db: D1Database, shopId: string, orderSn: string): Promise<number> {
+    try {
+      const row = await db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM stock_movements_ledger
+           WHERE movement_type = 'RETURN_RESTOCK' AND shop_id = ? AND order_sn = ?;`
+        )
+        .bind(shopId, orderSn)
+        .first<{ cnt: number }>();
+      return Number(row?.cnt ?? 0);
+    } catch (err) {
+      if (/no such table:\s*stock_movements_ledger/i.test(String(err))) {
+        return 0;
+      }
+      throw err;
+    }
+  }
+
+  private async batchLoadReturnRestockLedger(
+    db: D1Database,
+    rows: ReadonlyArray<{ readonly shop_id: string; readonly order_sn: string }>
+  ): Promise<Map<string, { count: number; totalQty: number }>> {
+    const out = new Map<string, { count: number; totalQty: number }>();
+    const uniquePairs: Array<{ shopId: string; orderSn: string }> = [];
+    const seen = new Set<string>();
+    for (const r of rows) {
+      const key = `${r.shop_id}\0${r.order_sn}`;
+      if (!r.shop_id || !r.order_sn || seen.has(key)) continue;
+      seen.add(key);
+      uniquePairs.push({ shopId: r.shop_id, orderSn: r.order_sn });
+    }
+    if (uniquePairs.length === 0) return out;
+
+    try {
+      for (let i = 0; i < uniquePairs.length; i += 40) {
+        const chunk = uniquePairs.slice(i, i + 40);
+        const clauses = chunk.map(() => '(shop_id = ? AND order_sn = ?)').join(' OR ');
+        const binds: string[] = [];
+        for (const p of chunk) {
+          binds.push(p.shopId, p.orderSn);
+        }
+        const res = await db
+          .prepare(
+            `SELECT shop_id, order_sn, COUNT(*) AS cnt, COALESCE(SUM(delta_physical), 0) AS total_qty
+             FROM stock_movements_ledger
+             WHERE movement_type = 'RETURN_RESTOCK' AND (${clauses})
+             GROUP BY shop_id, order_sn;`
+          )
+          .bind(...binds)
+          .all<{ shop_id: string; order_sn: string; cnt: number; total_qty: number }>();
+        for (const row of res.results ?? []) {
+          out.set(`${row.shop_id}\0${row.order_sn}`, {
+            count: Number(row.cnt ?? 0),
+            totalQty: Number(row.total_qty ?? 0),
+          });
+        }
+      }
+    } catch (err) {
+      if (!/no such table:\s*stock_movements_ledger/i.test(String(err))) {
+        throw err;
+      }
+    }
+    return out;
   }
 
   private async loadShopsMap(db: D1Database): Promise<Map<string, string>> {

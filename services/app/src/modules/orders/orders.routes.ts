@@ -1113,6 +1113,17 @@ export function registerOrderRoutes(
         }
         return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Unable to batch confirm return receipts.'), 400);
       }
+      if (result.confirmedCount === 0 && result.alreadyConfirmedCount === 0 && result.notFoundIds.length === 0 && result.unmappedCount > 0) {
+        const unmappedList = result.unmappedSkus.length ? ` (${result.unmappedSkus.join(', ')})` : '';
+        return c.json(
+          createErrorResponse(
+            'UNMAPPED_RETURN_SKUS',
+            `Chưa thể cộng kho ${result.unmappedCount} đơn do SKU sàn chưa liên kết SKU kho${unmappedList}. Vui lòng liên kết SKU trong Kho hàng hoặc chọn Hàng hỏng.`,
+            { unmappedSkus: result.unmappedSkus, unmappedCount: result.unmappedCount }
+          ),
+          409
+        );
+      }
       return c.json(createSuccessResponse(result));
     } catch (err: any) {
       if (isForbiddenError(err)) {
@@ -1164,6 +1175,26 @@ export function registerOrderRoutes(
         }
         if (result.reason === 'FORBIDDEN_SHOP_SCOPE') {
           return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Return belongs to another shop scope.'), 403);
+        }
+        if (result.reason === 'UNMAPPED_RETURN_SKUS') {
+          const unmappedList = result.unmappedSkus.length ? ` (${result.unmappedSkus.join(', ')})` : '';
+          return c.json(
+            createErrorResponse(
+              'UNMAPPED_RETURN_SKUS',
+              `Chưa thể cộng kho: SKU sàn chưa liên kết SKU kho${unmappedList}. Vui lòng liên kết SKU trong Kho hàng hoặc chọn Hàng hỏng.`,
+              { unmappedSkus: result.unmappedSkus }
+            ),
+            409
+          );
+        }
+        if (result.reason === 'NO_RETURN_ITEMS') {
+          return c.json(
+            createErrorResponse(
+              'NO_RETURN_ITEMS',
+              'Đơn hoàn chưa có chi tiết SKU sản phẩm nên chưa thể cộng tồn kho.'
+            ),
+            409
+          );
         }
         return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Unable to confirm return receipt.'), 400);
       }
