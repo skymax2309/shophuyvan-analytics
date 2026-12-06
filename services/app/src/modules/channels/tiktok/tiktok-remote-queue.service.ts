@@ -21,7 +21,7 @@ import {
   validateAndNormalizeShopId,
 } from './tiktok-bridge.service.ts';
 
-export type TikTokRemoteCommandType = 'SYNC_CATALOG' | 'PUSH_STOCK' | 'VERIFY_SESSION' | 'SYNC_FINANCE' | 'SYNC_ORDERS';
+export type TikTokRemoteCommandType = 'SYNC_CATALOG' | 'PUSH_STOCK' | 'VERIFY_SESSION' | 'SYNC_FINANCE' | 'SYNC_ORDERS' | 'SYNC_RETURNS';
 export type TikTokRemoteCommandStatus =
   | 'QUEUED'
   | 'RUNNING'
@@ -73,7 +73,7 @@ export const MAX_COMMANDS_PER_SHOP = 30;
 
 const COMMAND_ID_RE = /^\d{13,16}_[a-f0-9]{8,16}$/;
 const NUMERIC_ID_RE = /^\d{1,64}$/;
-const VALID_TYPES = new Set<TikTokRemoteCommandType>(['SYNC_CATALOG', 'PUSH_STOCK', 'VERIFY_SESSION', 'SYNC_FINANCE', 'SYNC_ORDERS']);
+const VALID_TYPES = new Set<TikTokRemoteCommandType>(['SYNC_CATALOG', 'PUSH_STOCK', 'VERIFY_SESSION', 'SYNC_FINANCE', 'SYNC_ORDERS', 'SYNC_RETURNS']);
 const VALID_TERMINAL_STATUSES = new Set<TikTokRemoteCommandStatus>(['COMPLETED', 'FAILED', 'REAUTH_REQUIRED']);
 
 export class TikTokRemoteQueueError extends Error {
@@ -199,6 +199,9 @@ function sanitizeResultSummary(raw: unknown): Record<string, unknown> | null {
     'sellerReportedTotalCount',
     'hasMore',
     'unsettledLookupCount',
+    'syncedReturnsCount',
+    'hydratedOrdersCount',
+    'totalReportedCount',
   ]) {
     const val = src[key];
     if (typeof val === 'number' && Number.isFinite(val)) {
@@ -689,11 +692,11 @@ export class TikTokRemoteQueueService {
         throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'maxPages must be an integer between 1 and 10.');
       }
       cleanMaxPages = n;
-    } else if (params.type === 'SYNC_ORDERS') {
+    } else if (params.type === 'SYNC_ORDERS' || params.type === 'SYNC_RETURNS') {
       if (params.maxPages !== undefined) {
         const n = Number(params.maxPages);
         if (!Number.isInteger(n) || n < 1 || n > 5) {
-          throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'maxPages for SYNC_ORDERS must be an integer between 1 and 5.');
+          throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, `maxPages for ${params.type} must be an integer between 1 and 5.`);
         }
         cleanMaxPages = n;
       } else {
@@ -712,15 +715,16 @@ export class TikTokRemoteQueueService {
       } else {
         cleanFinanceLimit = 20;
       }
-    } else if (params.type === 'SYNC_ORDERS') {
+    } else if (params.type === 'SYNC_ORDERS' || params.type === 'SYNC_RETURNS') {
+      const cap = params.type === 'SYNC_RETURNS' ? 50 : 100;
       if (params.limit !== undefined) {
         const n = Number(params.limit);
-        if (!Number.isInteger(n) || n < 1 || n > 100) {
-          throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'limit for SYNC_ORDERS must be an integer between 1 and 100.');
+        if (!Number.isInteger(n) || n < 1 || n > cap) {
+          throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, `limit for ${params.type} must be an integer between 1 and ${cap}.`);
         }
         cleanFinanceLimit = n;
       } else {
-        cleanFinanceLimit = 20;
+        cleanFinanceLimit = params.type === 'SYNC_RETURNS' ? 40 : 20;
       }
     }
 
@@ -729,7 +733,8 @@ export class TikTokRemoteQueueService {
       params.type === 'SYNC_CATALOG' ||
       params.type === 'VERIFY_SESSION' ||
       params.type === 'SYNC_FINANCE' ||
-      params.type === 'SYNC_ORDERS'
+      params.type === 'SYNC_ORDERS' ||
+      params.type === 'SYNC_RETURNS'
     ) {
       const existing = entries.find((e) => {
         if (e.command.type !== params.type) return false;
@@ -766,7 +771,7 @@ export class TikTokRemoteQueueService {
       requestedBy: sanitizeSafeText(params.requestedBy, 'staff', 64),
       requestedFrom: sanitizeSafeText(params.requestedFrom, 'web', 48),
       ...(params.type === 'SYNC_CATALOG' ? { restart: Boolean(params.restart), ...(cleanMaxPages ? { maxPages: cleanMaxPages } : {}) } : {}),
-      ...(params.type === 'SYNC_ORDERS'
+      ...(params.type === 'SYNC_ORDERS' || params.type === 'SYNC_RETURNS'
         ? {
             ...(cleanStartOffset !== undefined ? { startOffset: cleanStartOffset } : {}),
             ...(cleanMaxPages ? { maxPages: cleanMaxPages } : {}),

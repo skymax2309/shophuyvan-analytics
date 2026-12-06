@@ -78,6 +78,7 @@ const {
   postObservedCatalogEnvelope,
   readSellerCenterFinanceViaCdp,
   readSellerCenterOrdersBounded,
+  readSellerCenterReturnsBounded,
   readSellerCenterLogisticDetailsBounded,
   readSellerCenterShippingLabelsBounded,
   pushSellerCenterStockUpdates,
@@ -922,6 +923,7 @@ export function createTikTokLocalLauncher({
   postCatalogEnvelope = postObservedCatalogEnvelope,
   readFinanceViaCdp = readSellerCenterFinanceViaCdp,
   readOrdersBounded = readSellerCenterOrdersBounded,
+  readReturnsBounded = readSellerCenterReturnsBounded,
   readLogisticDetailsBounded = readSellerCenterLogisticDetailsBounded,
   readShippingLabelsBounded = readSellerCenterShippingLabelsBounded,
   pushStockUpdates = pushSellerCenterStockUpdates,
@@ -1152,6 +1154,25 @@ export function createTikTokLocalLauncher({
     );
     if (!res.ok) {
       const err = new Error(res.json?.error?.message || `CORE_ORDERS_BATCH_FAILED_${res.status}`);
+      err.code = res.json?.error?.code || `HTTP_${res.status || 502}`;
+      err.httpStatus = res.status;
+      throw err;
+    }
+    return res.json?.data || {};
+  }
+
+  async function postReturnsBatchToCore({ shopId, commandId = undefined, records = [] }) {
+    const res = await signAndPostCollectorInternal(
+      '/api/internal/tiktok-bridge/returns-batch',
+      {
+        shopId,
+        ...(typeof commandId === 'string' && commandId.trim() ? { commandId: commandId.trim() } : {}),
+        records,
+      },
+      ordersFetcher ?? catalogFetcher ?? fetch
+    );
+    if (!res.ok) {
+      const err = new Error(res.json?.error?.message || `CORE_RETURNS_BATCH_FAILED_${res.status}`);
       err.code = res.json?.error?.code || `HTTP_${res.status || 502}`;
       err.httpStatus = res.status;
       throw err;
@@ -1874,6 +1895,56 @@ export function createTikTokLocalLauncher({
             message: `TikTok đơn hàng (${isBackfill ? `bù offset=${startOffset}` : 'mới nhất'}): ${verifiedOrdersCount} đơn đọc được (${syncedOrdersCount} mới/cập nhật, ${timelinesUpdatedCount} hành trình mới).`,
           },
         });
+      } else if (cmd.type === 'SYNC_RETURNS') {
+        const tabSession = await ensureOpenTab();
+        const maxPages = Math.min(5, Math.max(1, Number(cmd.maxPages || 2)));
+        const maxRecords = Math.min(50, Math.max(1, Number(cmd.limit || 40)));
+        let batch;
+        try {
+          batch = await readReturnsBounded({
+            cdpUrl: tabSession.cdpUrl,
+            shopId,
+            maxPages,
+            maxRecords,
+            pageDelayMs: 600,
+            ...(tabSession.targetId ? { tabId: tabSession.targetId } : {}),
+          });
+        } catch (retErr) {
+          const retErrCode = extractCatalogErrorCode(retErr);
+          if (!isBackgroundAuto && REMOTE_COMMAND_REAUTH_ERROR_CODES.has(retErrCode)) {
+            await controller.focusShopTab?.(entry, tabSession.targetId).catch(() => {});
+          }
+          throw retErr;
+        }
+        const records = Array.isArray(batch?.records) ? batch.records : [];
+        let syncedReturnsCount = 0;
+        let hydratedOrdersCount = 0;
+        for (let i = 0; i < Math.max(1, records.length); i += 50) {
+          const chunk = records.slice(i, i + 50);
+          if (records.length > 0 && chunk.length === 0) break;
+          const postData = await postReturnsBatchToCore({
+            shopId,
+            commandId: cmd.id,
+            records: chunk,
+          });
+          syncedReturnsCount += Number(postData.syncedReturnsCount ?? 0);
+          hydratedOrdersCount += Number(postData.hydratedOrdersCount ?? 0);
+          if (records.length === 0) break;
+        }
+        const totalReportedCount = Number.isFinite(Number(batch?.totalCount)) ? Number(batch.totalCount) : records.length;
+        await reportCommandCompletion({
+          shopId,
+          commandId: cmd.id,
+          status: 'COMPLETED',
+          hostLabel,
+          result: {
+            syncedReturnsCount,
+            hydratedOrdersCount,
+            totalReportedCount,
+            hasMore: Boolean(batch?.hasMore),
+            message: `TikTok trả hàng/hoàn tiền: đọc ${records.length}/${totalReportedCount} đơn (${syncedReturnsCount} cập nhật hoàn, ${hydratedOrdersCount} đơn bổ sung chi tiết SP).`,
+          },
+        });
       }
     } catch (err) {
       const errCode = extractCatalogErrorCode(err);
@@ -2350,6 +2421,111 @@ export function createTikTokLocalLauncher({
           400,
           'BRIDGE_FORBIDDEN_PROFILE_OVERRIDE',
           `Request payload field '${overrideKey}' cannot override isolated Chrome profile.`,
+          reqOrigin
+        );
+      }
+
+      if (url.pathname === '/api/local/tiktok/returns/sync') {
+        await ensureCollectorSecretLoaded().catch(() => {});
+        if (!effectiveCollectorKey) {
+          return sendError(
+            res,
+            503,
+            'CATALOG_COLLECTOR_NOT_CONFIGURED',
+            'Dedicated TikTok collector key is not configured in the local launcher host process.',
+            reqOrigin
+          );
+        }
+        const rawShopInput = body?.shopId ?? body?.shop_id;
+        let targetShopIds = [];
+        if (rawShopInput !== undefined && rawShopInput !== null && String(rawShopInput).trim() !== '' && String(rawShopInput).trim() !== 'all') {
+          try {
+            targetShopIds = [validateAndNormalizeShopId(rawShopInput)];
+          } catch (err) {
+            return sendError(res, 400, 'INVALID_SHOP_ID', err.message, reqOrigin);
+          }
+        } else {
+          targetShopIds = registry
+            .listEntries()
+            .map((e) => String(e?.shopId || '').trim())
+            .filter(Boolean)
+            .slice(0, 5);
+        }
+
+        const maxPages = Math.min(5, Math.max(1, Number.isInteger(Number(body?.maxPages)) ? Number(body.maxPages) : 2));
+        const maxRecords = Math.min(50, Math.max(1, Number.isInteger(Number(body?.maxRecords ?? body?.limit)) ? Number(body.maxRecords ?? body?.limit) : 40));
+
+        let shopsSynced = 0;
+        let syncedReturnsCount = 0;
+        let hydratedOrdersCount = 0;
+        let totalReportedCount = 0;
+        const results = [];
+
+        for (const targetShopId of targetShopIds) {
+          try {
+            const entry = registry.getEntry(targetShopId);
+            const port = Number.isInteger(entry?.cdpPort) ? entry.cdpPort : DEFAULT_BASE_CDP_PORT;
+            const cdpUrl = validateLoopbackCdpUrl(`http://127.0.0.1:${port}`);
+            const batch = await readReturnsBounded({
+              cdpUrl,
+              shopId: targetShopId,
+              maxPages,
+              maxRecords,
+              pageDelayMs: 600,
+            });
+            const records = Array.isArray(batch?.records) ? batch.records : [];
+            let shopSynced = 0;
+            let shopHydrated = 0;
+            for (let i = 0; i < Math.max(1, records.length); i += 50) {
+              const chunk = records.slice(i, i + 50);
+              if (records.length > 0 && chunk.length === 0) break;
+              const postData = await postReturnsBatchToCore({
+                shopId: targetShopId,
+                records: chunk,
+              });
+              shopSynced += Number(postData.syncedReturnsCount ?? 0);
+              shopHydrated += Number(postData.hydratedOrdersCount ?? 0);
+              if (records.length === 0) break;
+            }
+            const reported = Number.isFinite(Number(batch?.totalCount)) ? Number(batch.totalCount) : records.length;
+            shopsSynced += 1;
+            syncedReturnsCount += shopSynced;
+            hydratedOrdersCount += shopHydrated;
+            totalReportedCount += reported;
+            results.push({
+              shopId: targetShopId,
+              ok: true,
+              readCount: records.length,
+              totalReportedCount: reported,
+              syncedReturnsCount: shopSynced,
+              hydratedOrdersCount: shopHydrated,
+            });
+          } catch (shopErr) {
+            const errCode = extractCatalogErrorCode(shopErr);
+            results.push({
+              shopId: targetShopId,
+              ok: false,
+              errorCode: errCode,
+              message: sanitizeSafeErrorMessage(shopErr),
+            });
+          }
+        }
+
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            success: true,
+            data: {
+              shopsAttempted: targetShopIds.length,
+              shopsSynced,
+              syncedReturnsCount,
+              hydratedOrdersCount,
+              totalReportedCount,
+              results,
+            },
+          },
           reqOrigin
         );
       }

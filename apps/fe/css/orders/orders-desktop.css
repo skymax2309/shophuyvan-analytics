@@ -1014,8 +1014,32 @@
   font-variant-numeric: tabular-nums;
 }
 
+.shv-ret-table {
+  width: 100%;
+  table-layout: auto;
+}
+
+.shv-ret-table th,
+.shv-ret-table td {
+  padding: 8px 7px;
+  vertical-align: top;
+}
+
+.shv-ret-table th:nth-child(2),
+.shv-ret-table td:nth-child(2) {
+  min-width: 240px;
+  max-width: 310px;
+}
+
 .shv-ret-act-cell {
   text-align: right;
+  white-space: nowrap;
+  min-width: 118px;
+}
+
+.shv-ret-act-cell .btn {
+  padding: 6px 10px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -1425,7 +1449,9 @@
 .shv-ret-sku-link {
   display: inline-flex;
   align-items: center;
-  padding: 2px 7px;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 2px 8px;
   border-radius: 5px;
   font-size: 11px;
   font-weight: 600;

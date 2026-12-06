@@ -69,6 +69,14 @@ import {
   OrderLogisticsTimelineService,
 } from '../../orders/order-logistics-timeline.service.ts';
 import { invalidateOrderReadCache } from '../../orders/order-read-cache.util.ts';
+import {
+  TIKTOK_REVERSE_BATCH_CAP,
+  parseSellerCenterReturnsPage,
+  sanitizeHttpsImageUrl,
+  type NormalizedTikTokReturnRecord,
+} from './tiktok-seller-returns-readmodel.ts';
+import { hydrateReturnOrderIntoOrderCore } from '../../orders/order-returns-core-enricher.ts';
+import { OrderReturnsService, classifyReturnType } from '../../orders/order-returns.service.ts';
 import { TikTokRemoteQueueService } from './tiktok-remote-queue.service.ts';
 import {
   getTikTokReconciliationSummary,
@@ -1381,12 +1389,13 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
         rawType !== 'SYNC_CATALOG' &&
         rawType !== 'VERIFY_SESSION' &&
         rawType !== 'SYNC_FINANCE' &&
-        rawType !== 'SYNC_ORDERS'
+        rawType !== 'SYNC_ORDERS' &&
+        rawType !== 'SYNC_RETURNS'
       ) {
         return c.json(
           createErrorResponse(
             'INVALID_COMMAND_TYPE',
-            'Command type must be SYNC_CATALOG, VERIFY_SESSION, SYNC_FINANCE, or SYNC_ORDERS.'
+            'Command type must be SYNC_CATALOG, VERIFY_SESSION, SYNC_FINANCE, SYNC_ORDERS, or SYNC_RETURNS.'
           ),
           400
         );
@@ -2883,6 +2892,164 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
         timestampMs: now,
         results,
       }));
+    } catch (err: any) {
+      return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err?.message ?? 'Internal error'), 500);
+    }
+  });
+
+  // POST /returns-batch - authenticated Seller Center returns batch -> Order Core + Return Core unification
+  routes.post('/returns-batch', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const auth = await authenticateCatalogCollectorJson(c, 512 * 1024, 'tts_ret_col_nonce_', 'TIKTOK_RETURNS_COLLECTOR_SYNC');
+      if (!auth.ok) return auth.response;
+
+      const { body, now } = auth;
+      const cleanShopId = body.shopId as string;
+      const db = c.env.DB;
+      const commandId = typeof body.commandId === 'string' ? body.commandId.trim() : '';
+
+      if (commandId) {
+        const activeCmd = await remoteQueue.getCommand(db, cleanShopId, commandId, now).catch((err: any) => {
+          if (err?.code === 'INVALID_COMMAND_ID') return null;
+          throw err;
+        });
+        if (!activeCmd || activeCmd.type !== 'SYNC_RETURNS' || activeCmd.status !== 'RUNNING') {
+          return c.json(
+            createErrorResponse('COMMAND_NOT_RUNNING', `Command '${commandId}' is not an active RUNNING SYNC_RETURNS command.`),
+            409
+          );
+        }
+      }
+
+      let normalizedRecords: NormalizedTikTokReturnRecord[] = [];
+      if (body.rawPage !== undefined) {
+        let parsedPage;
+        try {
+          parsedPage = parseSellerCenterReturnsPage(body.rawPage);
+        } catch (parseErr: any) {
+          return c.json(
+            createErrorResponse('INVALID_SELLER_RETURNS_PAGE', parseErr?.message || 'Invalid TikTok reverse orders payload.'),
+            400
+          );
+        }
+        normalizedRecords = [...parsedPage.records];
+      } else if (Array.isArray(body.records)) {
+        if (body.records.length > TIKTOK_REVERSE_BATCH_CAP) {
+          return c.json(
+            createErrorResponse('BATCH_SIZE_EXCEEDED', `TikTok returns batch cannot exceed ${TIKTOK_REVERSE_BATCH_CAP} records.`),
+            400
+          );
+        }
+        normalizedRecords = body.records.map((r: any): NormalizedTikTokReturnRecord => ({
+          returnId: String(r?.returnId ?? '').trim().slice(0, 128),
+          orderSn: String(r?.orderSn ?? '').trim().slice(0, 128),
+          reverseType: Number.isFinite(Number(r?.reverseType)) ? Number(r.reverseType) : null,
+          requestTypeText: typeof r?.requestTypeText === 'string' ? r.requestTypeText.trim().slice(0, 128) || null : null,
+          returnType:
+            r?.returnType === 'FAILED_DELIVERY' || r?.returnType === 'LOST' ? r.returnType : 'RETURN_REFUND',
+          canonicalRawStatus:
+            r?.canonicalRawStatus === 'CANCELLED' || r?.canonicalRawStatus === 'REVERSE_COMPLETE'
+              ? r.canonicalRawStatus
+              : 'REVERSE_APPROVED',
+          displayStatusText: typeof r?.displayStatusText === 'string' ? r.displayStatusText.trim().slice(0, 160) || null : null,
+          refundAmountVnd: Number.isFinite(Number(r?.refundAmountVnd)) && Number(r.refundAmountVnd) > 0
+            ? Math.round(Number(r.refundAmountVnd))
+            : 0,
+          paidAmountVnd: Number.isFinite(Number(r?.paidAmountVnd)) && Number(r.paidAmountVnd) > 0
+            ? Math.round(Number(r.paidAmountVnd))
+            : 0,
+          trackingNumber: typeof r?.trackingNumber === 'string' && r.trackingNumber.trim() ? r.trackingNumber.trim().slice(0, 128) : null,
+          reason: typeof r?.reason === 'string' && r.reason.trim() ? r.reason.trim().slice(0, 300) : null,
+          subReason: typeof r?.subReason === 'string' && r.subReason.trim() ? r.subReason.trim().slice(0, 300) : null,
+          buyerRemark: typeof r?.buyerRemark === 'string' && r.buyerRemark.trim() ? r.buyerRemark.trim().slice(0, 300) : null,
+          createdAtMs: Number.isFinite(Number(r?.createdAtMs)) && Number(r.createdAtMs) > 0 ? Math.trunc(Number(r.createdAtMs)) : now,
+          updatedAtMs: Number.isFinite(Number(r?.updatedAtMs)) && Number(r.updatedAtMs) > 0 ? Math.trunc(Number(r.updatedAtMs)) : now,
+          items: Array.isArray(r?.items)
+            ? r.items.slice(0, 25).map((it: any) => ({
+                sku: String(it?.sku ?? '').trim() || 'TIKTOK-SKU',
+                marketplaceVariantId: typeof it?.marketplaceVariantId === 'string' && it.marketplaceVariantId.trim() ? it.marketplaceVariantId.trim() : null,
+                itemName: String(it?.itemName ?? 'Sản phẩm TikTok Shop').trim() || 'Sản phẩm TikTok Shop',
+                variantName: typeof it?.variantName === 'string' && it.variantName.trim() ? it.variantName.trim() : null,
+                quantity: Number.isFinite(Number(it?.quantity)) && Number(it.quantity) > 0 ? Math.trunc(Number(it.quantity)) : 1,
+                priceVnd: Number.isFinite(Number(it?.priceVnd)) && Number(it.priceVnd) > 0 ? Math.round(Number(it.priceVnd)) : 0,
+                imageUrl: sanitizeHttpsImageUrl(it?.imageUrl),
+              }))
+            : [],
+        }));
+      } else {
+        return c.json(
+          createErrorResponse('INVALID_SELLER_RETURNS_PAGE', 'Either rawPage or records array is required.'),
+          400
+        );
+      }
+
+      const returnsSvc = new OrderReturnsService();
+      let syncedReturnsCount = 0;
+      let hydratedOrdersCount = 0;
+
+      for (const rec of normalizedRecords) {
+        if (!rec.orderSn || !rec.returnId) continue;
+
+        if (rec.items.length > 0 || rec.paidAmountVnd > 0 || rec.refundAmountVnd > 0) {
+          const hydrated = await hydrateReturnOrderIntoOrderCore(db, {
+            channel: 'tiktok',
+            shopId: cleanShopId,
+            orderSn: rec.orderSn,
+            status: rec.returnType === 'FAILED_DELIVERY' ? 'FAILED_DELIVERY' : 'RETURNED',
+            totalAmount: rec.paidAmountVnd || rec.refundAmountVnd,
+            buyerName: null,
+            trackingNumber: rec.trackingNumber,
+            shippingCarrier: null,
+            paymentMethod: null,
+            createdAtMs: rec.createdAtMs || now,
+            updatedAtMs: rec.updatedAtMs || now,
+            items: rec.items.map((it) => ({
+              sku: it.sku,
+              marketplaceVariantId: it.marketplaceVariantId,
+              itemName: it.variantName && !it.itemName.includes(it.variantName) ? `${it.itemName} (${it.variantName})` : it.itemName,
+              quantity: it.quantity,
+              price: it.priceVnd,
+              imageUrl: it.imageUrl,
+            })),
+          });
+          if (hydrated.hydratedItems > 0 || hydrated.orderCreated) {
+            hydratedOrdersCount++;
+          }
+        }
+
+        const reasonParts = [rec.reason, rec.subReason, rec.buyerRemark].filter(Boolean);
+        const combinedReason = reasonParts.length > 0 ? reasonParts.join(' — ') : rec.requestTypeText;
+        const up = await returnsSvc.upsertMarketplaceReturn(db, {
+          returnId: rec.returnId,
+          orderSn: rec.orderSn,
+          shopId: cleanShopId,
+          channel: 'tiktok',
+          returnType: classifyReturnType(rec.canonicalRawStatus, rec.returnType),
+          rawStatus: rec.canonicalRawStatus,
+          trackingNumber: rec.trackingNumber,
+          reason: combinedReason,
+          refundAmount: rec.refundAmountVnd,
+          eventTs: rec.updatedAtMs || rec.createdAtMs || now,
+        });
+        if (up.changed) syncedReturnsCount++;
+      }
+
+      if (syncedReturnsCount > 0 || hydratedOrdersCount > 0) {
+        invalidateOrderReadCache(db, cleanShopId);
+      }
+
+      return c.json(
+        createSuccessResponse({
+          ok: true,
+          shopId: cleanShopId,
+          ...(commandId ? { commandId } : {}),
+          syncedReturnsCount,
+          hydratedOrdersCount,
+          totalReceived: normalizedRecords.length,
+          timestampMs: now,
+        })
+      );
     } catch (err: any) {
       return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err?.message ?? 'Internal error'), 500);
     }

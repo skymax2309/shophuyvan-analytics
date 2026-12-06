@@ -1,0 +1,18 @@
+{
+    "schema":  "shv-work-scope/v1",
+    "workId":  "SHV-R39-R2-TIKTOK-RETURNS-CORE-BRIDGE-20261206",
+    "scope":  "analytics",
+    "baseCommit":  "a8c03225fc89e86396bc1455ce4af4f4dbf17141",
+    "allowedPaths":  [
+                         "services/app/src/modules/channels/tiktok/tiktok-seller-returns-readmodel.ts",
+                         "services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs",
+                         "services/app/src/modules/channels/tiktok/tiktok-remote-queue.service.ts",
+                         "services/app/src/modules/channels/tiktok/tiktok-bridge.routes.ts",
+                         "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
+                         "services/app/src/modules/orders/order-returns.service.ts",
+                         "apps/fe/js/orders/order-returns-manager.js",
+                         "apps/fe/css/orders/orders-desktop.css",
+                         "tests/unit/r39-r2-tiktok-returns-bridge.test.ts",
+                         "governance/work-scopes/SHV-R39-R2-TIKTOK-RETURNS-CORE-BRIDGE-20261206.json"
+                     ]
+}

@@ -18,6 +18,10 @@ import {
   resolveVerifiedSellerCenterOmsStatus, buildSellerCenterEndpointAttestation, maskSellerCenterIdentity,
   parseSellerCenterFinanceOrderList, parseSellerCenterFinanceTransactionDetail, parseSellerCenterBuyerPayment,
 } from './tiktok-seller-private-readmodel.ts';
+import {
+  TIKTOK_SELLER_REVERSE_LIST,
+  parseSellerCenterReturnsPage,
+} from './tiktok-seller-returns-readmodel.ts';
 
 const ORIGIN = 'seller-vn.tiktok.com';
 const ORDER_PAGE = 'https://' + ORIGIN + '/order?tab=all&shop_region=VN';
@@ -2692,6 +2696,209 @@ export async function buildFreshSellerCenterAttestation({
     return { verified: false, reason: code };
   } finally {
     tab.close();
+  }
+}
+
+export async function readReturnsViaAuthorizedSession(request, {
+  shopId = null,
+  maxPages = 2,
+  count = 20,
+  maxRecords = 40,
+  pageDelayMs = 600,
+  sleepFn = pause,
+} = {}) {
+  if (typeof request !== 'function') throw Error('RETURNS_ENDPOINT_OPTIONS_INVALID');
+  const boundedPages = Math.min(5, Math.max(1, Number.isInteger(Number(maxPages)) ? Math.trunc(Number(maxPages)) : 2));
+  const boundedCount = Math.min(50, Math.max(1, Number.isInteger(Number(count)) ? Math.trunc(Number(count)) : 20));
+  const boundedMaxRecords = Math.min(50, Math.max(1, Number.isInteger(Number(maxRecords)) ? Math.trunc(Number(maxRecords)) : 40));
+  const boundedDelayMs = Math.min(5000, Math.max(0, Number.isFinite(Number(pageDelayMs)) ? Math.trunc(Number(pageDelayMs)) : 600));
+
+  const readJson = async (reqPath, method, headers, body) => {
+    let r;
+    try {
+      r = await request({ path: reqPath, method, ...(headers ? { headers } : {}), ...(body !== undefined ? { body } : {}) });
+    } catch {
+      throw Error('RETURNS_ENDPOINT_UNAVAILABLE');
+    }
+    if (r?.status === 401 || r?.status === 403) throw Error('SESSION_EXPIRED');
+    if (r?.status === 429) throw Error('RETURNS_ENDPOINT_RATE_LIMITED');
+    if (r?.status === 408 || r?.status === 504 || r?.timeout === true) throw Error('RETURNS_ENDPOINT_TIMEOUT');
+    if (r?.status !== 200 || r?.origin !== 'https://' + ORIGIN || r?.path !== reqPath) {
+      throw Error('RETURNS_ENDPOINT_REJECTED');
+    }
+    return r.data;
+  };
+
+  const registryPayload = await readJson(TIKTOK_SELLER_REGISTRY, 'POST', { 'Content-Type': 'application/json' }, '{}');
+  if (typeof registryPayload?.code === 'number' && registryPayload.code !== 0) throw Error('SESSION_EXPIRED');
+  const sellers = parseSellerCenterSellerRegistry(registryPayload);
+  const cleanExpected = shopId !== null && shopId !== undefined ? String(shopId).trim() : '';
+  const vnSellers = sellers.filter((s) => s.region === 'VN' && s.isVisible !== false);
+  let identity = null;
+  if (cleanExpected) {
+    identity = vnSellers.find((s) => s.sellerId === cleanExpected) ?? null;
+    if (!identity) {
+      const otherVn = vnSellers[0] ?? sellers.find((s) => s.region === 'VN') ?? null;
+      if (otherVn) {
+        const err = Error('SHOP_IDENTITY_MISMATCH');
+        err.expectedShopId = cleanExpected;
+        err.observedSellerId = otherVn.sellerId;
+        err.observedShopIdMasked = maskSellerCenterIdentity(otherVn);
+        throw err;
+      }
+      throw Error('SELLER_IDENTITY_NOT_VERIFIED');
+    }
+  } else {
+    if (vnSellers.length !== 1) throw Error('SELLER_IDENTITY_NOT_VERIFIED');
+    identity = vnSellers[0];
+  }
+
+  const seenReturnIds = new Set();
+  const collectedRecords = [];
+  let pagesFetched = 0;
+  let totalCount = 0;
+  let hasMore = false;
+  let offset = 0;
+
+  while (pagesFetched < boundedPages && collectedRecords.length < boundedMaxRecords) {
+    if (pagesFetched > 0 && boundedDelayMs > 0) await sleepFn(boundedDelayMs);
+    const qs = new URLSearchParams({
+      aid: '4068',
+      locale: 'vi-VN',
+      language: 'vi-VN',
+      oec_seller_id: identity.sellerId,
+      seller_id: identity.sellerId,
+    });
+    const listPath = TIKTOK_SELLER_REVERSE_LIST + '?' + qs.toString();
+    const reqBody = {
+      search_condition: {
+        tab: { str_value_list: ['100'] },
+        order_sort_comp: { str_value_list: ['OrderSort_UPADTE_TIME_DESC'] },
+      },
+      pagination_type: 0,
+      offset,
+      count: boundedCount,
+      component_version: 'hit_ui_opt',
+    };
+    let rawPage;
+    try {
+      rawPage = await readJson(listPath, 'POST', { 'Content-Type': 'application/json' }, JSON.stringify(reqBody));
+    } catch (err) {
+      if (err && !err.observedSellerId) err.observedSellerId = identity.sellerId;
+      throw err;
+    }
+    if (typeof rawPage?.code === 'number' && rawPage.code !== 0) {
+      const err = Error('SESSION_EXPIRED');
+      err.observedSellerId = identity.sellerId;
+      throw err;
+    }
+
+    const parsed = parseSellerCenterReturnsPage(rawPage);
+    pagesFetched += 1;
+    totalCount = parsed.totalCount;
+    const rawCardCount = Array.isArray(rawPage?.data?.cards) ? rawPage.data.cards.length : parsed.records.length;
+    offset += rawCardCount;
+    hasMore = Boolean(parsed.nextCursor) || (rawCardCount > 0 && offset < totalCount);
+
+    for (const rec of parsed.records) {
+      if (!rec.returnId || seenReturnIds.has(rec.returnId)) continue;
+      seenReturnIds.add(rec.returnId);
+      collectedRecords.push(rec);
+      if (collectedRecords.length >= boundedMaxRecords) break;
+    }
+
+    if (!hasMore || rawCardCount === 0 || offset >= totalCount) {
+      break;
+    }
+  }
+
+  return {
+    identity,
+    pagesFetched,
+    totalCount: Math.max(totalCount, collectedRecords.length),
+    hasMore: hasMore && offset < totalCount,
+    records: collectedRecords,
+  };
+}
+
+export async function readSellerCenterReturnsBounded({
+  cdpUrl,
+  shopId = null,
+  maxPages = 2,
+  count = 20,
+  maxRecords = 40,
+  pageDelayMs = 600,
+  timeoutMs = 30000,
+  tabId = null,
+} = {}) {
+  const base = validateLoopbackCdpUrl(cdpUrl);
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 7000 || timeoutMs > 60000) throw Error('CDP_TIMEOUT_INVALID');
+
+  const existingTargets = await metadata(base, '/json/list').catch(() => []);
+  const existingTab = trySelectExistingAuthorizedSellerTab(existingTargets, { tabId, preferredKind: 'orders' });
+  if (existingTab) {
+    const tab = await attach(checkedCdpSocket(base, existingTab.webSocketDebuggerUrl), timeoutMs + 3000);
+    try {
+      const request = await createIsolatedWorldSameOriginRequester(tab, timeoutMs, 'omihub-returns-read');
+      const batch = await readReturnsViaAuthorizedSession(request, {
+        shopId,
+        maxPages,
+        count,
+        maxRecords,
+        pageDelayMs,
+      });
+      return { ...batch, transport: 'ENDPOINT_FIRST' };
+    } finally {
+      tab.close();
+    }
+  }
+
+  let browser, tab, targetId = null;
+  try {
+    const version = await metadata(base, '/json/version');
+    browser = await attach(checkedCdpSocket(base, version.webSocketDebuggerUrl));
+    ({ targetId } = await browser.send('Target.createTarget', {
+      url: 'https://' + ORIGIN + '/order/return?tab=100&shop_region=VN',
+      background: true,
+    }));
+    if (!targetId) throw Error('CDP_TARGET_MISSING');
+    let page = null;
+    for (let i = 0; i < 20; i++) {
+      page = (await metadata(base, '/json/list')).find((p) => p.id === targetId);
+      if (page?.webSocketDebuggerUrl) break;
+      await pause(150);
+    }
+    if (!page?.webSocketDebuggerUrl) throw Error('CDP_PAGE_MISSING');
+    tab = await attach(checkedCdpSocket(base, page.webSocketDebuggerUrl));
+    await tab.send('Page.enable');
+    await tab.send('Runtime.enable');
+    const deadline = Date.now() + Math.min(12000, timeoutMs);
+    while (Date.now() < deadline) {
+      const probe = await probeTabChallenge(tab);
+      const blocked = detectSellerChallengeOrLoginRedirect(probe);
+      if (blocked) throw Error(blocked);
+      const ready = await tab.send('Runtime.evaluate', {
+        expression: `({ origin: location.origin, ready: document.readyState })`,
+        returnByValue: true,
+      }).then((r) => r?.result?.value).catch(() => null);
+      if (ready?.origin === 'https://' + ORIGIN && ready?.ready !== 'loading') break;
+      await pause(250);
+    }
+    const request = await createIsolatedWorldSameOriginRequester(tab, timeoutMs, 'omihub-returns-read');
+    const batch = await readReturnsViaAuthorizedSession(request, {
+      shopId,
+      maxPages,
+      count,
+      maxRecords,
+      pageDelayMs,
+    });
+    return { ...batch, transport: 'BACKGROUND_TAB_ENDPOINT' };
+  } finally {
+    if (targetId && browser) {
+      try { await browser.send('Target.closeTarget', { targetId }); } catch {}
+    }
+    tab?.close();
+    browser?.close();
   }
 }
 
