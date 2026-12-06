@@ -471,7 +471,7 @@
           '<td>' +
             '<div class="shv-ret-ch-wrap">' + channelBadgeHtml(row.channel) + '</div>' +
             '<div class="shv-ret-shop-name">' + esc(row.shop_name) + '</div>' +
-            '<div class="shv-ret-time">' + esc(formatTimeVn(row.updated_at || row.created_at)) + '</div>' +
+            '<div class="shv-ret-time">' + esc(formatTimeVn(row.updated_at || row.created_at) || 'Chưa rõ ngày sàn') + '</div>' +
           '</td>' +
           '<td class="shv-ret-act-cell">' + actionHtml + '</td>' +
         '</tr>'
@@ -530,7 +530,7 @@
         '<div class="shv-ret-mob-card' + (checked ? ' is-selected' : '') + '">' +
           '<div class="shv-ret-mob-head">' +
             '<div class="shv-ret-mob-head-left">' + cbHtml + channelBadgeHtml(row.channel) + ' <strong class="shv-ret-mob-shop">' + esc(row.shop_name) + '</strong></div>' +
-            '<span class="shv-ret-mob-time">' + esc(formatTimeVn(row.updated_at || row.created_at)) + '</span>' +
+            '<span class="shv-ret-mob-time">' + esc(formatTimeVn(row.updated_at || row.created_at) || 'Chưa rõ ngày sàn') + '</span>' +
           '</div>' +
           '<div class="shv-ret-mob-codes">' +
             '<span class="shv-ret-mob-sn">#' + esc(row.order_sn) + '</span> ' + copyChipHtml(row.order_sn, 'mã đơn') +

@@ -192,7 +192,10 @@ export class OrderReturnsService {
       readonly trackingNumber?: string | null;
       readonly reason?: string | null;
       readonly refundAmount?: number;
-      readonly eventTs?: number;
+      readonly createdAtTs?: number | null;
+      readonly eventTs?: number | null;
+      readonly authoritativeEventTs?: boolean;
+      readonly repairTimestamps?: boolean;
       readonly insertOnly?: boolean;
     }
   ): Promise<{ readonly id: string; readonly changed: boolean }> {
@@ -206,9 +209,16 @@ export class OrderReturnsService {
     const rawStat = String(params.rawStatus || '').trim();
     const returnType = params.returnType ?? classifyReturnType(rawStat);
     const returnStatus = params.returnStatus ?? mapMarketplaceReturnToStatus(rawStat);
-    const tsNow = Number.isFinite(Number(params.eventTs)) && Number(params.eventTs) > 0
-      ? Math.trunc(Number(params.eventTs))
-      : Date.now();
+    const validEventTs =
+      Number.isFinite(Number(params.eventTs)) && Number(params.eventTs) > 0
+        ? Math.trunc(Number(params.eventTs))
+        : 0;
+    const validCreatedTs =
+      Number.isFinite(Number(params.createdAtTs)) && Number(params.createdAtTs) > 0
+        ? Math.trunc(Number(params.createdAtTs))
+        : validEventTs;
+    const isAuthoritative = params.authoritativeEventTs === true ? 1 : 0;
+    const isRepair = params.repairTimestamps === true ? 1 : 0;
 
     const deterministicId =
       params.id?.trim() ||
@@ -251,8 +261,8 @@ export class OrderReturnsService {
           trackingClean,
           reasonClean,
           refundNum,
-          tsNow,
-          tsNow
+          validCreatedTs,
+          validEventTs
         )
         .run();
       return { id: deterministicId, changed: Number((res as any)?.meta?.changes ?? 0) > 0 };
@@ -283,7 +293,22 @@ export class OrderReturnsService {
              WHEN excluded.refund_amount > 0 THEN excluded.refund_amount
              ELSE return_orders.refund_amount
            END,
-           updated_at = MAX(return_orders.updated_at, excluded.updated_at);`
+           created_at = CASE
+             WHEN ? = 1 AND ? > 0 THEN ?
+             WHEN ? = 1 AND ? > 0 AND (return_orders.created_at <= 0 OR ? < return_orders.created_at) THEN ?
+             WHEN return_orders.created_at <= 0 AND ? > 0 THEN ?
+             ELSE return_orders.created_at
+           END,
+           updated_at = CASE
+             WHEN ? = 1 AND ? > 0 THEN ?
+             WHEN ? = 1 AND ? > 0 THEN CASE
+               WHEN return_orders.return_status IN ('RECEIVED', 'RESTOCKED') OR return_orders.restocked = 1
+                 THEN CASE WHEN return_orders.updated_at > 0 THEN return_orders.updated_at ELSE ? END
+               ELSE ?
+             END
+             WHEN ? > 0 THEN MAX(return_orders.updated_at, ?)
+             ELSE return_orders.updated_at
+           END;`
       )
       .bind(
         deterministicId,
@@ -295,8 +320,26 @@ export class OrderReturnsService {
         trackingClean,
         reasonClean,
         refundNum,
-        tsNow,
-        tsNow
+        validCreatedTs,
+        validEventTs,
+        isRepair,
+        validCreatedTs,
+        validCreatedTs,
+        isAuthoritative,
+        validCreatedTs,
+        validCreatedTs,
+        validCreatedTs,
+        validCreatedTs,
+        validCreatedTs,
+        isRepair,
+        validEventTs,
+        validEventTs,
+        isAuthoritative,
+        validEventTs,
+        validEventTs,
+        validEventTs,
+        validEventTs,
+        validEventTs
       )
       .run();
 
@@ -396,7 +439,7 @@ export class OrderReturnsService {
         rawStatus,
         trackingNumber: ord?.tracking_number ?? null,
         refundAmount: Number(ord?.total_amount ?? 0),
-        eventTs: parsed.eventTs ?? (Number(row.event_ts) || Number(row.created_at) || nowMs),
+        eventTs: parsed.eventTs ?? (Number(row.event_ts) || 0),
       });
       if (up.changed) upsertedFromLedger++;
     }
@@ -420,7 +463,7 @@ export class OrderReturnsService {
     for (const sId of targetShopIds) {
       const ordRes = await db
         .prepare(
-          `SELECT order_sn, shop_id, channel, status, tracking_number, total_amount, updated_at
+          `SELECT order_sn, shop_id, channel, status, tracking_number, total_amount, created_at, updated_at
            FROM orders
            WHERE shop_id = ? AND created_at >= ?
              AND status IN ('RETURNED','TO_RETURN','REVERSE_ORDER','REVERSE_REQUEST','REVERSE_APPROVED','REFUNDED','FAILED_DELIVERY','DELIVERY_FAILED','LOST_BY_3PL','DAMAGED_BY_3PL')
@@ -435,6 +478,7 @@ export class OrderReturnsService {
           status: string;
           tracking_number: string | null;
           total_amount: number;
+          created_at: number;
           updated_at: number;
         }>();
 
@@ -469,7 +513,8 @@ export class OrderReturnsService {
           returnStatus,
           trackingNumber: ord.tracking_number,
           refundAmount: Number(ord.total_amount ?? 0),
-          eventTs: Number(ord.updated_at || nowMs),
+          createdAtTs: Number(ord.created_at || 0),
+          eventTs: Number(ord.updated_at || ord.created_at || 0),
           insertOnly: true,
         });
         if (up.changed) {
@@ -482,7 +527,7 @@ export class OrderReturnsService {
         const finRes = await db
           .prepare(
             `SELECT f.order_sn, f.shop_id, f.channel, f.source_refund_vnd, f.updated_at,
-                    o.tracking_number, o.total_amount
+                    o.tracking_number, o.total_amount, o.created_at AS order_created_at
                FROM order_financials f
                LEFT JOIN orders o ON o.shop_id = f.shop_id AND o.order_sn = f.order_sn
               WHERE f.shop_id = ? AND ABS(COALESCE(f.source_refund_vnd, 0)) > 0
@@ -498,6 +543,7 @@ export class OrderReturnsService {
             updated_at: number;
             tracking_number: string | null;
             total_amount: number | null;
+            order_created_at: number | null;
           }>();
         const finRows = finRes.results ?? [];
         const finCandidateSns = finRows
@@ -526,7 +572,8 @@ export class OrderReturnsService {
             returnStatus: 'SHIPPER_RETURNED',
             trackingNumber: fin.tracking_number ?? null,
             refundAmount: refundVnd,
-            eventTs: Number(fin.updated_at || nowMs),
+            createdAtTs: Number(fin.order_created_at || fin.updated_at || 0),
+            eventTs: Number(fin.updated_at || fin.order_created_at || 0),
             insertOnly: true,
           });
           if (up.changed) {
@@ -616,6 +663,7 @@ export class OrderReturnsService {
               const sn = String(item.orderSn || '').trim();
               if (sn) byOrderSn.set(sn, item);
               const reasonCombined = normalizeReturnReasonVi(item.reason ?? null, item.textReason ?? null);
+              const authEventTs = Number(item.updateTimeMs ?? item.createTimeMs ?? 0) || null;
               const up = await this.upsertMarketplaceReturn(db, {
                 returnId: String(item.returnSn || '').trim(),
                 orderSn: sn,
@@ -626,7 +674,9 @@ export class OrderReturnsService {
                 trackingNumber: item.trackingNumber ?? null,
                 reason: reasonCombined ?? item.reason ?? null,
                 refundAmount: Number(item.refundAmount ?? 0),
-                eventTs: Number(item.updateTimeMs ?? item.createTimeMs ?? nowMs),
+                createdAtTs: Number(item.createTimeMs ?? 0) || null,
+                eventTs: authEventTs,
+                authoritativeEventTs: Boolean(authEventTs),
               });
               if (up.changed) upsertedLive++;
             }
@@ -639,8 +689,10 @@ export class OrderReturnsService {
             polledByOrderSn: byOrderSn,
           });
         } else if (ch === 'lazada' && typeof connector?.fetchReverseOrders === 'function') {
+          const lookbackWindowMs = 45 * 24 * 3600 * 1000;
+          const cutoffMs = nowMs - lookbackWindowMs;
           const retRes = await connector.fetchReverseOrders(authCtx, {
-            lookbackWindowMs: 14 * 24 * 3600 * 1000,
+            lookbackWindowMs,
             pageSize: 30,
             maxPages: 2,
             nowMs,
@@ -649,9 +701,52 @@ export class OrderReturnsService {
           if (!retRes?.ok) {
             errors.push(`${shop.shop_name}: ${retRes?.errorMessage || retRes?.errorCode || 'Lazada poll lỗi'}`);
           } else {
-            for (const item of retRes.items ?? []) {
+            const rawPolledItems: any[] = retRes.items ?? [];
+            const needsTsResolveSns = rawPolledItems
+              .filter((item) => !item.updateTimeMs && !item.createTimeMs && !item.tradeOrderCreateTimeMs)
+              .map((item) => String(item.orderSn || '').trim())
+              .filter(Boolean);
+            let resolvedMetaBySn = new Map<string, any>();
+            if (
+              needsTsResolveSns.length > 0 &&
+              typeof connector?.fetchOrdersItemsBatchForHydration === 'function'
+            ) {
+              try {
+                const tsBatch = await connector.fetchOrdersItemsBatchForHydration(authCtx, needsTsResolveSns, {
+                  detailFetchLimit: 0,
+                });
+                if (tsBatch?.orderMetaByOrderId instanceof Map) {
+                  resolvedMetaBySn = tsBatch.orderMetaByOrderId;
+                }
+              } catch {
+                // Keep fail-soft if timestamp backfill batch call errors
+              }
+            }
+
+            for (const item of rawPolledItems) {
               const sn = String(item.orderSn || '').trim();
-              if (sn) byOrderSn.set(sn, item);
+              const resolvedMeta = sn ? resolvedMetaBySn.get(sn) : undefined;
+              const resolvedCreatedMs =
+                Number(item.createTimeMs ?? item.tradeOrderCreateTimeMs ?? resolvedMeta?.createdAtMs ?? 0) || null;
+              const resolvedEventMs =
+                Number(
+                  item.updateTimeMs ??
+                    item.createTimeMs ??
+                    item.tradeOrderCreateTimeMs ??
+                    resolvedMeta?.updatedAtMs ??
+                    resolvedMeta?.createdAtMs ??
+                    0
+                ) || null;
+              if (resolvedEventMs !== null && resolvedEventMs < cutoffMs) {
+                continue;
+              }
+              if (sn) {
+                byOrderSn.set(sn, {
+                  ...item,
+                  createTimeMs: item.createTimeMs ?? resolvedCreatedMs,
+                  updateTimeMs: item.updateTimeMs ?? resolvedEventMs,
+                });
+              }
               const up = await this.upsertMarketplaceReturn(db, {
                 returnId: String(item.reverseOrderId || '').trim(),
                 orderSn: sn,
@@ -662,7 +757,9 @@ export class OrderReturnsService {
                 trackingNumber: item.trackingNumber ?? null,
                 reason: item.reasonText ?? null,
                 refundAmount: Number(item.refundAmount ?? 0),
-                eventTs: Number(item.updateTimeMs ?? item.createTimeMs ?? nowMs),
+                createdAtTs: resolvedCreatedMs,
+                eventTs: resolvedEventMs,
+                authoritativeEventTs: Boolean(resolvedEventMs),
               });
               if (up.changed) upsertedLive++;
             }
@@ -844,8 +941,8 @@ export class OrderReturnsService {
           trackingNumber: resolvedTracking,
           shippingCarrier: resolvedCarrier,
           paymentMethod: meta?.paymentMethod ?? null,
-          createdAtMs: meta?.createdAtMs ?? polled?.createTimeMs ?? null,
-          updatedAtMs: meta?.updatedAtMs ?? polled?.updateTimeMs ?? null,
+          createdAtMs: meta?.createdAtMs ?? polled?.createTimeMs ?? polled?.tradeOrderCreateTimeMs ?? null,
+          updatedAtMs: meta?.updatedAtMs ?? polled?.updateTimeMs ?? polled?.createTimeMs ?? null,
           items: normalizedItems,
         });
         if (hy.hydratedItems > 0 || hy.orderCreated) hydratedCount++;
@@ -1666,8 +1763,8 @@ export class OrderReturnsService {
   private async batchLoadReturnRestockLedger(
     db: D1Database,
     rows: ReadonlyArray<{ readonly shop_id: string; readonly order_sn: string }>
-  ): Promise<Map<string, { count: number; totalQty: number }>> {
-    const out = new Map<string, { count: number; totalQty: number }>();
+  ): Promise<Map<string, { count: number; totalQty: number; lastTs: number }>> {
+    const out = new Map<string, { count: number; totalQty: number; lastTs: number }>();
     const uniquePairs: Array<{ shopId: string; orderSn: string }> = [];
     const seen = new Set<string>();
     for (const r of rows) {
@@ -1688,17 +1785,18 @@ export class OrderReturnsService {
         }
         const res = await db
           .prepare(
-            `SELECT shop_id, order_sn, COUNT(*) AS cnt, COALESCE(SUM(delta_physical), 0) AS total_qty
+            `SELECT shop_id, order_sn, COUNT(*) AS cnt, COALESCE(SUM(delta_physical), 0) AS total_qty, COALESCE(MAX(created_at), 0) AS last_ts
              FROM stock_movements_ledger
              WHERE movement_type = 'RETURN_RESTOCK' AND (${clauses})
              GROUP BY shop_id, order_sn;`
           )
           .bind(...binds)
-          .all<{ shop_id: string; order_sn: string; cnt: number; total_qty: number }>();
+          .all<{ shop_id: string; order_sn: string; cnt: number; total_qty: number; last_ts: number }>();
         for (const row of res.results ?? []) {
           out.set(`${row.shop_id}\0${row.order_sn}`, {
             count: Number(row.cnt ?? 0),
             totalQty: Number(row.total_qty ?? 0),
+            lastTs: Number(row.last_ts ?? 0),
           });
         }
       }
@@ -1708,6 +1806,326 @@ export class OrderReturnsService {
       }
     }
     return out;
+  }
+
+  /**
+   * Repairs poisoned return/order timestamps from authoritative marketplace sources (Lazada reverse + order items)
+   * and prunes stale return_orders rows older than `staleDays` that have zero real RETURN_RESTOCK ledger entries.
+   */
+  async reconcileReturnTimestampsAndPruneStale(
+    db: D1Database,
+    params: {
+      readonly registry: ConnectorRegistry;
+      readonly masterEncryptionKey: string;
+      readonly channel?: 'lazada' | 'all';
+      readonly shopId?: string;
+      readonly allowedShopIds?: ReadonlyArray<string>;
+      readonly staleDays?: number;
+      readonly dryRun?: boolean;
+      readonly nowMs?: number;
+    }
+  ): Promise<{
+    readonly dryRun: boolean;
+    readonly staleDays: number;
+    readonly cutoffIso: string;
+    readonly inspected: number;
+    readonly repairedTimestamps: number;
+    readonly prunedStale: number;
+    readonly preservedRestocked: number;
+    readonly unresolvedTimestamps: number;
+    readonly samples: ReadonlyArray<{
+      readonly id: string;
+      readonly order_sn: string;
+      readonly channel: string;
+      readonly action: 'PRUNE_STALE' | 'REPAIR_TIMESTAMP' | 'PRESERVE_RESTOCKED' | 'UNCHANGED' | 'UNRESOLVED';
+      readonly beforeUpdatedIso: string | null;
+      readonly afterUpdatedIso: string | null;
+      readonly ledgerCount: number;
+    }>;
+  }> {
+    const nowMs = params.nowMs ?? Date.now();
+    const staleDays = Math.min(365, Math.max(7, Math.trunc(Number(params.staleDays || 45) || 45)));
+    const cutoffMs = nowMs - staleDays * 86_400_000;
+    const cutoffIso = new Date(cutoffMs).toISOString();
+    const dryRun = Boolean(params.dryRun);
+    const channelFilter = params.channel === 'all' ? 'all' : 'lazada';
+    const scopedShopSet = params.allowedShopIds
+      ? new Set(params.allowedShopIds.map((s) => String(s).trim()).filter(Boolean))
+      : null;
+
+    const whereClauses: string[] = [];
+    const binds: any[] = [];
+    if (channelFilter !== 'all') {
+      whereClauses.push('LOWER(channel) = ?');
+      binds.push(channelFilter);
+    }
+    if (params.shopId) {
+      whereClauses.push('shop_id = ?');
+      binds.push(params.shopId);
+    } else if (scopedShopSet) {
+      const scopedIds = Array.from(scopedShopSet).slice(0, 20);
+      if (scopedIds.length === 0) {
+        return {
+          dryRun,
+          staleDays,
+          cutoffIso,
+          inspected: 0,
+          repairedTimestamps: 0,
+          prunedStale: 0,
+          preservedRestocked: 0,
+          unresolvedTimestamps: 0,
+          samples: [],
+        };
+      }
+      whereClauses.push(`shop_id IN (${scopedIds.map(() => '?').join(', ')})`);
+      binds.push(...scopedIds);
+    }
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const rawRes = await db
+      .prepare(
+        `SELECT id, order_sn, shop_id, channel, return_status, restocked, created_at, updated_at
+           FROM return_orders
+           ${whereSql}
+          ORDER BY updated_at DESC
+          LIMIT 200;`
+      )
+      .bind(...binds)
+      .all<{
+        id: string;
+        order_sn: string;
+        shop_id: string;
+        channel: string;
+        return_status: string;
+        restocked: number;
+        created_at: number;
+        updated_at: number;
+      }>();
+
+    const rows = (rawRes.results ?? []).filter((r) => !scopedShopSet || scopedShopSet.has(r.shop_id));
+    if (rows.length === 0) {
+      return {
+        dryRun,
+        staleDays,
+        cutoffIso,
+        inspected: 0,
+        repairedTimestamps: 0,
+        prunedStale: 0,
+        preservedRestocked: 0,
+        unresolvedTimestamps: 0,
+        samples: [],
+      };
+    }
+
+    const tokenManager = new TokenManagerService(params.masterEncryptionKey);
+    const [ledgerMap, ordersMap] = await Promise.all([
+      this.batchLoadReturnRestockLedger(db, rows),
+      loadScopedOrdersMap(
+        db,
+        rows.map((r) => ({ shop_id: r.shop_id, order_sn: r.order_sn }))
+      ),
+    ]);
+
+    const rowsByShop = new Map<string, typeof rows>();
+    for (const r of rows) {
+      const list = rowsByShop.get(r.shop_id) ?? [];
+      list.push(r);
+      rowsByShop.set(r.shop_id, list);
+    }
+
+    const resolvedByReturnId = new Map<string, { createdMs: number; updatedMs: number }>();
+
+    for (const [shopId, shopRows] of rowsByShop.entries()) {
+      const ch = String(shopRows[0]?.channel || '').toLowerCase();
+      if (ch !== 'lazada' || !params.registry.has('lazada')) continue;
+
+      let authCtx: any;
+      try {
+        authCtx = await tokenManager.ensureValidShopAuth(db, params.registry, {
+          channel: 'lazada',
+          shopId,
+        });
+      } catch {
+        continue;
+      }
+      const connector = params.registry.resolve('lazada') as any;
+
+      const byReverseId = new Map<string, { createdMs: number; updatedMs: number }>();
+      const byOrderSn = new Map<string, { createdMs: number; updatedMs: number }>();
+      if (typeof connector?.fetchReverseOrders === 'function') {
+        const revRes = await connector.fetchReverseOrders(authCtx, {
+          pageSize: 50,
+          maxPages: 4,
+          skipCutoffFilter: true,
+          nowMs,
+        });
+        if (revRes?.ok && Array.isArray(revRes.items)) {
+          for (const item of revRes.items) {
+            const cMs = Number(item.createTimeMs ?? item.tradeOrderCreateTimeMs ?? 0) || 0;
+            const uMs = Number(item.updateTimeMs ?? item.createTimeMs ?? item.tradeOrderCreateTimeMs ?? 0) || 0;
+            if (cMs <= 0 && uMs <= 0) continue;
+            const entry = { createdMs: cMs || uMs, updatedMs: uMs || cMs };
+            if (item.reverseOrderId) byReverseId.set(String(item.reverseOrderId).trim(), entry);
+            if (item.orderSn) byOrderSn.set(String(item.orderSn).trim(), entry);
+          }
+        }
+      }
+
+      const missingOrderSns: string[] = [];
+      for (const r of shopRows) {
+        const parts = String(r.id || '').split(':');
+        const revSn = parts.length >= 4 && parts[0] === 'ret' ? parts.slice(3).join(':') : '';
+        const match = (revSn ? byReverseId.get(revSn) : undefined) ?? byOrderSn.get(r.order_sn);
+        if (match) {
+          resolvedByReturnId.set(r.id, match);
+        } else {
+          missingOrderSns.push(r.order_sn);
+        }
+      }
+
+      if (
+        missingOrderSns.length > 0 &&
+        typeof connector?.fetchOrdersItemsBatchForHydration === 'function'
+      ) {
+        try {
+          const itemBatch = await connector.fetchOrdersItemsBatchForHydration(authCtx, missingOrderSns, {
+            detailFetchLimit: 0,
+          });
+          for (const r of shopRows) {
+            if (resolvedByReturnId.has(r.id)) continue;
+            const meta = itemBatch?.orderMetaByOrderId?.get(r.order_sn);
+            const cMs = Number(meta?.createdAtMs ?? 0) || 0;
+            const uMs = Number(meta?.updatedAtMs ?? cMs) || 0;
+            if (cMs > 0 || uMs > 0) {
+              resolvedByReturnId.set(r.id, { createdMs: cMs || uMs, updatedMs: uMs || cMs });
+            }
+          }
+        } catch {
+          // Keep unresolved rows untouched if fallback lookup fails
+        }
+      }
+    }
+
+    let repairedTimestamps = 0;
+    let prunedStale = 0;
+    let preservedRestocked = 0;
+    let unresolvedTimestamps = 0;
+    const samples: Array<{
+      id: string;
+      order_sn: string;
+      channel: string;
+      action: 'PRUNE_STALE' | 'REPAIR_TIMESTAMP' | 'PRESERVE_RESTOCKED' | 'UNCHANGED' | 'UNRESOLVED';
+      beforeUpdatedIso: string | null;
+      afterUpdatedIso: string | null;
+      ledgerCount: number;
+    }> = [];
+
+    for (const r of rows) {
+      const resolved = resolvedByReturnId.get(r.id);
+      const ledgerStats = ledgerMap.get(`${r.shop_id}\0${r.order_sn}`) ?? { count: 0, totalQty: 0, lastTs: 0 };
+      const hasRealRestock = ledgerStats.count > 0;
+      const beforeIso = Number(r.updated_at || 0) > 0 ? new Date(Number(r.updated_at)).toISOString() : null;
+
+      if (!resolved || (resolved.createdMs <= 0 && resolved.updatedMs <= 0)) {
+        unresolvedTimestamps++;
+        if (samples.length < 10) {
+          samples.push({
+            id: r.id,
+            order_sn: r.order_sn,
+            channel: r.channel,
+            action: 'UNRESOLVED',
+            beforeUpdatedIso: beforeIso,
+            afterUpdatedIso: beforeIso,
+            ledgerCount: ledgerStats.count,
+          });
+        }
+        continue;
+      }
+
+      const authCreatedMs = resolved.createdMs || resolved.updatedMs;
+      const authUpdatedMs = resolved.updatedMs || resolved.createdMs;
+      const isStale = authUpdatedMs < cutoffMs;
+      const isProtectedReceipt = hasRealRestock || r.return_status === 'RECEIVED';
+
+      if (isStale && !isProtectedReceipt) {
+        prunedStale++;
+        if (!dryRun) {
+          await db.prepare('DELETE FROM return_orders WHERE id = ?;').bind(r.id).run();
+        }
+        if (samples.length < 10) {
+          samples.push({
+            id: r.id,
+            order_sn: r.order_sn,
+            channel: r.channel,
+            action: 'PRUNE_STALE',
+            beforeUpdatedIso: beforeIso,
+            afterUpdatedIso: new Date(authUpdatedMs).toISOString(),
+            ledgerCount: ledgerStats.count,
+          });
+        }
+        continue;
+      }
+
+      const nextCreated = authCreatedMs;
+      const nextUpdated = hasRealRestock && ledgerStats.lastTs > authUpdatedMs ? ledgerStats.lastTs : authUpdatedMs;
+      const tsChanged = Number(r.created_at || 0) !== nextCreated || Number(r.updated_at || 0) !== nextUpdated;
+      if (isStale && isProtectedReceipt) preservedRestocked++;
+
+      if (tsChanged) {
+        repairedTimestamps++;
+        if (!dryRun) {
+          await db
+            .prepare('UPDATE return_orders SET created_at = ?, updated_at = ? WHERE id = ?;')
+            .bind(nextCreated, nextUpdated, r.id)
+            .run();
+        }
+      }
+
+      const ord = ordersMap.get(`${r.shop_id}\0${r.order_sn}`);
+      if (
+        ord &&
+        authCreatedMs > 0 &&
+        (Number(ord.created_at || 0) <= 0 || Number(ord.created_at || 0) > authCreatedMs + 60_000) &&
+        !dryRun
+      ) {
+        await db
+          .prepare('UPDATE orders SET created_at = ?, updated_at = ? WHERE id = ? AND shop_id = ?;')
+          .bind(authCreatedMs, nextUpdated, ord.id, r.shop_id)
+          .run();
+      }
+
+      const action = isStale && isProtectedReceipt
+        ? 'PRESERVE_RESTOCKED'
+        : tsChanged
+          ? 'REPAIR_TIMESTAMP'
+          : 'UNCHANGED';
+      if (samples.length < 10 && action !== 'UNCHANGED') {
+        samples.push({
+          id: r.id,
+          order_sn: r.order_sn,
+          channel: r.channel,
+          action,
+          beforeUpdatedIso: beforeIso,
+          afterUpdatedIso: new Date(nextUpdated).toISOString(),
+          ledgerCount: ledgerStats.count,
+        });
+      }
+    }
+
+    if (!dryRun && (repairedTimestamps > 0 || prunedStale > 0)) {
+      invalidateOrderReadCache(db, params.shopId);
+    }
+
+    return {
+      dryRun,
+      staleDays,
+      cutoffIso,
+      inspected: rows.length,
+      repairedTimestamps,
+      prunedStale,
+      preservedRestocked,
+      unresolvedTimestamps,
+      samples,
+    };
   }
 
   private async loadShopsMap(db: D1Database): Promise<Map<string, string>> {

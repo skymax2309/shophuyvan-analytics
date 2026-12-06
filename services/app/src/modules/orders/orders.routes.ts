@@ -1064,6 +1064,53 @@ export function registerOrderRoutes(
     }
   });
 
+  app.post('/api/v1/returns/reconcile-timestamps', async (c) => {
+    try {
+      const validatedEnv = validateCloudflareEnv(c.env);
+      let body: any = {};
+      try { body = await c.req.json(); } catch { body = {}; }
+      const shopId =
+        (typeof body?.shopId === 'string' && body.shopId.trim()) ||
+        (typeof body?.shop_id === 'string' && body.shop_id.trim()) ||
+        c.req.query('shop_id')?.trim() ||
+        undefined;
+      enforceStaffRbac(c, { shopId, allowedRoles: ['ADMIN', 'WAREHOUSE_LEAD'] });
+      const claims = c.get('staffClaims');
+      const allowedShopIds =
+        claims && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*') ? claims.allowedShopIds : undefined;
+      if (allowedShopIds && allowedShopIds.length === 0) {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+      }
+
+      const rawChannel = String(body?.channel ?? 'lazada').trim().toLowerCase();
+      if (rawChannel !== 'lazada' && rawChannel !== 'all') {
+        return c.json(
+          createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'INVALID_CHANNEL: Supported channels are lazada or all.'),
+          400
+        );
+      }
+      const channel = rawChannel;
+      const staleDays = body?.staleDays !== undefined ? Number(body.staleDays) : 45;
+      const dryRun = body?.dryRun !== false;
+
+      const result = await orderReturnsService.reconcileReturnTimestampsAndPruneStale(validatedEnv.DB, {
+        registry,
+        masterEncryptionKey: resolveMasterKey(validatedEnv),
+        channel,
+        shopId,
+        allowedShopIds,
+        staleDays,
+        dryRun,
+      });
+      return c.json(createSuccessResponse(result));
+    } catch (err: any) {
+      if (isForbiddenError(err)) {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+      }
+      return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
+    }
+  });
+
   app.post('/api/v1/returns/batch-confirm-receipt', async (c) => {
     try {
       const validatedEnv = validateCloudflareEnv(c.env);

@@ -38,6 +38,7 @@ export interface HydrateReturnOrderInput {
   readonly paymentMethod?: string | null;
   readonly createdAtMs?: number | null;
   readonly updatedAtMs?: number | null;
+  readonly repairTimestamps?: boolean;
   readonly items?: ReadonlyArray<{
     readonly sku: string;
     readonly itemName: string;
@@ -60,6 +61,8 @@ export interface RawOrderRowForReturns {
   readonly shipping_carrier: string | null;
   readonly buyer_name: string | null;
   readonly total_amount: number;
+  readonly created_at?: number | null;
+  readonly updated_at?: number | null;
   readonly payment_method?: string | null;
   readonly payment_status?: string | null;
   readonly print_count?: number | null;
@@ -191,14 +194,22 @@ export async function hydrateReturnOrderIntoOrderCore(
     Number.isFinite(Number(input.totalAmount)) && Number(input.totalAmount) > 0
       ? Math.round(Number(input.totalAmount))
       : 0;
+  const incomingCreatedTs =
+    Number.isFinite(Number(input.createdAtMs)) && Number(input.createdAtMs) > 0
+      ? Math.trunc(Number(input.createdAtMs))
+      : 0;
+  const incomingUpdatedTs =
+    Number.isFinite(Number(input.updatedAtMs)) && Number(input.updatedAtMs) > 0
+      ? Math.trunc(Number(input.updatedAtMs))
+      : incomingCreatedTs;
   const createdTs =
-    Number(existing?.created_at || 0) > 0
-      ? Number(existing.created_at)
-      : Number(input.createdAtMs || 0) > 0
-        ? Math.trunc(Number(input.createdAtMs))
-        : nowMs;
-  const updatedTs =
-    Number(input.updatedAtMs || 0) > 0 ? Math.trunc(Number(input.updatedAtMs)) : nowMs;
+    input.repairTimestamps && incomingCreatedTs > 0
+      ? incomingCreatedTs
+      : Number(existing?.created_at || 0) > 0
+        ? Number(existing.created_at)
+        : incomingCreatedTs;
+  const updatedTs = incomingUpdatedTs;
+  void nowMs;
 
   let orderCreated = false;
   if (!existing) {
@@ -213,7 +224,8 @@ export async function hydrateReturnOrderIntoOrderCore(
            tracking_number = COALESCE(NULLIF(TRIM(orders.tracking_number), ''), excluded.tracking_number),
            shipping_carrier = COALESCE(NULLIF(TRIM(orders.shipping_carrier), ''), excluded.shipping_carrier),
            total_amount = CASE WHEN orders.total_amount > 0 THEN orders.total_amount ELSE excluded.total_amount END,
-           updated_at = MAX(orders.updated_at, excluded.updated_at)
+           created_at = CASE WHEN orders.created_at <= 0 AND excluded.created_at > 0 THEN excluded.created_at ELSE orders.created_at END,
+           updated_at = CASE WHEN excluded.updated_at > 0 THEN MAX(orders.updated_at, excluded.updated_at) ELSE orders.updated_at END
          WHERE orders.shop_id = excluded.shop_id;`
       )
       .bind(
@@ -242,17 +254,32 @@ export async function hydrateReturnOrderIntoOrderCore(
     orderId = String(persisted.id);
     orderCreated = orderId === `ord_${cleanChannel}_${cleanShopId}_${cleanOrderSn}`;
   } else {
+    const useRepair = Boolean(input.repairTimestamps && incomingCreatedTs > 0);
     await db
       .prepare(
-        `UPDATE orders
-            SET buyer_name = COALESCE(NULLIF(TRIM(buyer_name), ''), ?),
-                tracking_number = COALESCE(NULLIF(TRIM(tracking_number), ''), ?),
-                shipping_carrier = COALESCE(NULLIF(TRIM(shipping_carrier), ''), ?),
-                total_amount = CASE WHEN total_amount > 0 THEN total_amount ELSE ? END,
-                updated_at = MAX(updated_at, ?)
-          WHERE id = ? AND shop_id = ?;`
+        useRepair
+          ? `UPDATE orders
+                SET buyer_name = COALESCE(NULLIF(TRIM(buyer_name), ''), ?),
+                    tracking_number = COALESCE(NULLIF(TRIM(tracking_number), ''), ?),
+                    shipping_carrier = COALESCE(NULLIF(TRIM(shipping_carrier), ''), ?),
+                    total_amount = CASE WHEN total_amount > 0 THEN total_amount ELSE ? END,
+                    created_at = ?,
+                    updated_at = ?
+              WHERE id = ? AND shop_id = ?;`
+          : `UPDATE orders
+                SET buyer_name = COALESCE(NULLIF(TRIM(buyer_name), ''), ?),
+                    tracking_number = COALESCE(NULLIF(TRIM(tracking_number), ''), ?),
+                    shipping_carrier = COALESCE(NULLIF(TRIM(shipping_carrier), ''), ?),
+                    total_amount = CASE WHEN total_amount > 0 THEN total_amount ELSE ? END,
+                    created_at = CASE WHEN created_at <= 0 AND ? > 0 THEN ? ELSE created_at END,
+                    updated_at = CASE WHEN ? > 0 THEN MAX(updated_at, ?) ELSE updated_at END
+              WHERE id = ? AND shop_id = ?;`
       )
-      .bind(cleanBuyer, cleanTracking, cleanCarrier, amountVal, updatedTs, orderId, cleanShopId)
+      .bind(
+        ...(useRepair
+          ? [cleanBuyer, cleanTracking, cleanCarrier, amountVal, incomingCreatedTs, updatedTs || incomingCreatedTs, orderId, cleanShopId]
+          : [cleanBuyer, cleanTracking, cleanCarrier, amountVal, incomingCreatedTs, incomingCreatedTs, updatedTs, updatedTs, orderId, cleanShopId])
+      )
       .run();
   }
 
@@ -348,7 +375,7 @@ export async function loadScopedOrdersMap(
     const ph = chunk.map(() => '?').join(', ');
     const res = await db
       .prepare(
-        `SELECT id, order_sn, shop_id, channel, status, warehouse_status, tracking_number, shipping_carrier, buyer_name, total_amount${extraCols}
+        `SELECT id, order_sn, shop_id, channel, status, warehouse_status, tracking_number, shipping_carrier, buyer_name, total_amount, created_at, updated_at${extraCols}
            FROM orders
           WHERE order_sn IN (${ph});`
       )

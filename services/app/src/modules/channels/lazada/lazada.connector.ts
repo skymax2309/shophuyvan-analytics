@@ -73,6 +73,7 @@ export interface LazadaReverseOrderSummary {
   readonly items?: ReadonlyArray<LazadaReverseLineItem>;
   readonly createTimeMs: number | null;
   readonly updateTimeMs: number | null;
+  readonly tradeOrderCreateTimeMs?: number | null;
 }
 
 export interface LazadaOrderHydrationBatchResult {
@@ -117,6 +118,8 @@ export interface LazadaOrderItemDetail {
   readonly shipmentProvider?: string;
   readonly productMainImage?: string;
   readonly packageId?: string;
+  readonly createdAtMs?: number | null;
+  readonly updatedAtMs?: number | null;
 }
 
 export type LazadaTraceHandoverEvidence = 'DELIVERED_PROOF' | 'HANDOVER_PROOF' | 'NO_HANDOVER';
@@ -187,6 +190,24 @@ const LAZADA_TERMINAL_HEADER_STATUSES = new Set([
   'CONFIRMED',
   'COMPLETED',
 ]);
+
+const LAZADA_NAIVE_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)$/;
+
+/**
+ * Parses Lazada authoritative timestamps (epoch s/ms, offset ISO strings, or naive VN local datetimes).
+ * Never fabricates Date.now() when missing or malformed.
+ */
+export function parseLazadaTimestampMs(raw: unknown): number | null {
+  const direct = parseAuthoritativeProviderTimestampMs(raw);
+  if (direct !== null) return direct;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (LAZADA_NAIVE_DATETIME_RE.test(trimmed)) {
+      return parseAuthoritativeProviderTimestampMs(`${trimmed.replace('T', ' ')} +07:00`);
+    }
+  }
+  return null;
+}
 
 export function parseLazadaAmount(raw: unknown): { present: boolean; value: number | null } {
   if (raw === undefined || raw === null) return { present: false, value: null };
@@ -489,6 +510,8 @@ function mapRawLazadaItem(it: any, fallbackOrderId: string, fallbackStatus = '')
     rawSkuId !== undefined && rawSkuId !== null && String(rawSkuId).trim() !== ''
       ? String(rawSkuId).trim()
       : undefined;
+  const createdAtMs = parseLazadaTimestampMs(it?.created_at ?? it?.gmt_create);
+  const updatedAtMs = parseLazadaTimestampMs(it?.updated_at ?? it?.gmt_modified);
   return {
     orderItemId: String(it?.order_item_id ?? ''),
     orderId: String(it?.order_id ?? fallbackOrderId),
@@ -506,6 +529,8 @@ function mapRawLazadaItem(it: any, fallbackOrderId: string, fallbackStatus = '')
     shipmentProvider: it?.shipment_provider ? String(it.shipment_provider).trim() : undefined,
     productMainImage: it?.product_main_image ? String(it.product_main_image) : undefined,
     packageId: it?.package_id ? String(it.package_id).trim() : undefined,
+    ...(createdAtMs !== null ? { createdAtMs } : {}),
+    ...(updatedAtMs !== null ? { updatedAtMs } : {}),
   };
 }
 
@@ -1873,6 +1898,7 @@ export class LazadaOmsConnector implements IChannelConnector {
       readonly pageSize?: number;
       readonly maxPages?: number;
       readonly nowMs?: number;
+      readonly skipCutoffFilter?: boolean;
     } = {}
   ): Promise<LazadaReverseOrdersResult> {
     if (auth.credentials?.environment === 'test') {
@@ -1881,7 +1907,7 @@ export class LazadaOmsConnector implements IChannelConnector {
     try {
       const { appKey, appSecret, accessToken } = this.requireShopAuth(auth);
       const nowMs = typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
-      const defaultWindowMs = 7 * 24 * 60 * 60 * 1000;
+      const defaultWindowMs = 45 * 24 * 60 * 60 * 1000;
       const windowMs =
         typeof options.lookbackWindowMs === 'number' &&
         Number.isFinite(options.lookbackWindowMs) &&
@@ -1919,16 +1945,24 @@ export class LazadaOmsConnector implements IChannelConnector {
           ? res.result.items
           : Array.isArray(res?.data?.items)
             ? res.data.items
-            : Array.isArray(res?.data)
-              ? res.data
-              : [];
+            : Array.isArray(res?.data?.reverse_orders)
+              ? res.data.reverse_orders
+              : Array.isArray(res?.result?.reverse_orders)
+                ? res.result.reverse_orders
+                : Array.isArray(res?.data)
+                  ? res.data
+                  : [];
 
         if (rawItems.length === 0) break;
 
         for (const row of rawItems) {
           const reverseOrderId = String(row?.reverse_order_id ?? row?.reverseOrderId ?? '').trim();
           const orderSn = String(row?.trade_order_id ?? row?.order_id ?? row?.tradeOrderId ?? '').trim();
-          const reverseLines: any[] = Array.isArray(row?.reverse_order_lines) ? row.reverse_order_lines : [];
+          const reverseLines: any[] = Array.isArray(row?.reverse_order_lines)
+            ? row.reverse_order_lines
+            : Array.isArray(row?.reverse_order_line_dto_list)
+              ? row.reverse_order_line_dto_list
+              : [];
           const firstLine = reverseLines[0];
           const rawStatus =
             row?.status ??
@@ -1940,25 +1974,78 @@ export class LazadaOmsConnector implements IChannelConnector {
           if (!reverseOrderId || !orderSn || !status || seenReverseIds.has(reverseOrderId)) continue;
           seenReverseIds.add(reverseOrderId);
 
-          const createTimeMs = parseAuthoritativeProviderTimestampMs(row?.gmt_create ?? row?.created_at ?? firstLine?.gmt_create) ?? null;
-          const updateTimeMs = parseAuthoritativeProviderTimestampMs(row?.gmt_modified ?? row?.updated_at ?? firstLine?.gmt_modified ?? row?.gmt_create) ?? null;
-          const effectiveTs = updateTimeMs ?? createTimeMs;
-          if (effectiveTs !== null && effectiveTs < cutoffMs) {
+          const createCandidates: number[] = [];
+          const updateCandidates: number[] = [];
+          const tradeCandidates: number[] = [];
+          const pushParsed = (arr: number[], ...vals: unknown[]) => {
+            for (const v of vals) {
+              const ms = parseLazadaTimestampMs(v);
+              if (ms !== null) arr.push(ms);
+            }
+          };
+          pushParsed(
+            createCandidates,
+            row?.return_order_line_gmt_create,
+            row?.gmt_create,
+            row?.created_at,
+            row?.create_time
+          );
+          pushParsed(
+            updateCandidates,
+            row?.return_order_line_gmt_modified,
+            row?.gmt_modified,
+            row?.updated_at,
+            row?.update_time
+          );
+          pushParsed(tradeCandidates, row?.trade_order_gmt_create);
+          for (const ln of reverseLines) {
+            pushParsed(
+              createCandidates,
+              ln?.return_order_line_gmt_create,
+              ln?.gmt_create,
+              ln?.created_at,
+              ln?.create_time
+            );
+            pushParsed(
+              updateCandidates,
+              ln?.return_order_line_gmt_modified,
+              ln?.gmt_modified,
+              ln?.updated_at,
+              ln?.update_time
+            );
+            pushParsed(tradeCandidates, ln?.trade_order_gmt_create);
+          }
+
+          const createTimeMs = createCandidates.length > 0 ? Math.min(...createCandidates) : null;
+          const rawUpdateMs = updateCandidates.length > 0 ? Math.max(...updateCandidates) : null;
+          const updateTimeMs = rawUpdateMs ?? createTimeMs;
+          const tradeOrderCreateTimeMs = tradeCandidates.length > 0 ? Math.min(...tradeCandidates) : null;
+          const effectiveTs = updateTimeMs ?? createTimeMs ?? tradeOrderCreateTimeMs;
+          if (!options.skipCutoffFilter && effectiveTs !== null && effectiveTs < cutoffMs) {
             continue;
           }
 
           const mappedLines: LazadaReverseLineItem[] = [];
           for (const ln of reverseLines) {
-            const prodObj = ln?.product && typeof ln.product === 'object' ? ln.product : {};
+            const prodObj =
+              (ln?.product && typeof ln.product === 'object' ? ln.product : null) ??
+              (ln?.product_dto && typeof ln.product_dto === 'object' ? ln.product_dto : {});
             const skuStr = String(
-              ln?.seller_sku ?? prodObj?.product_sku ?? ln?.product_sku ?? ln?.shop_sku ?? ln?.sku_id ?? prodObj?.sku ?? ''
+              ln?.seller_sku ??
+                ln?.seller_sku_id ??
+                prodObj?.sku ??
+                prodObj?.product_sku ??
+                ln?.product_sku ??
+                ln?.shop_sku ??
+                ln?.sku_id ??
+                ''
             ).trim();
             const itemNameStr = String(
-              prodObj?.product_name ?? ln?.product_name ?? ln?.item_name ?? ln?.name ?? skuStr ?? ''
+              prodObj?.product_name ?? prodObj?.name ?? ln?.product_name ?? ln?.item_name ?? ln?.name ?? skuStr ?? ''
             ).trim();
             const imgRaw = prodObj?.product_main_image ?? prodObj?.pic_url ?? ln?.product_main_image ?? ln?.pic_url ?? ln?.image_url;
             const imageUrl = typeof imgRaw === 'string' && imgRaw.trim() ? imgRaw.trim() : undefined;
-            const unitParsed = parseLazadaAmount(ln?.paid_price ?? ln?.item_price ?? ln?.refund_amount ?? row?.refund_amount);
+            const unitParsed = parseLazadaAmount(ln?.paid_price ?? ln?.item_unit_price ?? ln?.item_price ?? ln?.refund_amount ?? row?.refund_amount);
             const qtyNum = Math.max(1, Math.trunc(Number(ln?.quantity ?? ln?.reverse_quantity ?? 1) || 1));
             const itemIdRaw = prodObj?.product_id ?? ln?.product_id ?? ln?.item_id;
             const varIdRaw = ln?.sku_id ?? prodObj?.sku_id;
@@ -1985,8 +2072,13 @@ export class LazadaOmsConnector implements IChannelConnector {
             orderSn
           );
           const rawCarrier = row?.shipping_provider_name ?? row?.shipment_provider ?? firstLine?.shipping_provider_name;
-          const buyerRaw = row?.buyer?.user_name ?? row?.buyer_name ?? firstLine?.buyer_name;
-          const refundNum = Number(row?.refund_amount ?? firstLine?.refund_amount ?? firstLine?.paid_price);
+          const buyerRaw =
+            row?.buyer?.user_name ??
+            row?.buyer?.name ??
+            firstLine?.buyer?.name ??
+            row?.buyer_name ??
+            firstLine?.buyer_name;
+          const refundNum = Number(row?.refund_amount ?? firstLine?.refund_amount ?? firstLine?.paid_price ?? firstLine?.item_unit_price);
           items.push({
             reverseOrderId,
             orderSn,
@@ -2002,6 +2094,7 @@ export class LazadaOmsConnector implements IChannelConnector {
             ...(mappedLines.length > 0 ? { items: mappedLines } : {}),
             createTimeMs,
             updateTimeMs,
+            ...(tradeOrderCreateTimeMs !== null ? { tradeOrderCreateTimeMs } : {}),
           });
         }
 
@@ -2138,12 +2231,32 @@ export class LazadaOmsConnector implements IChannelConnector {
           ...(payment.paymentMethod || payment.paymentMethodRaw
             ? { paymentMethod: payment.paymentMethod || payment.paymentMethodRaw }
             : {}),
-          createdAtMs: parseAuthoritativeProviderTimestampMs(o.created_at),
-          updatedAtMs: parseAuthoritativeProviderTimestampMs(o.updated_at),
+          createdAtMs: parseLazadaTimestampMs(o.created_at),
+          updatedAtMs: parseLazadaTimestampMs(o.updated_at),
         });
       } catch {
         // Keep hydration fail-soft for individual /order/get failures
       }
+    }
+
+    // Backfill authoritative timestamps from batched /orders/items/get items for orders without /order/get metadata (0 extra API calls)
+    for (const [oid, mappedItems] of itemsByOrderId.entries()) {
+      const existingMeta = orderMetaByOrderId.get(oid);
+      if (existingMeta?.createdAtMs && existingMeta?.updatedAtMs) continue;
+      const itemCreated = mappedItems
+        .map((it) => it.createdAtMs ?? null)
+        .filter((ms): ms is number => typeof ms === 'number' && ms > 0);
+      const itemUpdated = mappedItems
+        .map((it) => it.updatedAtMs ?? null)
+        .filter((ms): ms is number => typeof ms === 'number' && ms > 0);
+      if (itemCreated.length === 0 && itemUpdated.length === 0) continue;
+      const minCreated = itemCreated.length > 0 ? Math.min(...itemCreated) : null;
+      const maxUpdated = itemUpdated.length > 0 ? Math.max(...itemUpdated) : minCreated;
+      orderMetaByOrderId.set(oid, {
+        ...(existingMeta ?? {}),
+        createdAtMs: existingMeta?.createdAtMs ?? minCreated,
+        updatedAtMs: existingMeta?.updatedAtMs ?? maxUpdated,
+      });
     }
 
     void shopId;

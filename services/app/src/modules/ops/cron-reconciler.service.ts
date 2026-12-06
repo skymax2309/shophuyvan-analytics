@@ -639,7 +639,8 @@ export class CronReconcilerService {
               readonly reason?: string | null;
               readonly refundAmount?: number;
               readonly requestType?: string | null;
-              readonly eventTs: number;
+              readonly createTimeMs: number | null;
+              readonly eventTs: number | null;
             }> = [];
             if (returnsChannel === 'shopee' && typeof retConnector?.fetchReturnList === 'function') {
               estimatedSubrequests += 1;
@@ -649,6 +650,8 @@ export class CronReconcilerService {
               }
               if (retRes?.ok && Array.isArray(retRes.items)) {
                 for (const item of retRes.items) {
+                  const createMs = Number(item.createTimeMs ?? 0) || null;
+                  const eventMs = Number(item.updateTimeMs ?? item.createTimeMs ?? 0) || null;
                   retEntries.push({
                     returnId: String(item.returnSn ?? '').trim(),
                     orderSn: String(item.orderSn ?? '').trim(),
@@ -656,18 +659,25 @@ export class CronReconcilerService {
                     reason: typeof item.reason === 'string' ? item.reason : null,
                     refundAmount: Number(item.refundAmount ?? 0) || 0,
                     requestType: 'RETURN_REFUND',
-                    eventTs: Number(item.updateTimeMs ?? item.createTimeMs ?? pollNowMs) || pollNowMs,
+                    createTimeMs: createMs,
+                    eventTs: eventMs,
                   });
                 }
               }
             } else if (returnsChannel === 'lazada' && typeof retConnector?.fetchReverseOrders === 'function') {
               estimatedSubrequests += 1;
-              const retRes = await retConnector.fetchReverseOrders(authCtx, { pageSize: 20, nowMs: pollNowMs });
+              const retRes = await retConnector.fetchReverseOrders(authCtx, {
+                lookbackWindowMs: 45 * 24 * 3600 * 1000,
+                pageSize: 20,
+                nowMs: pollNowMs,
+              });
               if (retRes?.subrequestBudgetExhausted === true) {
                 subrequestBudgetExhausted = true;
               }
               if (retRes?.ok && Array.isArray(retRes.items)) {
                 for (const item of retRes.items) {
+                  const createMs = Number(item.createTimeMs ?? item.tradeOrderCreateTimeMs ?? 0) || null;
+                  const eventMs = Number(item.updateTimeMs ?? item.createTimeMs ?? item.tradeOrderCreateTimeMs ?? 0) || null;
                   retEntries.push({
                     returnId: String(item.reverseOrderId ?? '').trim(),
                     orderSn: String(item.orderSn ?? '').trim(),
@@ -675,7 +685,8 @@ export class CronReconcilerService {
                     reason: typeof item.reasonText === 'string' ? item.reasonText : null,
                     refundAmount: Number(item.refundAmount ?? 0) || 0,
                     requestType: typeof item.requestType === 'string' ? item.requestType : 'RETURN_REFUND',
-                    eventTs: Number(item.updateTimeMs ?? item.createTimeMs ?? pollNowMs) || pollNowMs,
+                    createTimeMs: createMs,
+                    eventTs: eventMs,
                   });
                 }
               }
@@ -696,14 +707,17 @@ export class CronReconcilerService {
                     rawStatus: entry.rawStatus,
                     reason: entry.reason ?? null,
                     refundAmount: entry.refundAmount ?? 0,
+                    createdAtTs: entry.createTimeMs,
                     eventTs: entry.eventTs,
+                    authoritativeEventTs: Boolean(entry.eventTs),
                   });
                 } catch {
                   // Non-fatal if return_orders table absent in isolated unit DBs
                 }
+                const ledgerTs = entry.eventTs ?? 0;
                 const safeRetId = entry.returnId.replace(/[^A-Za-z0-9._-]/g, '_');
                 const eventId = `ret_${returnsChannel}_${shop.shop_id}_${mappedStatus}_${safeRetId}`.slice(0, 128);
-                const payloadHash = `ret:${entry.returnId}:${entry.rawStatus}:${entry.eventTs}`.slice(0, 128);
+                const payloadHash = `ret:${entry.returnId}:${entry.rawStatus}:${ledgerTs}`.slice(0, 128);
                 const insRes = await params.db
                   .prepare(
                     `INSERT OR IGNORE INTO order_event_ledger (
@@ -715,7 +729,7 @@ export class CronReconcilerService {
                     returnsChannel,
                     shop.shop_id,
                     entry.orderSn,
-                    entry.eventTs,
+                    ledgerTs,
                     mappedStatus,
                     payloadHash,
                     createdNowMs

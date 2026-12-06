@@ -2963,8 +2963,8 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
           reason: typeof r?.reason === 'string' && r.reason.trim() ? r.reason.trim().slice(0, 300) : null,
           subReason: typeof r?.subReason === 'string' && r.subReason.trim() ? r.subReason.trim().slice(0, 300) : null,
           buyerRemark: typeof r?.buyerRemark === 'string' && r.buyerRemark.trim() ? r.buyerRemark.trim().slice(0, 300) : null,
-          createdAtMs: Number.isFinite(Number(r?.createdAtMs)) && Number(r.createdAtMs) > 0 ? Math.trunc(Number(r.createdAtMs)) : now,
-          updatedAtMs: Number.isFinite(Number(r?.updatedAtMs)) && Number(r.updatedAtMs) > 0 ? Math.trunc(Number(r.updatedAtMs)) : now,
+          createdAtMs: Number.isFinite(Number(r?.createdAtMs)) && Number(r.createdAtMs) > 0 ? Math.trunc(Number(r.createdAtMs)) : 0,
+          updatedAtMs: Number.isFinite(Number(r?.updatedAtMs)) && Number(r.updatedAtMs) > 0 ? Math.trunc(Number(r.updatedAtMs)) : 0,
           items: Array.isArray(r?.items)
             ? r.items.slice(0, 25).map((it: any) => ({
                 sku: String(it?.sku ?? '').trim() || 'TIKTOK-SKU',
@@ -3002,8 +3002,8 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
             trackingNumber: rec.trackingNumber,
             shippingCarrier: null,
             paymentMethod: null,
-            createdAtMs: rec.createdAtMs || now,
-            updatedAtMs: rec.updatedAtMs || now,
+            createdAtMs: rec.createdAtMs || null,
+            updatedAtMs: rec.updatedAtMs || rec.createdAtMs || null,
             items: rec.items.map((it) => ({
               sku: it.sku,
               marketplaceVariantId: it.marketplaceVariantId,
@@ -3020,6 +3020,7 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
 
         const reasonParts = [rec.reason, rec.subReason, rec.buyerRemark].filter(Boolean);
         const combinedReason = reasonParts.length > 0 ? reasonParts.join(' — ') : rec.requestTypeText;
+        const authoritativeTs = rec.updatedAtMs || rec.createdAtMs || null;
         const up = await returnsSvc.upsertMarketplaceReturn(db, {
           returnId: rec.returnId,
           orderSn: rec.orderSn,
@@ -3030,7 +3031,9 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
           trackingNumber: rec.trackingNumber,
           reason: combinedReason,
           refundAmount: rec.refundAmountVnd,
-          eventTs: rec.updatedAtMs || rec.createdAtMs || now,
+          createdAtTs: rec.createdAtMs || null,
+          eventTs: authoritativeTs,
+          authoritativeEventTs: Boolean(authoritativeTs),
         });
         if (up.changed) syncedReturnsCount++;
       }
