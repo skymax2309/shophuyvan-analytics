@@ -10,17 +10,28 @@ import { TokenManagerService } from '../auth/token-manager.service.ts';
 import { InventoryLedgerError, type InventoryLedgerService } from '../inventory/inventory-ledger.service.ts';
 import { isGenuineCarrierTracking } from './order-metadata.util.ts';
 import { invalidateOrderReadCache } from './order-read-cache.util.ts';
+import type { OrderFinanceSummary } from './order-read-model.service.ts';
+import {
+  batchEnrichReturnItemsWithProductCore,
+  batchLoadFinanceCoreForReturns,
+  hydrateReturnOrderIntoOrderCore,
+  loadOrderItemsByOrderId,
+  loadScopedOrdersMap,
+  normalizeReturnReasonVi,
+  type ReturnOrderItemPreview,
+} from './order-returns-core-enricher.ts';
+
+export type { ReturnOrderItemPreview } from './order-returns-core-enricher.ts';
 
 export type ReturnOrderType = 'FAILED_DELIVERY' | 'RETURN_REFUND' | 'LOST';
 export type ReturnOrderStatus = 'PENDING' | 'SHIPPER_RETURNED' | 'RECEIVED' | 'RESTOCKED' | 'REJECTED';
 export type ReturnConditionInput = 'SELLABLE' | 'DAMAGED';
 
-export interface ReturnOrderItemPreview {
-  readonly sku: string;
-  readonly item_name: string;
-  readonly quantity: number;
-  readonly price: number;
-  readonly image_url?: string | null;
+export interface ReturnChannelCounts {
+  readonly all: number;
+  readonly shopee: number;
+  readonly lazada: number;
+  readonly tiktok: number;
 }
 
 export interface ReturnOrderView {
@@ -40,6 +51,8 @@ export interface ReturnOrderView {
   readonly total_amount: number;
   readonly refund_amount: number;
   readonly reason: string | null;
+  readonly reason_vi?: string | null;
+  readonly finance_summary?: OrderFinanceSummary | null;
   readonly restocked: number;
   readonly r2_video_key: string | null;
   readonly items: ReadonlyArray<ReturnOrderItemPreview>;
@@ -355,16 +368,16 @@ export class OrderReturnsService {
       );
     });
 
-    const ordersBySn = await this.loadOrdersMap(
+    const ordersByShopSn = await loadScopedOrdersMap(
       db,
-      ledgerRows.map((r) => r.order_sn)
+      ledgerRows.map((r) => ({ shop_id: r.shop_id, order_sn: r.order_sn }))
     );
 
     const seenLedgerReturnOrders = new Set<string>();
     for (const row of ledgerRows) {
-      seenLedgerReturnOrders.add(row.order_sn);
+      seenLedgerReturnOrders.add(`${row.shop_id}\0${row.order_sn}`);
       const parsed = parseLedgerPayloadMeta(row.event_id, row.payload_hash);
-      const ord = ordersBySn.get(row.order_sn);
+      const ord = ordersByShopSn.get(`${row.shop_id}\0${row.order_sn}`);
       const rawStatus = parsed.rawStatus || row.status;
       const returnType = row.event_id.startsWith('ret_')
         ? classifyReturnType(rawStatus, 'RETURN_REFUND')
@@ -421,8 +434,24 @@ export class OrderReturnsService {
           updated_at: number;
         }>();
 
-      for (const ord of ordRes.results ?? []) {
-        if (seenLedgerReturnOrders.has(ord.order_sn)) continue;
+      const rawOrdRows = ordRes.results ?? [];
+      const candidateSns = rawOrdRows
+        .map((o) => String(o.order_sn || '').trim())
+        .filter((sn) => sn && !seenLedgerReturnOrders.has(`${sId}\0${sn}`));
+      const existingRetOrderSns = new Set<string>();
+      if (candidateSns.length > 0) {
+        const snPh = candidateSns.map(() => '?').join(', ');
+        const existingRetRes = await db
+          .prepare(`SELECT order_sn FROM return_orders WHERE shop_id = ? AND order_sn IN (${snPh});`)
+          .bind(sId, ...candidateSns)
+          .all<{ order_sn: string }>();
+        for (const r of existingRetRes.results ?? []) {
+          if (r.order_sn) existingRetOrderSns.add(r.order_sn);
+        }
+      }
+
+      for (const ord of rawOrdRows) {
+        if (seenLedgerReturnOrders.has(`${ord.shop_id}\0${ord.order_sn}`) || existingRetOrderSns.has(ord.order_sn)) continue;
         const returnType = classifyReturnType(ord.status);
         const returnStatus =
           ord.status === 'RETURNED' || ord.status === 'REFUNDED'
@@ -439,7 +468,10 @@ export class OrderReturnsService {
           eventTs: Number(ord.updated_at || nowMs),
           insertOnly: true,
         });
-        if (up.changed) upsertedFromOrders++;
+        if (up.changed) {
+          existingRetOrderSns.add(ord.order_sn);
+          upsertedFromOrders++;
+        }
       }
     }
 
@@ -483,6 +515,7 @@ export class OrderReturnsService {
 
     let polledShops = 0;
     let upsertedLive = 0;
+    let hydratedOrders = 0;
     const errors: string[] = [];
 
     for (const shop of candidateShops) {
@@ -500,43 +533,61 @@ export class OrderReturnsService {
           const retRes = await connector.fetchReturnList(authCtx, {
             lookbackWindowMs: 14 * 24 * 3600 * 1000,
             pageSize: 30,
+            maxPages: 2,
             nowMs,
           });
+          const byOrderSn = new Map<string, any>();
           if (!retRes?.ok) {
             errors.push(`${shop.shop_name}: ${retRes?.errorMessage || retRes?.errorCode || 'Shopee poll lỗi'}`);
           } else {
             for (const item of retRes.items ?? []) {
+              const sn = String(item.orderSn || '').trim();
+              if (sn) byOrderSn.set(sn, item);
+              const reasonCombined = normalizeReturnReasonVi(item.reason ?? null, item.textReason ?? null);
               const up = await this.upsertMarketplaceReturn(db, {
                 returnId: String(item.returnSn || '').trim(),
-                orderSn: String(item.orderSn || '').trim(),
+                orderSn: sn,
                 shopId: shop.shop_id,
                 channel: ch,
                 returnType: 'RETURN_REFUND',
                 rawStatus: String(item.status || ''),
-                reason: item.reason ?? null,
+                trackingNumber: item.trackingNumber ?? null,
+                reason: reasonCombined ?? item.reason ?? null,
                 refundAmount: Number(item.refundAmount ?? 0),
                 eventTs: Number(item.updateTimeMs ?? item.createTimeMs ?? nowMs),
               });
               if (up.changed) upsertedLive++;
             }
           }
+          hydratedOrders += await this.hydrateMissingShopReturnOrders(db, {
+            shopId: shop.shop_id,
+            channel: 'shopee',
+            connector,
+            authCtx,
+            polledByOrderSn: byOrderSn,
+          });
         } else if (ch === 'lazada' && typeof connector?.fetchReverseOrders === 'function') {
           const retRes = await connector.fetchReverseOrders(authCtx, {
             lookbackWindowMs: 14 * 24 * 3600 * 1000,
             pageSize: 30,
+            maxPages: 2,
             nowMs,
           });
+          const byOrderSn = new Map<string, any>();
           if (!retRes?.ok) {
             errors.push(`${shop.shop_name}: ${retRes?.errorMessage || retRes?.errorCode || 'Lazada poll lỗi'}`);
           } else {
             for (const item of retRes.items ?? []) {
+              const sn = String(item.orderSn || '').trim();
+              if (sn) byOrderSn.set(sn, item);
               const up = await this.upsertMarketplaceReturn(db, {
                 returnId: String(item.reverseOrderId || '').trim(),
-                orderSn: String(item.orderSn || '').trim(),
+                orderSn: sn,
                 shopId: shop.shop_id,
                 channel: ch,
                 returnType: classifyReturnType(String(item.status || ''), item.requestType || 'RETURN_REFUND'),
                 rawStatus: String(item.status || ''),
+                trackingNumber: item.trackingNumber ?? null,
                 reason: item.reasonText ?? null,
                 refundAmount: Number(item.refundAmount ?? 0),
                 eventTs: Number(item.updateTimeMs ?? item.createTimeMs ?? nowMs),
@@ -544,6 +595,13 @@ export class OrderReturnsService {
               if (up.changed) upsertedLive++;
             }
           }
+          hydratedOrders += await this.hydrateMissingShopReturnOrders(db, {
+            shopId: shop.shop_id,
+            channel: 'lazada',
+            connector,
+            authCtx,
+            polledByOrderSn: byOrderSn,
+          });
         }
       } catch (err: any) {
         errors.push(`${shop.shop_name}: ${err?.message || 'Lỗi kết nối sàn'}`);
@@ -556,13 +614,222 @@ export class OrderReturnsService {
       nowMs,
     });
 
+    invalidateOrderReadCache(db);
+
     return {
       polledShops,
       upsertedLive,
       upsertedFromLedger: backfill.upsertedFromLedger,
       upsertedFromOrders: backfill.upsertedFromOrders,
+      hydratedOrders,
       errors,
     };
+  }
+
+  /**
+   * Hydrates return orders whose Order Core rows (`orders` / `order_items`) are absent or incomplete
+   * directly into the canonical `orders` & `order_items` tables.
+   */
+  private async hydrateMissingShopReturnOrders(
+    db: D1Database,
+    params: {
+      readonly shopId: string;
+      readonly channel: 'shopee' | 'lazada';
+      readonly connector: any;
+      readonly authCtx: any;
+      readonly polledByOrderSn: ReadonlyMap<string, any>;
+    }
+  ): Promise<number> {
+    const existingRet = await db
+      .prepare(
+        `SELECT order_sn
+           FROM return_orders
+          WHERE shop_id = ? AND channel = ?
+          ORDER BY updated_at DESC
+          LIMIT 60;`
+      )
+      .bind(params.shopId, params.channel)
+      .all<{ order_sn: string }>();
+
+    const candidateSns = Array.from(
+      new Set([
+        ...(existingRet.results ?? []).map((r) => String(r.order_sn || '').trim()),
+        ...Array.from(params.polledByOrderSn.keys()),
+      ].filter(Boolean))
+    ).slice(0, 60);
+
+    if (candidateSns.length === 0) return 0;
+
+    const existingOrders = await loadScopedOrdersMap(
+      db,
+      candidateSns.map((sn) => ({ shop_id: params.shopId, order_sn: sn }))
+    );
+    const existingItems = await loadOrderItemsByOrderId(
+      db,
+      Array.from(existingOrders.values()).map((o) => o.id)
+    );
+
+    const missingSns: string[] = [];
+    for (const sn of candidateSns) {
+      const ord = existingOrders.get(`${params.shopId}\0${sn}`);
+      const items = ord ? (existingItems.get(ord.id) ?? []) : [];
+      const lacksMediaAndPrice =
+        items.length > 0 && items.every((it) => !it.image_url && Number(it.price || 0) <= 0);
+      if (!ord || items.length === 0 || lacksMediaAndPrice || !ord.tracking_number) {
+        missingSns.push(sn);
+      }
+    }
+
+    if (missingSns.length === 0) return 0;
+
+    let hydratedCount = 0;
+    if (params.channel === 'lazada') {
+      const batch =
+        typeof params.connector?.fetchOrdersItemsBatchForHydration === 'function'
+          ? await params.connector.fetchOrdersItemsBatchForHydration(params.authCtx, missingSns, {
+              detailFetchLimit: 6,
+            })
+          : { ok: false, itemsByOrderId: new Map(), orderMetaByOrderId: new Map() };
+
+      for (const sn of missingSns) {
+        const fetchedItems = batch.itemsByOrderId?.get(sn) ?? [];
+        const meta = batch.orderMetaByOrderId?.get(sn);
+        const polled = params.polledByOrderSn.get(sn);
+        const polledItems: any[] = Array.isArray(polled?.items) ? polled.items : [];
+
+        const normalizedItems =
+          fetchedItems.length > 0
+            ? fetchedItems.map((it: any) => ({
+                sku: String(it.sku || it.orderItemId || 'NOSKU'),
+                itemName: String(it.name || it.sku || 'Lazada Item'),
+                quantity: 1,
+                price: Number(it.paidPrice || it.itemPrice || 0),
+                imageUrl: it.productMainImage || null,
+                marketplaceItemId: it.productId || null,
+                marketplaceVariantId: it.skuId || null,
+              }))
+            : polledItems.map((it: any) => ({
+                sku: String(it.sku || 'NOSKU'),
+                itemName: String(it.itemName || it.sku || 'Lazada Item'),
+                quantity: Number(it.quantity || 1),
+                price: Number(it.unitPrice || 0),
+                imageUrl: it.imageUrl || null,
+                marketplaceItemId: it.marketplaceItemId || null,
+                marketplaceVariantId: it.marketplaceVariantId || null,
+              }));
+
+        const firstFetched = fetchedItems[0];
+        const firstPolledItem = polledItems[0];
+        const resolvedTracking =
+          firstFetched?.trackingCode || polled?.trackingNumber || firstPolledItem?.trackingNumber || null;
+        const resolvedCarrier =
+          firstFetched?.shipmentProvider || polled?.shippingCarrier || firstPolledItem?.shippingCarrier || null;
+        const resolvedBuyer = meta?.buyerName || polled?.buyerName || null;
+        const resolvedAmount =
+          (meta?.totalAmount && meta.totalAmount > 0 ? meta.totalAmount : null) ??
+          (polled?.refundAmount && polled.refundAmount > 0 ? polled.refundAmount : null) ??
+          normalizedItems.reduce((s: number, it: any) => s + Number(it.price || 0) * Number(it.quantity || 1), 0);
+
+        if (normalizedItems.length === 0 && !resolvedTracking && !resolvedBuyer && resolvedAmount <= 0) {
+          continue;
+        }
+
+        const hy = await hydrateReturnOrderIntoOrderCore(db, {
+          channel: 'lazada',
+          shopId: params.shopId,
+          orderSn: sn,
+          status: meta?.status || polled?.status || 'RETURNED',
+          totalAmount: resolvedAmount,
+          buyerName: resolvedBuyer,
+          trackingNumber: resolvedTracking,
+          shippingCarrier: resolvedCarrier,
+          paymentMethod: meta?.paymentMethod ?? null,
+          createdAtMs: meta?.createdAtMs ?? polled?.createTimeMs ?? null,
+          updatedAtMs: meta?.updatedAtMs ?? polled?.updateTimeMs ?? null,
+          items: normalizedItems,
+        });
+        if (hy.hydratedItems > 0 || hy.orderCreated) hydratedCount++;
+
+        if (resolvedTracking && isGenuineCarrierTracking(resolvedTracking, sn)) {
+          await db
+            .prepare(
+              `UPDATE return_orders
+                  SET tracking_number = COALESCE(tracking_number, ?)
+                WHERE shop_id = ? AND order_sn = ?;`
+            )
+            .bind(String(resolvedTracking).trim(), params.shopId, sn)
+            .run();
+        }
+      }
+    } else if (params.channel === 'shopee') {
+      const payloads: ReadonlyArray<any> =
+        typeof params.connector?.fetchOrdersForReturnHydration === 'function'
+          ? await params.connector.fetchOrdersForReturnHydration(params.authCtx, missingSns)
+          : [];
+      const payloadBySn = new Map<string, any>();
+      for (const p of payloads) {
+        if (p?.externalOrderId) payloadBySn.set(String(p.externalOrderId).trim(), p);
+      }
+
+      for (const sn of missingSns) {
+        const p = payloadBySn.get(sn);
+        const polled = params.polledByOrderSn.get(sn);
+        const pItems: any[] = Array.isArray(p?.items) ? p.items : [];
+        const polledItems: any[] = Array.isArray(polled?.items) ? polled.items : [];
+        const normalizedItems =
+          pItems.length > 0
+            ? pItems.map((it: any) => ({
+                sku: String(it.externalSku || 'NOSKU'),
+                itemName: String(it.itemName || it.externalSku || 'Shopee Item'),
+                quantity: Number(it.quantity || 1),
+                price: Number(it.unitPrice || 0),
+                imageUrl: it.imageUrl || null,
+                marketplaceItemId: it.externalItemId || null,
+                marketplaceVariantId: it.externalVariantId || null,
+              }))
+            : polledItems.map((it: any) => ({
+                sku: String(it.sku || 'NOSKU'),
+                itemName: String(it.itemName || it.sku || 'Shopee Item'),
+                quantity: Number(it.quantity || 1),
+                price: Number(it.unitPrice || 0),
+                imageUrl: it.imageUrl || null,
+                marketplaceItemId: it.marketplaceItemId || null,
+                marketplaceVariantId: it.marketplaceVariantId || null,
+              }));
+
+        const resolvedTracking = p?.trackingNumber || polled?.trackingNumber || null;
+        if (normalizedItems.length === 0 && !p && !resolvedTracking) continue;
+
+        const hy = await hydrateReturnOrderIntoOrderCore(db, {
+          channel: 'shopee',
+          shopId: params.shopId,
+          orderSn: sn,
+          status: p?.status || polled?.status || 'TO_RETURN',
+          totalAmount: p?.totalAmount ?? polled?.refundAmount ?? 0,
+          buyerName: p?.buyerName || polled?.buyerName || null,
+          trackingNumber: resolvedTracking,
+          shippingCarrier: p?.shippingCarrier || null,
+          paymentMethod: p?.paymentMethod || null,
+          createdAtMs: p?.createdAtIso ? Date.parse(p.createdAtIso) : (polled?.createTimeMs ?? null),
+          updatedAtMs: p?.updatedAtIso ? Date.parse(p.updatedAtIso) : (polled?.updateTimeMs ?? null),
+          items: normalizedItems,
+        });
+        if (hy.hydratedItems > 0 || hy.orderCreated) hydratedCount++;
+
+        if (resolvedTracking && isGenuineCarrierTracking(resolvedTracking, sn)) {
+          await db
+            .prepare(
+              `UPDATE return_orders
+                  SET tracking_number = COALESCE(tracking_number, ?)
+                WHERE shop_id = ? AND order_sn = ?;`
+            )
+            .bind(String(resolvedTracking).trim(), params.shopId, sn)
+            .run();
+        }
+      }
+    }
+
+    return hydratedCount;
   }
 
   async listReturns(
@@ -577,11 +844,13 @@ export class OrderReturnsService {
       readonly limit?: number;
       readonly offset?: number;
       readonly autoBackfill?: boolean;
+      readonly bucket?: R2Bucket;
     } = {}
   ): Promise<{
     readonly items: ReadonlyArray<ReturnOrderView>;
     readonly total: number;
     readonly counts: ReturnSummaryCounts;
+    readonly channelCounts: ReturnChannelCounts;
   }> {
     const emptyCounts: ReturnSummaryCounts = {
       all: 0,
@@ -592,15 +861,16 @@ export class OrderReturnsService {
       shipperReturned: 0,
       restocked: 0,
     };
+    const emptyChannelCounts: ReturnChannelCounts = { all: 0, shopee: 0, lazada: 0, tiktok: 0 };
     const scopedShopSet = params.allowedShopIds
       ? new Set(params.allowedShopIds.map((s) => String(s).trim()).filter(Boolean))
       : null;
 
     if (scopedShopSet && scopedShopSet.size === 0) {
-      return { items: [], total: 0, counts: emptyCounts };
+      return { items: [], total: 0, counts: emptyCounts, channelCounts: emptyChannelCounts };
     }
     if (params.shopId && scopedShopSet && !scopedShopSet.has(params.shopId)) {
-      return { items: [], total: 0, counts: emptyCounts };
+      return { items: [], total: 0, counts: emptyCounts, channelCounts: emptyChannelCounts };
     }
 
     const isInitialUnfilteredRead =
@@ -676,11 +946,20 @@ export class OrderReturnsService {
       rawRows = res.results ?? [];
     }
 
+    const channelCounts: ReturnChannelCounts = {
+      all: rawRows.length,
+      shopee: rawRows.filter((r) => String(r.channel || '').toLowerCase() === 'shopee').length,
+      lazada: rawRows.filter((r) => String(r.channel || '').toLowerCase() === 'lazada').length,
+      tiktok: rawRows.filter((r) => String(r.channel || '').toLowerCase() === 'tiktok').length,
+    };
+
     const chFilter = params.channel && params.channel !== 'all' ? params.channel.trim().toLowerCase() : '';
     const channelFiltered = rawRows.filter((r) => !chFilter || String(r.channel || '').toLowerCase() === chFilter);
 
-    const orderSns = Array.from(new Set(channelFiltered.map((r) => r.order_sn).filter(Boolean)));
-    const ordersMap = await this.loadOrdersMap(db, orderSns);
+    const ordersMap = await loadScopedOrdersMap(
+      db,
+      channelFiltered.map((r) => ({ shop_id: r.shop_id, order_sn: r.order_sn }))
+    );
     const orderIds = Array.from(
       new Set(
         Array.from(ordersMap.values())
@@ -688,13 +967,20 @@ export class OrderReturnsService {
           .filter(Boolean)
       )
     );
-    const [itemsMap, shopsMap] = await Promise.all([
-      this.loadOrderItemsMap(db, orderIds),
+    const [itemsByOrderId, shopsMap] = await Promise.all([
+      loadOrderItemsByOrderId(db, orderIds),
       this.loadShopsMap(db),
     ]);
+    const itemsByPairMap = await batchEnrichReturnItemsWithProductCore(
+      db,
+      channelFiltered,
+      ordersMap,
+      itemsByOrderId
+    );
 
     const enriched: ReturnOrderView[] = channelFiltered.map((r) => {
-      const ord = ordersMap.get(r.order_sn);
+      const pairKey = `${r.shop_id}\0${r.order_sn}`;
+      const ord = ordersMap.get(pairKey);
       const rawTracking = r.tracking_number || ord?.tracking_number || null;
       const tracking = rawTracking && isGenuineCarrierTracking(rawTracking) ? rawTracking : null;
       const parts = String(r.id || '').split(':');
@@ -705,6 +991,11 @@ export class OrderReturnsService {
       const rStatus = (['PENDING', 'SHIPPER_RETURNED', 'RECEIVED', 'RESTOCKED', 'REJECTED'].includes(r.return_status)
         ? r.return_status
         : 'PENDING') as ReturnOrderStatus;
+      const rowItems = itemsByPairMap.get(pairKey) ?? [];
+      const fallbackAmount =
+        Number(ord?.total_amount ?? 0) > 0
+          ? Number(ord?.total_amount ?? 0)
+          : rowItems.reduce((sum, it) => sum + Number(it.price || 0) * Number(it.quantity || 1), 0);
       return {
         id: r.id,
         return_sn: returnSn,
@@ -719,12 +1010,13 @@ export class OrderReturnsService {
         shipping_carrier: ord?.shipping_carrier ?? null,
         buyer_name: ord?.buyer_name ?? null,
         order_status: ord?.status ?? null,
-        total_amount: Number(ord?.total_amount ?? 0),
+        total_amount: fallbackAmount,
         refund_amount: Number(r.refund_amount ?? 0),
         reason: r.reason ?? null,
+        reason_vi: normalizeReturnReasonVi(r.reason),
         restocked: Number(r.restocked ?? 0),
         r2_video_key: r.r2_video_key ?? null,
-        items: itemsMap.get(r.order_sn) ?? [],
+        items: rowItems,
         created_at: Number(r.created_at || 0),
         updated_at: Number(r.updated_at || 0),
       };
@@ -741,8 +1033,13 @@ export class OrderReturnsService {
           if (row.return_sn.toLowerCase().includes(q)) return true;
           if ((row.tracking_number || '').toLowerCase().includes(q)) return true;
           if ((row.reason || '').toLowerCase().includes(q)) return true;
+          if ((row.reason_vi || '').toLowerCase().includes(q)) return true;
           return row.items.some(
-            (it) => it.sku.toLowerCase().includes(q) || it.item_name.toLowerCase().includes(q)
+            (it) =>
+              it.sku.toLowerCase().includes(q) ||
+              it.item_name.toLowerCase().includes(q) ||
+              (it.master_sku || '').toLowerCase().includes(q) ||
+              (it.warehouse_product_name || '').toLowerCase().includes(q)
           );
         });
 
@@ -772,10 +1069,30 @@ export class OrderReturnsService {
 
     const limit = Math.max(1, Math.min(100, Number(params.limit || 50) || 50));
     const offset = Math.max(0, Number(params.offset || 0) || 0);
+    const paged = filtered.slice(offset, offset + limit);
+
+    const financeMap = await batchLoadFinanceCoreForReturns(
+      db,
+      params.bucket,
+      ordersMap,
+      paged.map((r) => ({
+        shop_id: r.shop_id,
+        order_sn: r.order_sn,
+        channel: r.channel,
+        total_amount: r.total_amount || r.refund_amount,
+      }))
+    );
+
+    const pagedWithFinance: ReturnOrderView[] = paged.map((row) => ({
+      ...row,
+      finance_summary: financeMap.get(`${row.shop_id}\0${row.order_sn}`) ?? null,
+    }));
+
     return {
-      items: filtered.slice(offset, offset + limit),
+      items: pagedWithFinance,
       total: filtered.length,
       counts,
+      channelCounts,
     };
   }
 
@@ -865,10 +1182,10 @@ export class OrderReturnsService {
         };
       }
     } else {
-      const ordersMap = await this.loadOrdersMap(db, [row.order_sn]);
-      const ordId = ordersMap.get(row.order_sn)?.id || row.order_sn;
-      const itemsMap = await this.loadOrderItemsMap(db, [ordId]);
-      const orderItems = itemsMap.get(row.order_sn) ?? [];
+      const ordersMap = await loadScopedOrdersMap(db, [{ shop_id: row.shop_id, order_sn: row.order_sn }]);
+      const ordId = ordersMap.get(`${row.shop_id}\0${row.order_sn}`)?.id || '';
+      const itemsMap = ordId ? await loadOrderItemsByOrderId(db, [ordId]) : new Map();
+      const orderItems = ordId ? (itemsMap.get(ordId) ?? []) : [];
 
       const aggregatedBySku = new Map<string, number>();
       for (const item of orderItems) {
@@ -878,6 +1195,24 @@ export class OrderReturnsService {
         aggregatedBySku.set(cleanSku, (aggregatedBySku.get(cleanSku) ?? 0) + qty);
       }
 
+      let enrichedMasterBySku: Map<string, string> | null = null;
+      const resolveFallbackMasterSku = async (channelSku: string): Promise<string | null> => {
+        if (!enrichedMasterBySku) {
+          enrichedMasterBySku = new Map();
+          const enrichedMap = await batchEnrichReturnItemsWithProductCore(db, [row], ordersMap, itemsMap);
+          for (const item of enrichedMap.get(`${row.shop_id}\0${row.order_sn}`) ?? []) {
+            if (item.warehouse_linked && item.master_sku && item.master_sku !== item.sku) {
+              enrichedMasterBySku.set(item.sku, item.master_sku);
+            }
+          }
+        }
+        return enrichedMasterBySku.get(channelSku) ?? null;
+      };
+
+      const restockNote = params.note
+        ? `Nhận hoàn kho đơn #${row.order_sn}: ${params.note}`
+        : `Xác nhận nhận hàng hoàn đơn #${row.order_sn}`;
+
       for (const [sku, quantity] of aggregatedBySku.entries()) {
         try {
           await ledgerService.restockReturnedOrder(db, {
@@ -886,13 +1221,30 @@ export class OrderReturnsService {
             channel: row.channel,
             items: [{ sku, quantity }],
             operatorId: params.operatorId,
-            note: params.note
-              ? `Nhận hoàn kho đơn #${row.order_sn}: ${params.note}`
-              : `Xác nhận nhận hàng hoàn đơn #${row.order_sn}`,
+            note: restockNote,
           });
           restockedSkus.push(sku);
         } catch (err: any) {
           if (err instanceof InventoryLedgerError && err.code === 'SKU_NOT_FOUND') {
+            const fallbackMasterSku = await resolveFallbackMasterSku(sku);
+            if (fallbackMasterSku) {
+              try {
+                await ledgerService.restockReturnedOrder(db, {
+                  orderSn: row.order_sn,
+                  shopId: row.shop_id,
+                  channel: row.channel,
+                  items: [{ sku: fallbackMasterSku, quantity }],
+                  operatorId: params.operatorId,
+                  note: restockNote,
+                });
+                restockedSkus.push(fallbackMasterSku);
+                continue;
+              } catch (fallbackErr: any) {
+                if (!(fallbackErr instanceof InventoryLedgerError && fallbackErr.code === 'SKU_NOT_FOUND')) {
+                  throw fallbackErr;
+                }
+              }
+            }
             unmappedSkus.push(sku);
           } else {
             throw err;
@@ -1079,62 +1431,6 @@ export class OrderReturnsService {
       unmappedSkus: Array.from(unmappedSkuSet),
       results,
     };
-  }
-
-  private async loadOrdersMap(
-    db: D1Database,
-    orderSns: ReadonlyArray<string>
-  ): Promise<Map<string, { id: string; order_sn: string; status: string; tracking_number: string | null; shipping_carrier: string | null; buyer_name: string | null; total_amount: number }>> {
-    const map = new Map<string, any>();
-    const unique = Array.from(new Set(orderSns.filter(Boolean)));
-    for (let i = 0; i < unique.length; i += 30) {
-      const chunk = unique.slice(i, i + 30);
-      const ph = chunk.map(() => '?').join(', ');
-      const res = await db
-        .prepare(
-          `SELECT id, order_sn, status, tracking_number, shipping_carrier, buyer_name, total_amount
-           FROM orders
-           WHERE order_sn IN (${ph});`
-        )
-        .bind(...chunk)
-        .all<any>();
-      for (const r of res.results ?? []) {
-        map.set(r.order_sn, r);
-      }
-    }
-    return map;
-  }
-
-  private async loadOrderItemsMap(
-    db: D1Database,
-    orderIds: ReadonlyArray<string>
-  ): Promise<Map<string, ReturnOrderItemPreview[]>> {
-    const map = new Map<string, ReturnOrderItemPreview[]>();
-    const unique = Array.from(new Set(orderIds.filter(Boolean)));
-    for (let i = 0; i < unique.length; i += 30) {
-      const chunk = unique.slice(i, i + 30);
-      const ph = chunk.map(() => '?').join(', ');
-      const res = await db
-        .prepare(
-          `SELECT order_id, order_sn, sku, item_name, quantity, price, image_url
-           FROM order_items
-           WHERE order_id IN (${ph});`
-        )
-        .bind(...chunk)
-        .all<any>();
-      for (const r of res.results ?? []) {
-        const list = map.get(r.order_sn) ?? [];
-        list.push({
-          sku: String(r.sku || ''),
-          item_name: String(r.item_name || r.sku || ''),
-          quantity: Number(r.quantity || 1),
-          price: Number(r.price || 0),
-          image_url: r.image_url ?? null,
-        });
-        map.set(r.order_sn, list);
-      }
-    }
-    return map;
   }
 
   private async loadShopsMap(db: D1Database): Promise<Map<string, string>> {

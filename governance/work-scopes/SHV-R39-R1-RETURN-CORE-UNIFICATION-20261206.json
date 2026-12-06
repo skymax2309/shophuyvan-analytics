@@ -1,0 +1,17 @@
+{
+    "schema":  "shv-work-scope/v1",
+    "workId":  "SHV-R39-R1-RETURN-CORE-UNIFICATION-20261206",
+    "scope":  "analytics",
+    "allowedPaths":  [
+                         "services/app/src/modules/channels/lazada/lazada.connector.ts",
+                         "services/app/src/modules/channels/shopee/shopee.connector.ts",
+                         "services/app/src/modules/orders/order-returns-core-enricher.ts",
+                         "services/app/src/modules/orders/order-returns.service.ts",
+                         "services/app/src/modules/orders/orders.routes.ts",
+                         "apps/fe/js/orders/order-returns-manager.js",
+                         "apps/fe/css/orders/orders-desktop.css",
+                         "apps/fe/css/r35-erp-mobile.css",
+                         "tests/unit/r39-r1-return-core-unification.test.ts",
+                         "governance/work-scopes/SHV-R39-R1-RETURN-CORE-UNIFICATION-20261206.json"
+                     ]
+}

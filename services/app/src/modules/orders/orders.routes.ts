@@ -1020,6 +1020,7 @@ export function registerOrderRoutes(
         limit: Number(c.req.query('limit') || 50) || 50,
         offset: Number(c.req.query('offset') || 0) || 0,
         autoBackfill: true,
+        bucket: validatedEnv.BUCKET,
       });
       return c.json(createSuccessResponse(data));
     } catch (err: any) {

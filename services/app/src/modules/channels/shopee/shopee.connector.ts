@@ -82,12 +82,26 @@ export interface ShopeeTrackingInfoResult {
   readonly rateLimited?: boolean;
 }
 
+export interface ShopeeReturnLineItem {
+  readonly sku: string;
+  readonly itemName: string;
+  readonly quantity: number;
+  readonly unitPrice: number;
+  readonly imageUrl?: string;
+  readonly marketplaceItemId?: string;
+  readonly marketplaceVariantId?: string;
+}
+
 export interface ShopeeReturnSummary {
   readonly returnSn: string;
   readonly orderSn: string;
   readonly status: string;
   readonly reason?: string;
+  readonly textReason?: string;
   readonly refundAmount?: number;
+  readonly trackingNumber?: string;
+  readonly buyerName?: string;
+  readonly items?: ReadonlyArray<ShopeeReturnLineItem>;
   readonly createTimeMs: number | null;
   readonly updateTimeMs: number | null;
 }
@@ -1517,14 +1531,15 @@ export class ShopeeConnector implements IChannelConnector {
   }
 
   /**
-   * Read-only official Shopee V2 `v2.returns.get_return_list` polling (`<= 1` subrequest).
-   * Fail-soft on permission/quota errors so background cron stays resilient.
+   * Read-only official Shopee V2 `v2.returns.get_return_list` polling (bounded pages)
+   * + batched `get_order_detail` hydration helper without tracking fan-out.
    */
   async fetchReturnList(
     auth: ChannelAuthContext,
     options: {
       readonly lookbackWindowMs?: number;
       readonly pageSize?: number;
+      readonly maxPages?: number;
       readonly nowMs?: number;
     } = {}
   ): Promise<ShopeeReturnListResult> {
@@ -1542,86 +1557,129 @@ export class ShopeeConnector implements IChannelConnector {
       const pageSize =
         typeof options.pageSize === 'number' && Number.isFinite(options.pageSize)
           ? Math.min(50, Math.max(1, Math.trunc(options.pageSize)))
-          : 20;
+          : 30;
+      const maxPages =
+        typeof options.maxPages === 'number' && Number.isFinite(options.maxPages)
+          ? Math.min(3, Math.max(1, Math.trunc(options.maxPages)))
+          : 2;
 
       const updateToSec = Math.floor(nowMs / 1000);
       const updateFromSec = Math.max(1, updateToSec - Math.floor(windowMs / 1000));
       const path = '/api/v2/returns/get_return_list';
-      const timestamp = updateToSec;
-      const sign = await signShopeeShopApi({
-        partnerId,
-        partnerKey,
-        path,
-        timestamp,
-        accessToken,
-        shopId,
-      });
-
-      const url = new URL(`${baseUrl}${path}`);
-      url.searchParams.set('partner_id', partnerId);
-      url.searchParams.set('timestamp', String(timestamp));
-      url.searchParams.set('access_token', accessToken);
-      url.searchParams.set('shop_id', shopId);
-      url.searchParams.set('sign', sign);
-      url.searchParams.set('page_no', '0');
-      url.searchParams.set('page_size', String(pageSize));
-      url.searchParams.set('update_time_from', String(updateFromSec));
-      url.searchParams.set('update_time_to', String(updateToSec));
-
-      const res = await this.fetcher(url.toString(), { method: 'GET' });
-      let json: any;
-      try {
-        json = await res.json();
-      } catch {
-        return {
-          ok: false,
-          items: [],
-          permissionMissing: res.status === 401 || res.status === 403,
-          errorCode: 'SHOPEE_RETURNS_INVALID_JSON',
-          errorMessage: `Invalid JSON response (HTTP ${res.status})`,
-        };
-      }
-      if (!res.ok || json?.error) {
-        const errCode = String(json?.error || res.status || 'SHOPEE_RETURNS_ERROR');
-        const errMsg = String(json?.message || 'Shopee return list lookup failed');
-        const lower = `${errCode} ${errMsg}`.toLowerCase();
-        return {
-          ok: false,
-          items: [],
-          permissionMissing:
-            res.status === 401 ||
-            res.status === 403 ||
-            lower.includes('error_auth') ||
-            lower.includes('error_permission') ||
-            lower.includes('no_access') ||
-            lower.includes('scope'),
-          subrequestBudgetExhausted: lower.includes('too many subrequests'),
-          errorCode: errCode,
-          errorMessage: errMsg,
-        };
-      }
-
-      const rawList: any[] = Array.isArray(json?.response?.return)
-        ? json.response.return
-        : Array.isArray(json?.response?.return_list)
-          ? json.response.return_list
-          : [];
       const items: ShopeeReturnSummary[] = [];
-      for (const r of rawList) {
-        const returnSn = String(r?.return_sn ?? '').trim();
-        const orderSn = String(r?.order_sn ?? '').trim();
-        const status = String(r?.status ?? '').trim().toUpperCase();
-        if (!returnSn || !orderSn || !status) continue;
-        const refundNum = Number(r?.refund_amount);
-        items.push({
-          returnSn,
-          orderSn,
-          status,
-          ...(typeof r?.reason === 'string' && r.reason.trim() ? { reason: r.reason.trim() } : {}),
-          ...(Number.isFinite(refundNum) && refundNum > 0 ? { refundAmount: refundNum } : {}),
-          createTimeMs: parseAuthoritativeProviderTimestampMs(r?.create_time) ?? null,
-          updateTimeMs: parseAuthoritativeProviderTimestampMs(r?.update_time) ?? null,
+      const seenReturnSns = new Set<string>();
+
+      for (let pageNo = 0; pageNo < maxPages; pageNo++) {
+        const timestamp = Math.floor(Date.now() / 1000);
+        const sign = await signShopeeShopApi({
+          partnerId,
+          partnerKey,
+          path,
+          timestamp,
+          accessToken,
+          shopId,
         });
+
+        const url = new URL(`${baseUrl}${path}`);
+        url.searchParams.set('partner_id', partnerId);
+        url.searchParams.set('timestamp', String(timestamp));
+        url.searchParams.set('access_token', accessToken);
+        url.searchParams.set('shop_id', shopId);
+        url.searchParams.set('sign', sign);
+        url.searchParams.set('page_no', String(pageNo));
+        url.searchParams.set('page_size', String(pageSize));
+        url.searchParams.set('update_time_from', String(updateFromSec));
+        url.searchParams.set('update_time_to', String(updateToSec));
+
+        const res = await this.fetcher(url.toString(), { method: 'GET' });
+        let json: any;
+        try {
+          json = await res.json();
+        } catch {
+          return {
+            ok: false,
+            items: [],
+            permissionMissing: res.status === 401 || res.status === 403,
+            errorCode: 'SHOPEE_RETURNS_INVALID_JSON',
+            errorMessage: `Invalid JSON response (HTTP ${res.status})`,
+          };
+        }
+        if (!res.ok || json?.error) {
+          const errCode = String(json?.error || res.status || 'SHOPEE_RETURNS_ERROR');
+          const errMsg = String(json?.message || 'Shopee return list lookup failed');
+          const lower = `${errCode} ${errMsg}`.toLowerCase();
+          return {
+            ok: false,
+            items: [],
+            permissionMissing:
+              res.status === 401 ||
+              res.status === 403 ||
+              lower.includes('error_auth') ||
+              lower.includes('error_permission') ||
+              lower.includes('no_access') ||
+              lower.includes('scope'),
+            subrequestBudgetExhausted: lower.includes('too many subrequests'),
+            errorCode: errCode,
+            errorMessage: errMsg,
+          };
+        }
+
+        const rawList: any[] = Array.isArray(json?.response?.return)
+          ? json.response.return
+          : Array.isArray(json?.response?.return_list)
+            ? json.response.return_list
+            : [];
+        for (const r of rawList) {
+          const returnSn = String(r?.return_sn ?? '').trim();
+          const orderSn = String(r?.order_sn ?? '').trim();
+          const status = String(r?.status ?? '').trim().toUpperCase();
+          if (!returnSn || !orderSn || !status || seenReturnSns.has(returnSn)) continue;
+          seenReturnSns.add(returnSn);
+          const refundNum = Number(r?.refund_amount);
+          const rawTracking = typeof r?.tracking_number === 'string' ? r.tracking_number.trim() : undefined;
+          const trackingClean = sanitizeTrackingNumber(rawTracking, orderSn);
+          const buyerName = typeof r?.user?.username === 'string' && r.user.username.trim() ? r.user.username.trim() : undefined;
+          const textReason = typeof r?.text_reason === 'string' && r.text_reason.trim() ? r.text_reason.trim() : undefined;
+          const rawReturnItems: any[] = Array.isArray(r?.item) ? r.item : [];
+          const mappedItems: ShopeeReturnLineItem[] = rawReturnItems
+            .map((it: any): ShopeeReturnLineItem | null => {
+              const skuStr = String(it?.model_sku || it?.item_sku || it?.item_id || '').trim();
+              const nameStr = String(it?.name || it?.item_name || skuStr).trim();
+              if (!skuStr && !nameStr) return null;
+              const imgArr: string[] = Array.isArray(it?.images) ? it.images : [];
+              const imgUrl = typeof imgArr[0] === 'string' && imgArr[0].trim() ? imgArr[0].trim() : undefined;
+              const modelIdStr =
+                it?.model_id !== undefined && it?.model_id !== null && String(it.model_id).trim() !== ''
+                  ? String(it.model_id).trim()
+                  : undefined;
+              return {
+                sku: skuStr || nameStr.slice(0, 64),
+                itemName: nameStr || skuStr,
+                quantity: Math.max(1, Math.trunc(Number(it?.amount ?? 1) || 1)),
+                unitPrice: Number.isFinite(Number(it?.item_price)) ? Math.round(Number(it.item_price)) : 0,
+                ...(imgUrl ? { imageUrl: imgUrl } : {}),
+                ...(it?.item_id ? { marketplaceItemId: String(it.item_id) } : {}),
+                ...(modelIdStr ? { marketplaceVariantId: modelIdStr } : {}),
+              };
+            })
+            .filter((x): x is ShopeeReturnLineItem => x !== null);
+
+          items.push({
+            returnSn,
+            orderSn,
+            status,
+            ...(typeof r?.reason === 'string' && r.reason.trim() ? { reason: r.reason.trim() } : {}),
+            ...(textReason ? { textReason } : {}),
+            ...(Number.isFinite(refundNum) && refundNum > 0 ? { refundAmount: refundNum } : {}),
+            ...(trackingClean ? { trackingNumber: trackingClean } : {}),
+            ...(buyerName ? { buyerName } : {}),
+            ...(mappedItems.length > 0 ? { items: mappedItems } : {}),
+            createTimeMs: parseAuthoritativeProviderTimestampMs(r?.create_time) ?? null,
+            updateTimeMs: parseAuthoritativeProviderTimestampMs(r?.update_time) ?? null,
+          });
+        }
+
+        if (json?.response?.more !== true || rawList.length < pageSize) break;
       }
       return { ok: true, items };
     } catch (err: any) {
@@ -1636,6 +1694,88 @@ export class ShopeeConnector implements IChannelConnector {
         errorMessage: msg,
       };
     }
+  }
+
+  /**
+   * Batched `get_order_detail` lookup (50 orders / 1 subrequest) to hydrate missing
+   * return orders into Order Core (`orders` + `order_items`) without extra tracking fan-out.
+   */
+  async fetchOrdersForReturnHydration(
+    auth: ChannelAuthContext,
+    orderSns: ReadonlyArray<string>
+  ): Promise<ReadonlyArray<ExternalOrderPayload>> {
+    const cleanSns = Array.from(new Set(orderSns.map((s) => String(s || '').trim()).filter(Boolean)));
+    if (cleanSns.length === 0 || auth.credentials?.environment === 'test') return [];
+    const { partnerId, partnerKey, shopId, accessToken, baseUrl } = this.requireShopAuth(auth);
+    const detailPath = '/api/v2/order/get_order_detail';
+    const out: ExternalOrderPayload[] = [];
+
+    for (let i = 0; i < cleanSns.length; i += SHOPEE_DETAIL_BATCH_SIZE) {
+      const batch = cleanSns.slice(i, i + SHOPEE_DETAIL_BATCH_SIZE);
+      try {
+        const ts = Math.floor(Date.now() / 1000);
+        const sign = await signShopeeShopApi({ partnerId, partnerKey, path: detailPath, timestamp: ts, accessToken, shopId });
+        const url = new URL(`${baseUrl}${detailPath}`);
+        url.searchParams.set('partner_id', partnerId);
+        url.searchParams.set('timestamp', String(ts));
+        url.searchParams.set('access_token', accessToken);
+        url.searchParams.set('shop_id', shopId);
+        url.searchParams.set('sign', sign);
+        url.searchParams.set('order_sn_list', batch.join(','));
+        url.searchParams.set(
+          'response_optional_fields',
+          'buyer_username,order_status,item_list,package_list,shipping_carrier,total_amount,currency,payment_method,pay_time,create_time,update_time'
+        );
+        const res = await this.fetcher(url.toString(), { method: 'GET' });
+        const json = (await res.json()) as any;
+        if (!res.ok || json?.error) continue;
+        for (const o of json?.response?.order_list ?? []) {
+          const orderSn = String(o?.order_sn ?? '').trim();
+          if (!orderSn) continue;
+          const statusUpper = String(o?.order_status ?? 'TO_RETURN').trim().toUpperCase();
+          const rawPkgList: any[] = Array.isArray(o?.package_list) ? o.package_list : [];
+          const primaryPkgNum = sanitizePackageNumber(rawPkgList[0]?.package_number);
+          const payment = normalizeOrderPaymentMetadata({
+            paymentMethodRaw: o?.payment_method,
+            codFlag: typeof o?.cod === 'boolean' ? o.cod : null,
+            payTimeRaw: o?.pay_time,
+            orderStatus: statusUpper,
+          });
+          out.push({
+            externalOrderId: orderSn,
+            channelId: 'shopee',
+            shopId,
+            status: statusUpper,
+            currency: String(o?.currency ?? 'VND'),
+            totalAmount: Number(o?.total_amount ?? 0),
+            buyerName: o?.buyer_username ? String(o.buyer_username) : undefined,
+            ...(primaryPkgNum ? { packageNumber: primaryPkgNum } : {}),
+            shippingCarrier: o?.shipping_carrier ? String(o.shipping_carrier).trim() : undefined,
+            ...(payment.paymentMethod ? { paymentMethod: payment.paymentMethod } : {}),
+            ...(payment.paymentMethodRaw ? { paymentMethodRaw: payment.paymentMethodRaw } : {}),
+            ...(payment.paymentStatus ? { paymentStatus: payment.paymentStatus } : {}),
+            createdAtIso: toAuthoritativeIsoString(o?.create_time),
+            updatedAtIso: toAuthoritativeIsoString(o?.update_time),
+            items: Array.isArray(o?.item_list)
+              ? o.item_list.map((it: any) => ({
+                  externalItemId: String(it?.item_id ?? ''),
+                  ...(it?.model_id !== undefined && it?.model_id !== null && String(it.model_id).trim() !== ''
+                    ? { externalVariantId: String(it.model_id).trim() }
+                    : {}),
+                  externalSku: String(it?.model_sku || it?.item_sku || it?.item_id || ''),
+                  itemName: String(it?.item_name ?? 'Shopee Item'),
+                  quantity: Number(it?.model_quantity_purchased ?? 1),
+                  unitPrice: Number(it?.model_discounted_price ?? it?.model_original_price ?? 0),
+                  imageUrl: it?.image_info?.image_url ? String(it.image_info.image_url) : undefined,
+                }))
+              : [],
+          });
+        }
+      } catch {
+        // Keep hydration fail-soft
+      }
+    }
+    return out;
   }
 
   async healthCheck(): Promise<ChannelHealthStatus> {
