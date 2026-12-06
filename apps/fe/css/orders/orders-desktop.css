@@ -1016,7 +1016,7 @@
 
 .shv-ret-table {
   width: 100%;
-  table-layout: auto;
+  table-layout: fixed;
 }
 
 .shv-ret-table th,
@@ -1025,22 +1025,68 @@
   vertical-align: top;
 }
 
-.shv-ret-table th:nth-child(2),
-.shv-ret-table td:nth-child(2) {
-  min-width: 240px;
-  max-width: 310px;
+.shv-ret-table th:nth-child(1),
+.shv-ret-table td:nth-child(1) {
+  width: 32px;
+  padding: 8px 4px;
 }
 
+.shv-ret-table th:nth-child(2),
+.shv-ret-table td:nth-child(2) {
+  width: 28%;
+  overflow-wrap: break-word;
+}
+
+.shv-ret-table th:nth-child(3),
+.shv-ret-table td:nth-child(3) {
+  width: 15%;
+  overflow-wrap: anywhere;
+  font-size: 11.5px;
+}
+
+.shv-ret-table th:nth-child(4),
+.shv-ret-table td:nth-child(4) {
+  width: 17%;
+  overflow-wrap: break-word;
+  font-size: 11.5px;
+}
+
+.shv-ret-table th:nth-child(5),
+.shv-ret-table td:nth-child(5) {
+  width: 14%;
+  overflow-wrap: anywhere;
+  font-size: 11.5px;
+}
+
+.shv-ret-table th:nth-child(6),
+.shv-ret-table td:nth-child(6) {
+  width: 12%;
+  overflow-wrap: anywhere;
+  font-size: 11.5px;
+}
+
+.shv-ret-table th:nth-child(7),
 .shv-ret-act-cell {
+  width: 114px;
   text-align: right;
-  white-space: nowrap;
-  min-width: 118px;
+  white-space: normal;
+  padding-right: 10px;
 }
 
 .shv-ret-act-cell .btn {
-  padding: 6px 10px;
-  font-size: 12px;
-  white-space: nowrap;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  line-height: 1.25;
+  white-space: normal;
+  text-align: center;
+  max-width: 104px;
+  width: 100%;
+}
+
+@media (max-width: 1180px) {
+  .shv-ret-table {
+    min-width: 960px;
+  }
 }
 
 .shv-ret-confirm-box {

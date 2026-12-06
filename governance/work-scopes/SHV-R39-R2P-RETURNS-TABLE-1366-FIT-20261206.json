@@ -1,0 +1,10 @@
+{
+    "schema":  "shv-work-scope/v1",
+    "workId":  "SHV-R39-R2P-RETURNS-TABLE-1366-FIT-20261206",
+    "scope":  "analytics",
+    "baseCommit":  "c9dec081c84b768f6ca506f691f5c69cd59138bb",
+    "allowedPaths":  [
+                         "apps/fe/css/orders/orders-desktop.css",
+                         "governance/work-scopes/SHV-R39-R2P-RETURNS-TABLE-1366-FIT-20261206.json"
+                     ]
+}
