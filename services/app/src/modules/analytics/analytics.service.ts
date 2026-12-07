@@ -5,7 +5,11 @@
  */
 
 import { InventoryLedgerError, InventoryLedgerService } from '../inventory/inventory-ledger.service.ts';
-import { loadVerifiedZeroCostSkus, resolveSkuCostStatus } from '../inventory/inventory-defaults.config.ts';
+import {
+  getInventoryCostMutationEpoch,
+  loadVerifiedZeroCostSkus,
+  resolveSkuCostStatus,
+} from '../inventory/inventory-defaults.config.ts';
 
 export interface DashboardStatsSnapshot {
   readonly todayOrders: number;
@@ -1106,7 +1110,7 @@ export class AnalyticsService {
     const scopePart = scope.scopeShopIds ? scope.scopeShopIds.slice().sort().join(',') : 'all';
     const shopPart = (scope.shopId || 'all').trim();
     const channelPart = (scope.channel || 'all').trim();
-    return `v${reportCacheVersion}:${kind}:${range.preset}:${range.from}:${range.to}:${scopePart}:${shopPart}:${channelPart}:${extra || ''}`;
+    return `v${reportCacheVersion}-inv${getInventoryCostMutationEpoch()}:${kind}:${range.preset}:${range.from}:${range.to}:${scopePart}:${shopPart}:${channelPart}:${extra || ''}`;
   }
 
   /**
@@ -1622,13 +1626,14 @@ export class AnalyticsService {
           }
         }
 
+        const verifiedZeroSkus = await loadVerifiedZeroCostSkus(db);
         const invRows =
-          (await db.prepare('SELECT sku, cost_price FROM inventory WHERE cost_price > 0').all())?.results ?? [];
+          (await db.prepare('SELECT sku, cost_price FROM inventory WHERE cost_price >= 0').all())?.results ?? [];
         const invCostByNormSku = new Map<string, number>();
         for (const inv of invRows) {
           const k = String(inv?.sku || '').trim().toUpperCase();
           const cp = Math.round(Number(inv?.cost_price));
-          if (k && Number.isSafeInteger(cp) && cp > 0) {
+          if (k && Number.isSafeInteger(cp) && resolveSkuCostStatus(cp, k, verifiedZeroSkus) !== 'UNKNOWN') {
             invCostByNormSku.set(k, cp);
           }
         }
@@ -1662,7 +1667,7 @@ export class AnalyticsService {
               const resolvedComps: CatalogCogsComponent[] = [];
               for (const comp of recipeComps) {
                 const unitCost = invCostByNormSku.get(comp.masterSku);
-                if (!unitCost || unitCost <= 0) {
+                if (unitCost === undefined || unitCost < 0) {
                   allCompsHaveCost = false;
                   break;
                 }
@@ -1688,7 +1693,7 @@ export class AnalyticsService {
               }
             }
             const directCost = it.sku ? invCostByNormSku.get(it.sku) : undefined;
-            if (directCost && directCost > 0) {
+            if (directCost !== undefined && directCost >= 0) {
               const lineCost = Math.round(it.qty * directCost);
               totalCogs += lineCost;
               components.push({

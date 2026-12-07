@@ -1657,10 +1657,10 @@ ${hasActiveOrDraftLink ? `<button type="button" id="r35-btn-recipe-unlink" class
     if (pv && !ms.loading) {
       const combined = [];
       for (const u of (pv.updates || [])) {
-        combined.push({ kind: 'UPDATE', sku: u.sku, name: u.productName, cur: u.currentStock, next: u.targetStock, delta: u.delta, div: u.hasCrossShopDivergence, costUnknown: u.costStatus === 'UNKNOWN', costVerifiedZero: u.costStatus === 'VERIFIED_ZERO', sources: u.sources || [] });
+        combined.push({ kind: 'UPDATE', sku: u.sku, name: u.productName, cur: u.currentStock, next: u.targetStock, delta: u.delta, div: u.hasCrossShopDivergence, costUnknown: u.costStatus === 'UNKNOWN', costVerifiedZero: u.costStatus === 'VERIFIED_ZERO', reportedGross: u.observationBasis === 'MARKETPLACE_REPORTED_OBSERVATION', sources: u.sources || [] });
       }
       for (const c of (pv.creates || [])) {
-        combined.push({ kind: 'CREATE', sku: c.sku, name: c.productName, cur: 0, next: c.targetStock, delta: c.targetStock, div: c.hasCrossShopDivergence, costUnknown: c.costStatus === 'UNKNOWN' || c.costPrice === null, costVerifiedZero: false, priceUnknown: c.sellingPriceStatus === 'UNKNOWN', sources: c.sources || [] });
+        combined.push({ kind: 'CREATE', sku: c.sku, name: c.productName, cur: 0, next: c.targetStock, delta: c.targetStock, div: c.hasCrossShopDivergence, costUnknown: c.costStatus === 'UNKNOWN' || c.costPrice === null, costVerifiedZero: false, reportedGross: c.observationBasis === 'MARKETPLACE_REPORTED_OBSERVATION', priceUnknown: c.sellingPriceStatus === 'UNKNOWN', sources: c.sources || [] });
       }
       if (combined.length === 0) {
         listHtml = '<div style="margin-top:10px;padding:12px;border:1px dashed #cbd5e1;border-radius:8px;text-align:center;font-size:12.5px;color:#475569;">Tồn kho OmiHub đã khớp 100% với các biến thể đơn hợp lệ từ API Sàn.</div>';
@@ -1668,6 +1668,7 @@ ${hasActiveOrDraftLink ? `<button type="button" id="r35-btn-recipe-unlink" class
         listHtml = `<div id="r35-mkt-sync-mobile-list" style="margin-top:10px;display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;">${combined.slice(0, 40).map(item => {
           const deltaStr = item.delta > 0 ? `+${fNum(item.delta)}` : fNum(item.delta);
           const srcLabel = item.sources.slice(0, 2).map(s => `${String(s.channel || '').toUpperCase()}:${fNum(s.stockQuantity)}`).join(' · ');
+          const basisTag = item.reportedGross ? ' · Tồn báo cáo sàn' : '';
           const costTag = item.costUnknown ? ' · Chưa có giá vốn' : (item.costVerifiedZero ? ' · Giá vốn 0đ (đã xác minh)' : '');
           return `<div class="r35-card" style="padding:10px;border:1px solid #e2e8f0;">
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
@@ -1675,7 +1676,7 @@ ${hasActiveOrDraftLink ? `<button type="button" id="r35-btn-recipe-unlink" class
               <div style="font-size:12.5px;font-weight:700;color:${item.delta < 0 ? '#b91c1c' : '#15803d'};">${fNum(item.cur)} → ${fNum(item.next)} (${deltaStr})</div>
             </div>
             <div class="r35-muted" style="font-size:11.5px;margin-top:4px;">${esc(item.name || '')}</div>
-            ${(srcLabel || costTag) ? `<div class="r35-muted" style="font-size:11px;margin-top:2px;">Nguồn: ${esc(srcLabel || 'Sàn')}${item.div ? ' (chọn MIN)' : ''}${esc(costTag)}</div>` : ''}
+            ${(srcLabel || costTag || basisTag) ? `<div class="r35-muted" style="font-size:11px;margin-top:2px;">Nguồn: ${esc(srcLabel || 'Sàn')}${item.div ? ' (chọn MIN)' : ''}${esc(basisTag)}${esc(costTag)}</div>` : ''}
           </div>`;
         }).join('')}${combined.length > 40 ? `<div class="r35-muted" style="text-align:center;font-size:11.5px;">Hiển thị 40/${fNum(combined.length)} thay đổi đầu tiên.</div>` : ''}</div>`;
       } else {
@@ -1692,7 +1693,7 @@ ${hasActiveOrDraftLink ? `<button type="button" id="r35-btn-recipe-unlink" class
                 <td class="r35-tc r35-num">${fNum(item.cur)}</td>
                 <td class="r35-tc r35-num" style="font-weight:700;">${fNum(item.next)}</td>
                 <td class="r35-tc r35-num" style="font-weight:700;color:${item.delta < 0 ? '#b91c1c' : '#15803d'};">${deltaStr}</td>
-                <td style="font-size:11.5px;color:#475569;">${esc(srcLabel)}${item.div ? ' · <span style="color:#b45309;">chọn MIN</span>' : ''}${item.costUnknown ? ' · <span style="color:#9a3412;">Chưa có giá vốn</span>' : (item.costVerifiedZero ? ' · <span style="color:#475569;">Giá vốn 0đ (đã xác minh)</span>' : '')}</td>
+                <td style="font-size:11.5px;color:#475569;">${esc(srcLabel)}${item.div ? ' · <span style="color:#b45309;">chọn MIN</span>' : ''}${item.reportedGross ? ' · <span style="color:#475569;">Tồn báo cáo sàn</span>' : ''}${item.costUnknown ? ' · <span style="color:#9a3412;">Chưa có giá vốn</span>' : (item.costVerifiedZero ? ' · <span style="color:#475569;">Giá vốn 0đ (đã xác minh)</span>' : '')}</td>
               </tr>`;
             }).join('')}</tbody>
           </table>

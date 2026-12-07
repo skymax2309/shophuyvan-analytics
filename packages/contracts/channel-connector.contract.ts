@@ -160,6 +160,8 @@ export interface CatalogVariant {
   /** Marketplace-reported quantity only; never physical warehouse stock. */
   readonly stockQuantity: number | null;
   readonly stockSource: 'SHOPEE_AVAILABLE' | 'LAZADA_REPORTED' | 'TIKTOK_SELLER_CENTER_REPORTED';
+  readonly stockSemantic?: 'NET_AVAILABLE' | 'GROSS_REPORTED' | 'UNKNOWN';
+  readonly stockField?: string;
   readonly status: string | null;
   readonly imageUrl?: string;
   readonly itemImageUrl?: string;

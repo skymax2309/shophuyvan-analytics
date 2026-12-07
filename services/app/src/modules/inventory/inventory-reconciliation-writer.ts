@@ -6,7 +6,30 @@
  * and enforces atomic CAS, partial-batch idempotent retry, and policy-driven defaults.
  */
 
-import { updateVerifiedZeroCostSkus, type InventoryDefaultsPolicy } from './inventory-defaults.config.ts';
+import {
+  buildConditionalCostProvenanceUpsertStatement,
+  buildCostProvenanceUpsertStatement,
+  hasSystemAuthSettingsTable,
+  type InventoryDefaultsPolicy,
+} from './inventory-defaults.config.ts';
+
+const inventoryProductsTableCache = new WeakSet<object>();
+
+async function hasInventoryProductsTable(db: D1Database): Promise<boolean> {
+  if (!db || typeof db !== 'object' || typeof db.prepare !== 'function') return false;
+  if (inventoryProductsTableCache.has(db as unknown as object)) return true;
+  try {
+    const stmt = db.prepare('PRAGMA table_info(inventory_products)') as any;
+    if (!stmt || typeof stmt.all !== 'function') return false;
+    const res = await stmt.all();
+    const rows = Array.isArray(res?.results) ? res.results : [];
+    const found = rows.some((r: any) => String(r?.name ?? '').trim() === 'sku');
+    if (found) inventoryProductsTableCache.add(db as unknown as object);
+    return found;
+  } catch {
+    return false;
+  }
+}
 
 const MAX_D1_CHUNK_SKUS = 20;
 const BATCH_ID_RE = /^[A-Za-z0-9._:-]{1,96}$/;
@@ -274,18 +297,14 @@ export async function executeMarketplaceReconciliationBatch(
             now
           )
       );
+      if (await hasSystemAuthSettingsTable(db)) {
+        const provStmt = buildCostProvenanceUpsertStatement(db, c.sku, 'UNKNOWN', now);
+        if (provStmt) stmts.push(provStmt);
+      }
     }
     await runSyncChunkWithConflictGuard(stmts, committedBeforeCount);
     createdAppliedCount += chunkPendingSkus;
     committedBeforeCount += chunkPendingSkus;
-  }
-
-  if (params.creates.length > 0) {
-    await updateVerifiedZeroCostSkus(
-      db,
-      params.creates.map((c) => ({ sku: c.sku, costStatus: 'UNKNOWN' })),
-      now
-    );
   }
 
   try {
@@ -356,69 +375,152 @@ export async function executeBatchSkuCostUpdate(
     normalized.push({ normSku, rawSku, costPrice: cp });
   }
 
-  const existingRows =
-    (
-      await db
-        .prepare('SELECT id, sku, cost_price FROM inventory WHERE UPPER(TRIM(sku)) IN (SELECT value FROM json_each(?))')
-        .bind(JSON.stringify(normalized.map((n) => n.normSku)))
-        .all<{ id?: string; sku?: string; cost_price?: number }>()
-    )?.results ?? [];
-  const byNorm = new Map<string, { id: string; sku: string; previousCostPrice: number }>();
-  for (const r of existingRows) {
-    const sku = String(r?.sku || '').trim();
-    const norm = sku.toUpperCase();
-    if (norm && r?.id) {
-      byNorm.set(norm, {
-        id: String(r.id),
-        sku,
-        previousCostPrice: Math.max(0, Math.round(Number(r?.cost_price ?? 0))),
-      });
-    }
-  }
-
-  const now = Date.now();
+  const hasInvProds = await hasInventoryProductsTable(db);
+  const hasSettings = await hasSystemAuthSettingsTable(db);
   const actor = typeof actorId === 'string' && actorId.trim() ? actorId.trim().slice(0, 128) : 'admin';
   const skippedNotInInventory: string[] = [];
-  const updates: Array<{ id: string; sku: string; previousCostPrice: number; costPrice: number; updatedAt: number }> = [];
+  const committedByNorm = new Map<
+    string,
+    { id: string; sku: string; previousCostPrice: number; costPrice: number; updatedAt: number }
+  >();
+  let pendingItems = [...normalized];
+  let firstPass = true;
+  const MAX_CAS_ATTEMPTS = 5;
 
-  for (const item of normalized) {
-    const match = byNorm.get(item.normSku);
-    if (!match) {
-      skippedNotInInventory.push(item.rawSku);
-      continue;
+  for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS && pendingItems.length > 0; attempt++) {
+    const existingRows =
+      (
+        await db
+          .prepare(
+            'SELECT id, sku, cost_price, updated_at FROM inventory WHERE UPPER(TRIM(sku)) IN (SELECT value FROM json_each(?))'
+          )
+          .bind(JSON.stringify(pendingItems.map((n) => n.normSku)))
+          .all<{ id?: string; sku?: string; cost_price?: number; updated_at?: number }>()
+      )?.results ?? [];
+    const byNorm = new Map<string, { id: string; sku: string; previousCostPrice: number; previousUpdatedAt: number }>();
+    for (const r of existingRows) {
+      const sku = String(r?.sku || '').trim();
+      const norm = sku.toUpperCase();
+      if (norm && r?.id) {
+        byNorm.set(norm, {
+          id: String(r.id),
+          sku,
+          previousCostPrice: Math.max(0, Math.round(Number(r?.cost_price ?? 0))),
+          previousUpdatedAt: Number(r?.updated_at ?? 0) || 0,
+        });
+      }
     }
-    updates.push({
-      id: match.id,
-      sku: match.sku,
-      previousCostPrice: match.previousCostPrice,
-      costPrice: item.costPrice,
-      updatedAt: now,
-    });
+
+    const baseNow = Date.now();
+    const attemptUpdates: Array<{
+      normSku: string;
+      id: string;
+      sku: string;
+      previousCostPrice: number;
+      previousUpdatedAt: number;
+      costPrice: number;
+      updatedAt: number;
+    }> = [];
+    for (const item of pendingItems) {
+      const match = byNorm.get(item.normSku);
+      if (!match) {
+        if (firstPass) skippedNotInInventory.push(item.rawSku);
+        continue;
+      }
+      const nextUpdatedAt = Math.max(baseNow, match.previousUpdatedAt + 1);
+      attemptUpdates.push({
+        normSku: item.normSku,
+        id: match.id,
+        sku: match.sku,
+        previousCostPrice: match.previousCostPrice,
+        previousUpdatedAt: match.previousUpdatedAt,
+        costPrice: item.costPrice,
+        updatedAt: nextUpdatedAt,
+      });
+    }
+    firstPass = false;
+
+    if (attemptUpdates.length === 0) {
+      pendingItems = [];
+      break;
+    }
+
+    const stmts: D1PreparedStatement[] = [];
+    const trackedUpdates: Array<{ normSku: string; updateIdx: number; entry: (typeof attemptUpdates)[number] }> = [];
+    for (const u of attemptUpdates) {
+      const updateIdx = stmts.length;
+      stmts.push(
+        db
+          .prepare('UPDATE inventory SET cost_price = ?, updated_at = ? WHERE id = ? AND cost_price = ? AND updated_at = ?')
+          .bind(u.costPrice, u.updatedAt, u.id, u.previousCostPrice, u.previousUpdatedAt)
+      );
+      trackedUpdates.push({ normSku: u.normSku, updateIdx, entry: u });
+
+      if (hasInvProds) {
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE inventory_products SET cost_price = ?, updated_at = ?
+               WHERE UPPER(TRIM(sku)) = ?
+                 AND EXISTS (SELECT 1 FROM inventory i WHERE i.id = ? AND i.updated_at = ?)`
+            )
+            .bind(u.costPrice, u.updatedAt, u.sku.toUpperCase(), u.id, u.updatedAt)
+        );
+      }
+      if (hasSettings) {
+        const provStmt = buildConditionalCostProvenanceUpsertStatement(
+          db,
+          u.sku,
+          u.costPrice === 0 ? 'VERIFIED_ZERO' : 'CONFIGURED',
+          u.updatedAt,
+          u.id,
+          u.updatedAt
+        );
+        if (provStmt) stmts.push(provStmt);
+      }
+    }
+
+    const results =
+      typeof db.batch === 'function'
+        ? await db.batch(stmts)
+        : await (async () => {
+            const out: any[] = [];
+            for (const s of stmts) out.push(await s.run());
+            return out;
+          })();
+
+    const retryNorms = new Set<string>();
+    for (const tracked of trackedUpdates) {
+      const ch = Number((results?.[tracked.updateIdx] as any)?.meta?.changes ?? 0);
+      if (ch === 1) {
+        committedByNorm.set(tracked.normSku, {
+          id: tracked.entry.id,
+          sku: tracked.entry.sku,
+          previousCostPrice: tracked.entry.previousCostPrice,
+          costPrice: tracked.entry.costPrice,
+          updatedAt: tracked.entry.updatedAt,
+        });
+      } else {
+        retryNorms.add(tracked.normSku);
+      }
+    }
+    pendingItems = pendingItems.filter((p) => retryNorms.has(p.normSku));
   }
 
-  if (updates.length > 0) {
-    const stmts = updates.map((u) =>
-      db.prepare('UPDATE inventory SET cost_price = ?, updated_at = ? WHERE id = ?').bind(u.costPrice, u.updatedAt, u.id)
+  if (pendingItems.length > 0) {
+    throw support.createError(
+      'SKU_COST_CAS_CONFLICT',
+      409,
+      `Concurrent cost update conflict on SKU(s): ${pendingItems.map((p) => p.rawSku).join(', ')}`
     );
-    if (typeof db.batch === 'function') {
-      await db.batch(stmts);
-    } else {
-      for (const s of stmts) await s.run();
-    }
-    try {
-      const prodStmts = updates.map((u) =>
-        db
-          .prepare('UPDATE inventory_products SET cost_price = ?, updated_at = ? WHERE UPPER(TRIM(sku)) = ?')
-          .bind(u.costPrice, u.updatedAt, u.sku.toUpperCase())
-      );
-      if (typeof db.batch === 'function') {
-        await db.batch(prodStmts);
-      } else {
-        for (const ps of prodStmts) await ps.run();
-      }
-    } catch (err) {
-      if (!support.isMissingTable(err)) throw err;
-    }
+  }
+
+  const updates = normalized
+    .map((n) => committedByNorm.get(n.normSku))
+    .filter((u): u is NonNullable<typeof u> => Boolean(u));
+
+  if (updates.length > 0) {
+    const auditStamp = updates[0].updatedAt;
     try {
       await db
         .prepare(
@@ -426,21 +528,16 @@ export async function executeBatchSkuCostUpdate(
            VALUES (?, ?, 'FINANCE_SKU_COST_UPDATED', 'INVENTORY', ?, ?, ?)`
         )
         .bind(
-          `fin_cogs_${now}_${Math.random().toString(36).slice(2, 8)}`,
+          `fin_cogs_${auditStamp}_${Math.random().toString(36).slice(2, 8)}`,
           actor,
           updates.map((u) => u.sku).slice(0, 5).join(','),
           JSON.stringify(updates.map((u) => ({ sku: u.sku, costPrice: u.costPrice }))),
-          now
+          auditStamp
         )
         .run();
     } catch {
       // Audit table may be absent in minimal fixtures
     }
-    await updateVerifiedZeroCostSkus(
-      db,
-      updates.map((u) => ({ sku: u.sku, costStatus: u.costPrice === 0 ? 'VERIFIED_ZERO' : 'CONFIGURED' })),
-      now
-    );
     support.invalidateCaches(db);
   }
 

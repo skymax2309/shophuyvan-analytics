@@ -508,6 +508,7 @@ export function parseSellerCenterCatalogPage(
       // Structured money and multiple warehouse classes remain unknown until verified.
       const stockQuantity = item.is_multi_warehouse === false && quantities.length === 1
         ? catalogNonnegativeNumber(quantities[0].available_quantity, true) : null;
+      const stockSemantic = stockQuantity !== null ? ('NET_AVAILABLE' as const) : ('UNKNOWN' as const);
       const status = typeof item.product_status === 'number' && Number.isSafeInteger(item.product_status)
         ? String(item.product_status) : catalogOptionalText(item.product_status);
       const skuImage =
@@ -524,6 +525,8 @@ export function parseSellerCenterCatalogPage(
         price: extractSkuVndPrice(sku, parentPricing.basePrice),
         stockQuantity,
         stockSource: 'TIKTOK_SELLER_CENTER_REPORTED',
+        stockSemantic,
+        ...(stockQuantity !== null ? { stockField: 'available_quantity' } : {}),
         status,
         ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl } : {}),
         ...(parentImage ? { itemImageUrl: parentImage } : {}),
@@ -619,14 +622,33 @@ export function parseSellerCenterStockSkuListPage(
     const warehouseStockList = records(row.warehouse_stock_list, 'CATALOG_WAREHOUSE_STOCK_LIST');
     const openQuantity = catalogNonnegativeNumber(row.open_quantity, true);
     const warehouseTotalQuantity = catalogNonnegativeNumber(row.warehouse_total_quantity, true);
-    // Never invent or guess multi-warehouse stock; expose single-warehouse reported quantity only.
-    const singleWhQty = warehouseStockList.length === 1
-      ? (catalogNonnegativeNumber(warehouseStockList[0].in_shop_stock, true) ??
-          catalogNonnegativeNumber(warehouseStockList[0].total_quantity, true))
-      : null;
-    const stockQuantity = warehouseStockList.length > 1
-      ? null
-      : (openQuantity ?? warehouseTotalQuantity ?? singleWhQty);
+    // Never invent or guess multi-warehouse stock; distinguish open_quantity (NET_AVAILABLE) vs warehouse_total_quantity (GROSS_REPORTED).
+    let stockQuantity: number | null = null;
+    let stockSemantic: 'NET_AVAILABLE' | 'GROSS_REPORTED' | 'UNKNOWN' = 'UNKNOWN';
+    let stockField: string | undefined;
+    if (warehouseStockList.length <= 1) {
+      if (openQuantity !== null) {
+        stockQuantity = openQuantity;
+        stockSemantic = 'NET_AVAILABLE';
+        stockField = 'open_quantity';
+      } else if (warehouseTotalQuantity !== null) {
+        stockQuantity = warehouseTotalQuantity;
+        stockSemantic = 'GROSS_REPORTED';
+        stockField = 'warehouse_total_quantity';
+      } else if (warehouseStockList.length === 1) {
+        const whInShop = catalogNonnegativeNumber(warehouseStockList[0].in_shop_stock, true);
+        const whTotal = catalogNonnegativeNumber(warehouseStockList[0].total_quantity, true);
+        if (whInShop !== null) {
+          stockQuantity = whInShop;
+          stockSemantic = 'GROSS_REPORTED';
+          stockField = 'warehouse_stock_list.in_shop_stock';
+        } else if (whTotal !== null) {
+          stockQuantity = whTotal;
+          stockSemantic = 'GROSS_REPORTED';
+          stockField = 'warehouse_stock_list.total_quantity';
+        }
+      }
+    }
 
     const status = typeof row.status === 'number' && Number.isSafeInteger(row.status)
       ? String(row.status)
@@ -641,6 +663,8 @@ export function parseSellerCenterStockSkuListPage(
       price: extractSkuVndPrice(row, null),
       stockQuantity,
       stockSource: 'TIKTOK_SELLER_CENTER_REPORTED',
+      stockSemantic,
+      ...(stockField ? { stockField } : {}),
       status,
       ...(resolvedImage ? { imageUrl: resolvedImage } : {}),
       ...(itemImage ? { itemImageUrl: itemImage } : {}),

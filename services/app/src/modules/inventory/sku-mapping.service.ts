@@ -257,10 +257,22 @@ export class SkuMappingService {
         itemImageUrl=catalogImageUrl(v.itemImageUrl);
         if(!itemImageUrl)invalid();
       }
+      let stockSemantic:'NET_AVAILABLE'|'GROSS_REPORTED'|'UNKNOWN'|undefined=undefined;
+      if(v.stockSemantic!==undefined){
+        if(v.stockSemantic!=='NET_AVAILABLE'&&v.stockSemantic!=='GROSS_REPORTED'&&v.stockSemantic!=='UNKNOWN')invalid();
+        stockSemantic=v.stockSemantic;
+      }
+      let stockField:string|undefined=undefined;
+      if(v.stockField!==undefined){
+        stockField=boundedText(v.stockField,64,false)??undefined;
+      }
       return {externalItemId:v.externalItemId,externalVariantId:v.externalVariantId,
         externalSku:boundedText(v.externalSku,256,true),title:boundedText(v.title,1024,false),
         variantName:boundedText(v.variantName,1024,true),price:number(v.price,false),
-        stockQuantity:number(v.stockQuantity,true),stockSource:source,status:boundedText(v.status,256,true),imageUrl,
+        stockQuantity:number(v.stockQuantity,true),stockSource:source,
+        ...(stockSemantic?{stockSemantic}:{}),
+        ...(stockField?{stockField}:{}),
+        status:boundedText(v.status,256,true),imageUrl,
         ...(itemImageUrl?{itemImageUrl}:{})};
     }).sort((a,b)=>a.externalItemId<b.externalItemId?-1:a.externalItemId>b.externalItemId?1:a.externalVariantId<b.externalVariantId?-1:a.externalVariantId>b.externalVariantId?1:0);
     const json=JSON.stringify(products);
@@ -325,6 +337,8 @@ export class SkuMappingService {
             parsedPrev.price === p.price &&
             parsedPrev.stockQuantity === p.stockQuantity &&
             parsedPrev.stockSource === p.stockSource &&
+            (parsedPrev.stockSemantic ?? undefined) === p.stockSemantic &&
+            (parsedPrev.stockField ?? undefined) === p.stockField &&
             parsedPrev.status === p.status &&
             (parsedPrev.imageUrl ?? null) === (p.imageUrl ?? null) &&
             parsedPrev.itemImageUrl === p.itemImageUrl;

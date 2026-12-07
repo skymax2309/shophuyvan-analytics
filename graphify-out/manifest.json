@@ -996,10 +996,10 @@
     "semantic_hash": "fb35c761ad6715aa0ec37453a0ac3263"
   },
   "apps/fe/js/inventory/inventory-subtabs-mobile.js": {
-    "mtime": 1796636259.6143703,
-    "seen": 1796636506.2184303,
-    "ast_hash": "34fa0e4df9a9fe706fd8f9e3ce9f1b7e",
-    "semantic_hash": "34fa0e4df9a9fe706fd8f9e3ce9f1b7e"
+    "mtime": 1796647146.50474,
+    "seen": 1796647490.4380105,
+    "ast_hash": "ad3a1553048a755f43c8f5bfb21669e4",
+    "semantic_hash": "ad3a1553048a755f43c8f5bfb21669e4"
   },
   "apps/fe/js/inventory/warehouse-inventory.js": {
     "mtime": 1796616213.4508123,
@@ -1308,10 +1308,10 @@
     "semantic_hash": "cda4ee481f1dbfe63d43b9cc0d31c85c"
   },
   "packages/contracts/channel-connector.contract.ts": {
-    "mtime": 1796434886.1002424,
-    "seen": 1796435464.1358886,
-    "ast_hash": "6cdb1e02b70a4135895a9768611cbebb",
-    "semantic_hash": "6cdb1e02b70a4135895a9768611cbebb"
+    "mtime": 1796646921.8633785,
+    "seen": 1796647490.4963815,
+    "ast_hash": "8592a7bfa0490d97eac56dd975248439",
+    "semantic_hash": "8592a7bfa0490d97eac56dd975248439"
   },
   "scripts/ci-work-scope-guard.mjs": {
     "mtime": 1794728071.7224376,
@@ -1410,10 +1410,10 @@
     "semantic_hash": "645ef4f549e6ab059567c4adbe41ebd1"
   },
   "services/app/src/modules/analytics/analytics.service.ts": {
-    "mtime": 1796635931.7551806,
-    "seen": 1796636506.2792797,
-    "ast_hash": "233b63b1527443e5507f613323f49422",
-    "semantic_hash": "233b63b1527443e5507f613323f49422"
+    "mtime": 1796647066.4655707,
+    "seen": 1796647490.513697,
+    "ast_hash": "b4ad16143a96ff4c317e7d78d7e961e0",
+    "semantic_hash": "b4ad16143a96ff4c317e7d78d7e961e0"
   },
   "services/app/src/modules/auth/app-shell.service.ts": {
     "mtime": 1796225752.4588833,
@@ -1482,10 +1482,10 @@
     "semantic_hash": "338576a7d95f72f49fa3006befaff988"
   },
   "services/app/src/modules/channels/lazada/lazada.connector.ts": {
-    "mtime": 1796558573.903032,
-    "seen": 1796559105.559788,
-    "ast_hash": "038fee156fb6761cfa282cbc7d0a2d30",
-    "semantic_hash": "038fee156fb6761cfa282cbc7d0a2d30"
+    "mtime": 1796647087.4406092,
+    "seen": 1796647490.520806,
+    "ast_hash": "8983b719d4c8ad884149d7a4ab59f763",
+    "semantic_hash": "8983b719d4c8ad884149d7a4ab59f763"
   },
   "services/app/src/modules/channels/lazada/lazada.signer.ts": {
     "mtime": 1795276640.334208,
@@ -1554,10 +1554,10 @@
     "semantic_hash": "91e0a31c68f63004a097bfbf0dd15efb"
   },
   "services/app/src/modules/channels/tiktok/tiktok-seller-private-readmodel.ts": {
-    "mtime": 1796399512.6568975,
-    "seen": 1796399754.4103708,
-    "ast_hash": "0db5e8dfe3d0401616fc473573420d8b",
-    "semantic_hash": "0db5e8dfe3d0401616fc473573420d8b"
+    "mtime": 1796647088.4140902,
+    "seen": 1796647490.5281498,
+    "ast_hash": "dd57d44ce0f8681e15a576857fb65632",
+    "semantic_hash": "dd57d44ce0f8681e15a576857fb65632"
   },
   "services/app/src/modules/channels/tiktok/tiktok-signer.ts": {
     "mtime": 1795275640.5846004,
@@ -1584,10 +1584,10 @@
     "semantic_hash": "65b4858a6434f4fc34a40a2bb43270e4"
   },
   "services/app/src/modules/inventory/inventory-ledger.service.ts": {
-    "mtime": 1796623327.3115163,
-    "seen": 1796624182.8550746,
-    "ast_hash": "a77251a3b5e6371f7938431bdc838e47",
-    "semantic_hash": "a77251a3b5e6371f7938431bdc838e47"
+    "mtime": 1796647044.213788,
+    "seen": 1796647490.5311646,
+    "ast_hash": "da02a29c58ae587af0392ef08a2d3b13",
+    "semantic_hash": "da02a29c58ae587af0392ef08a2d3b13"
   },
   "services/app/src/modules/inventory/inventory-pool.service.ts": {
     "mtime": 1796221465.3724442,
@@ -1614,10 +1614,10 @@
     "semantic_hash": "115ecef6e9c76da4e688f388e3e57e27"
   },
   "services/app/src/modules/inventory/sku-mapping.service.ts": {
-    "mtime": 1796635790.0757747,
-    "seen": 1796636506.2989855,
-    "ast_hash": "d44b108996f2be9f84b908969827d66a",
-    "semantic_hash": "d44b108996f2be9f84b908969827d66a"
+    "mtime": 1796647089.3455048,
+    "seen": 1796647490.5337312,
+    "ast_hash": "ec26236fa1e69b91a4c9dcc9b4313778",
+    "semantic_hash": "ec26236fa1e69b91a4c9dcc9b4313778"
   },
   "services/app/src/modules/ops/cron-reconciler.service.ts": {
     "mtime": 1796623562.5825987,
@@ -2484,16 +2484,16 @@
     "semantic_hash": "b8e9ab61231780db87336a7c87374fae"
   },
   "services/app/src/modules/inventory/marketplace-stock-sync.service.ts": {
-    "mtime": 1796635843.5384157,
-    "seen": 1796636506.2989812,
-    "ast_hash": "85e28d74daf3bff5d4cfe0bc09094e18",
-    "semantic_hash": "85e28d74daf3bff5d4cfe0bc09094e18"
+    "mtime": 1796647144.7457762,
+    "seen": 1796647490.5337267,
+    "ast_hash": "fd2f2c3471f5f58c1286d59357124bd5",
+    "semantic_hash": "fd2f2c3471f5f58c1286d59357124bd5"
   },
   "tests/unit/r39-r7-marketplace-catalog-stock-sync.test.ts": {
-    "mtime": 1796636133.7452214,
-    "seen": 1796636506.3667233,
-    "ast_hash": "c34d2ac275e9795a1b46c84d43b47da6",
-    "semantic_hash": "c34d2ac275e9795a1b46c84d43b47da6"
+    "mtime": 1796647145.7864592,
+    "seen": 1796647490.6068654,
+    "ast_hash": "d918c563fd6ca9541f860d5ad0a9ce64",
+    "semantic_hash": "d918c563fd6ca9541f860d5ad0a9ce64"
   },
   "governance/work-scopes/SHV-R39-SSOT-P0-INVENTORY-AUTHORITY-20261207.json": {
     "mtime": 1796623123.797139,
@@ -2502,22 +2502,22 @@
     "semantic_hash": "210e34ff19d3b11035d17cfc63436ebf"
   },
   "services/app/src/modules/inventory/inventory-defaults.config.ts": {
-    "mtime": 1796635787.651247,
-    "seen": 1796636506.2967086,
-    "ast_hash": "9e87b56043eb7f16deb148c05a48a008",
-    "semantic_hash": "9e87b56043eb7f16deb148c05a48a008"
+    "mtime": 1796646946.8091607,
+    "seen": 1796647490.5311596,
+    "ast_hash": "86ba9f707a5352b6d5774baf9827d8b4",
+    "semantic_hash": "86ba9f707a5352b6d5774baf9827d8b4"
   },
   "services/app/src/modules/inventory/inventory-reconciliation-writer.ts": {
-    "mtime": 1796635789.709234,
-    "seen": 1796636506.2978127,
-    "ast_hash": "54ddf1e2c7b02fe6a359ac3074a22bd2",
-    "semantic_hash": "54ddf1e2c7b02fe6a359ac3074a22bd2"
+    "mtime": 1796646981.739382,
+    "seen": 1796647490.5317693,
+    "ast_hash": "5c34203ce4e982ca3ccbb1532d3fdc7e",
+    "semantic_hash": "5c34203ce4e982ca3ccbb1532d3fdc7e"
   },
   "tests/unit/r39-ssot-inventory-authority.test.ts": {
-    "mtime": 1796635733.3906748,
-    "seen": 1796636506.36726,
-    "ast_hash": "f73d8b9f05d5a1c1348a42bdbdd8ce3f",
-    "semantic_hash": "f73d8b9f05d5a1c1348a42bdbdd8ce3f"
+    "mtime": 1796647304.9189606,
+    "seen": 1796647490.6080153,
+    "ast_hash": "76ba3cdf093404a1ca1c186bfdefe92d",
+    "semantic_hash": "76ba3cdf093404a1ca1c186bfdefe92d"
   },
   "governance/work-scopes/SHV-R39-SSOT-P1-CROSS-DOMAIN-BRIDGE-20261207.json": {
     "mtime": 1796624585.9381058,
@@ -2554,5 +2554,11 @@
     "seen": 1796636506.2556524,
     "ast_hash": "dde59040abcb95e6211e3c43e8d6626b",
     "semantic_hash": "dde59040abcb95e6211e3c43e8d6626b"
+  },
+  "governance/work-scopes/SHV-R39-SSOT-COST-PROV-CONTRACT-20261207.json": {
+    "mtime": 1796646508.3001318,
+    "seen": 1796647490.4852216,
+    "ast_hash": "ab2fee41a504486f6a263c7fa6280105",
+    "semantic_hash": "ab2fee41a504486f6a263c7fa6280105"
   }
 }

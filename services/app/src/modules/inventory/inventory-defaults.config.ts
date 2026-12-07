@@ -19,6 +19,7 @@ function isMissingSettingsTableError(err: unknown): boolean {
 
 export const INVENTORY_DEFAULTS_POLICY_SETTINGS_KEY = 'inventory_defaults_policy_json';
 export const INVENTORY_VERIFIED_ZERO_COST_SKUS_KEY = 'inventory_verified_zero_cost_skus_json';
+export const INVENTORY_COST_PROVENANCE_PREFIX = 'inventory_cost_provenance::';
 
 export const VALID_MARKETPLACE_STOCK_SOURCES = new Set([
   'SHOPEE_AVAILABLE',
@@ -30,6 +31,61 @@ export type MarketplaceStockSource =
   | 'SHOPEE_AVAILABLE'
   | 'LAZADA_REPORTED'
   | 'TIKTOK_SELLER_CENTER_REPORTED';
+
+export type MarketplaceStockSemantic = 'NET_AVAILABLE' | 'GROSS_REPORTED' | 'UNKNOWN';
+
+export const MARKETPLACE_STOCK_SOURCE_SEMANTICS: Readonly<Record<MarketplaceStockSource, 'NET_AVAILABLE' | 'GROSS_REPORTED'>> =
+  Object.freeze({
+    SHOPEE_AVAILABLE: 'NET_AVAILABLE',
+    LAZADA_REPORTED: 'GROSS_REPORTED',
+    TIKTOK_SELLER_CENTER_REPORTED: 'GROSS_REPORTED',
+  });
+
+export function resolveMarketplaceStockSemantic(
+  stockSource: MarketplaceStockSource,
+  explicitSemantic?: unknown
+): 'NET_AVAILABLE' | 'GROSS_REPORTED' {
+  if (stockSource === 'SHOPEE_AVAILABLE') {
+    return 'NET_AVAILABLE';
+  }
+  if (explicitSemantic === 'NET_AVAILABLE' || explicitSemantic === 'GROSS_REPORTED') {
+    return explicitSemantic;
+  }
+  return MARKETPLACE_STOCK_SOURCE_SEMANTICS[stockSource];
+}
+
+let inventoryCostMutationEpoch = 0;
+
+export function bumpInventoryCostMutationEpoch(): number {
+  return ++inventoryCostMutationEpoch;
+}
+
+export function getInventoryCostMutationEpoch(): number {
+  return inventoryCostMutationEpoch;
+}
+
+const systemAuthSettingsTableCache = new WeakSet<object>();
+
+export async function hasSystemAuthSettingsTable(db: D1Database): Promise<boolean> {
+  if (!db || typeof db !== 'object' || typeof db.prepare !== 'function') return false;
+  if (systemAuthSettingsTableCache.has(db as unknown as object)) return true;
+  try {
+    const stmt = db.prepare('PRAGMA table_info(system_auth_settings)') as any;
+    if (!stmt || typeof stmt.all !== 'function') return false;
+    const res = await stmt.all();
+    const rows = Array.isArray(res?.results) ? res.results : [];
+    const found = rows.some((r: any) => String(r?.name ?? '').trim() === 'key');
+    if (found) systemAuthSettingsTableCache.add(db as unknown as object);
+    return found;
+  } catch {
+    return false;
+  }
+}
+
+export function costProvenanceKey(sku: string): string {
+  const norm = String(sku || '').trim().toUpperCase();
+  return norm ? `${INVENTORY_COST_PROVENANCE_PREFIX}${norm}` : '';
+}
 
 export type ValueProvenance =
   | 'UNKNOWN'
@@ -212,21 +268,60 @@ export async function loadInventoryDefaultsPolicy(db: D1Database): Promise<Loade
   }
 }
 
-/** Reads canonical set of SKUs explicitly verified with cost_price = 0 (distinct from unconfigured UNKNOWN cost). */
+/** Reads canonical set of SKUs explicitly verified with cost_price = 0 (merging legacy array + authoritative per-SKU rows). */
 export async function loadVerifiedZeroCostSkus(db: D1Database): Promise<Set<string>> {
   const out = new Set<string>();
   if (!db || typeof db.prepare !== 'function') return out;
   try {
-    const stmt = db.prepare('SELECT value FROM system_auth_settings WHERE key = ? LIMIT 1') as any;
-    if (!stmt || typeof stmt.bind !== 'function') return out;
-    const row = await stmt.bind(INVENTORY_VERIFIED_ZERO_COST_SKUS_KEY).first<{ value?: string }>();
-    if (!row || typeof row.value !== 'string' || !row.value.trim()) return out;
-    const parsed = JSON.parse(row.value);
-    if (!Array.isArray(parsed)) return out;
-    for (const entry of parsed) {
-      if (typeof entry === 'string' && entry.trim()) {
-        out.add(entry.trim().toUpperCase());
+    const stmt = db.prepare('SELECT key, value FROM system_auth_settings WHERE key = ? OR key LIKE ?') as any;
+    let rows: Array<{ key?: string; value?: string }> = [];
+    if (stmt && typeof stmt.bind === 'function') {
+      const bound = stmt.bind(INVENTORY_VERIFIED_ZERO_COST_SKUS_KEY, `${INVENTORY_COST_PROVENANCE_PREFIX}%`);
+      if (typeof bound?.all === 'function') {
+        const res = await bound.all();
+        rows = Array.isArray(res?.results) ? res.results : [];
+      } else if (typeof bound?.first === 'function') {
+        const legacyStmt = (db.prepare('SELECT value FROM system_auth_settings WHERE key = ? LIMIT 1') as any).bind(
+          INVENTORY_VERIFIED_ZERO_COST_SKUS_KEY
+        );
+        const row = await legacyStmt.first();
+        if (row) rows = [{ key: INVENTORY_VERIFIED_ZERO_COST_SKUS_KEY, value: row.value }];
       }
+    }
+    const perSkuRows: Array<{ norm: string; status: string }> = [];
+    for (const row of rows) {
+      const key = typeof row?.key === 'string' ? row.key : '';
+      const rawVal = typeof row?.value === 'string' ? row.value.trim() : '';
+      if (!rawVal) continue;
+      if (key === INVENTORY_VERIFIED_ZERO_COST_SKUS_KEY) {
+        try {
+          const parsed = JSON.parse(rawVal);
+          if (Array.isArray(parsed)) {
+            for (const entry of parsed) {
+              if (typeof entry === 'string' && entry.trim()) {
+                out.add(entry.trim().toUpperCase());
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed legacy array
+        }
+      } else if (key.startsWith(INVENTORY_COST_PROVENANCE_PREFIX)) {
+        const norm = key.slice(INVENTORY_COST_PROVENANCE_PREFIX.length).trim().toUpperCase();
+        if (!norm) continue;
+        try {
+          const parsed = JSON.parse(rawVal);
+          const status = typeof parsed?.status === 'string' ? parsed.status : '';
+          perSkuRows.push({ norm, status });
+        } catch {
+          // Malformed per-SKU entry does not verify 0 cost
+          perSkuRows.push({ norm, status: 'UNKNOWN' });
+        }
+      }
+    }
+    for (const entry of perSkuRows) {
+      if (entry.status === 'VERIFIED_ZERO') out.add(entry.norm);
+      else out.delete(entry.norm);
     }
     return out;
   } catch (err) {
@@ -251,38 +346,136 @@ export function resolveSkuCostStatus(
   return 'UNKNOWN';
 }
 
-/** Persists canonical verified-zero vs configured/unknown cost provenance without mutating D1 schema. */
+export function buildCostProvenanceUpsertStatement(
+  db: D1Database,
+  sku: string,
+  costStatus: 'VERIFIED_ZERO' | 'CONFIGURED' | 'UNKNOWN',
+  nowMs: number
+): D1PreparedStatement | null {
+  const key = costProvenanceKey(sku);
+  if (!key || !db || typeof db.prepare !== 'function') return null;
+  const stamp = Math.max(0, Math.round(nowMs));
+  return db
+    .prepare(
+      `INSERT INTO system_auth_settings (key, value, updated_at)
+       VALUES (?, json_object('status', ?, 'revision', 1, 'updatedAt', ?), ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value = json_object(
+           'status', ?,
+           'revision', COALESCE(
+             CASE WHEN json_valid(system_auth_settings.value)
+               THEN CAST(json_extract(system_auth_settings.value, '$.revision') AS INTEGER)
+               ELSE 0
+             END,
+             0
+           ) + 1,
+           'updatedAt', excluded.updated_at
+         ),
+         updated_at = excluded.updated_at`
+    )
+    .bind(key, costStatus, stamp, stamp, costStatus);
+}
+
+export function buildConditionalCostProvenanceUpsertStatement(
+  db: D1Database,
+  sku: string,
+  costStatus: 'VERIFIED_ZERO' | 'CONFIGURED' | 'UNKNOWN',
+  nowMs: number,
+  invId: string,
+  invUpdatedAt: number
+): D1PreparedStatement | null {
+  const key = costProvenanceKey(sku);
+  const cleanSku = String(sku || '').trim();
+  if (!key || !cleanSku || !db || typeof db.prepare !== 'function') return null;
+  const stamp = Math.max(0, Math.round(nowMs));
+  return db
+    .prepare(
+      `INSERT INTO system_auth_settings (key, value, updated_at)
+       SELECT ?, json_object('status', ?, 'revision', 1, 'updatedAt', ?), ?
+       FROM (SELECT 1)
+       WHERE EXISTS (
+         SELECT 1 FROM inventory i
+         WHERE i.sku = ? AND i.id = ? AND i.updated_at = ?
+       )
+       ON CONFLICT(key) DO UPDATE SET
+         value = json_object(
+           'status', ?,
+           'revision', COALESCE(
+             CASE WHEN json_valid(system_auth_settings.value)
+               THEN CAST(json_extract(system_auth_settings.value, '$.revision') AS INTEGER)
+               ELSE 0
+             END,
+             0
+           ) + 1,
+           'updatedAt', excluded.updated_at
+         ),
+         updated_at = excluded.updated_at`
+    )
+    .bind(key, costStatus, stamp, stamp, cleanSku, invId, invUpdatedAt, costStatus);
+}
+
+/** Persists canonical per-SKU cost provenance with bounded CAS retries so concurrent updates never clobber sibling SKUs. */
 export async function updateVerifiedZeroCostSkus(
   db: D1Database,
   changes: ReadonlyArray<{ readonly sku: string; readonly costStatus: 'VERIFIED_ZERO' | 'CONFIGURED' | 'UNKNOWN' }>,
   nowMs: number
 ): Promise<void> {
   if (!db || typeof db.prepare !== 'function' || changes.length === 0) return;
+  const deduped = new Map<string, 'VERIFIED_ZERO' | 'CONFIGURED' | 'UNKNOWN'>();
+  for (const ch of changes) {
+    const key = costProvenanceKey(ch.sku);
+    if (key) deduped.set(key, ch.costStatus);
+  }
+  if (deduped.size === 0) return;
+
+  const MAX_CAS_ATTEMPTS = 8;
   try {
-    const existing = await loadVerifiedZeroCostSkus(db);
-    let dirty = false;
-    for (const ch of changes) {
-      const norm = String(ch.sku || '').trim().toUpperCase();
-      if (!norm) continue;
-      if (ch.costStatus === 'VERIFIED_ZERO') {
-        if (!existing.has(norm)) {
-          existing.add(norm);
-          dirty = true;
+    for (const [key, costStatus] of deduped.entries()) {
+      let committed = false;
+      for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+        const existing = await db
+          .prepare('SELECT value FROM system_auth_settings WHERE key = ? LIMIT 1')
+          .bind(key)
+          .first<{ value?: string }>();
+        if (!existing || typeof existing.value !== 'string') {
+          const initialPayload = JSON.stringify({ status: costStatus, revision: 1, updatedAt: Math.max(0, Math.round(nowMs)) });
+          const ins = await db
+            .prepare('INSERT OR IGNORE INTO system_auth_settings (key, value, updated_at) VALUES (?, ?, ?)')
+            .bind(key, initialPayload, Math.max(0, Math.round(nowMs)))
+            .run();
+          if (Number((ins as any)?.meta?.changes ?? 0) === 1) {
+            committed = true;
+            break;
+          }
+          continue;
         }
-      } else if (existing.delete(norm)) {
-        dirty = true;
+        let prevRevision = 0;
+        try {
+          const parsed = JSON.parse(existing.value);
+          if (typeof parsed?.revision === 'number' && Number.isSafeInteger(parsed.revision) && parsed.revision >= 0) {
+            prevRevision = parsed.revision;
+          }
+        } catch {
+          prevRevision = 0;
+        }
+        const nextPayload = JSON.stringify({
+          status: costStatus,
+          revision: prevRevision + 1,
+          updatedAt: Math.max(0, Math.round(nowMs)),
+        });
+        const upd = await db
+          .prepare('UPDATE system_auth_settings SET value = ?, updated_at = ? WHERE key = ? AND value = ?')
+          .bind(nextPayload, Math.max(0, Math.round(nowMs)), key, existing.value)
+          .run();
+        if (Number((upd as any)?.meta?.changes ?? 0) === 1) {
+          committed = true;
+          break;
+        }
+      }
+      if (!committed) {
+        throw new Error(`COST_PROVENANCE_CAS_CONFLICT:${key}`);
       }
     }
-    if (!dirty) return;
-    const sorted = Array.from(existing).sort();
-    await db
-      .prepare(
-        `INSERT INTO system_auth_settings (key, value, updated_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
-      )
-      .bind(INVENTORY_VERIFIED_ZERO_COST_SKUS_KEY, JSON.stringify(sorted), nowMs)
-      .run();
   } catch (err) {
     if (isMissingSettingsTableError(err)) return;
     throw err;

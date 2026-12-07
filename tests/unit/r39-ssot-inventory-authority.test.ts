@@ -8,6 +8,9 @@ import {
   INVENTORY_DEFAULTS_POLICY_SETTINGS_KEY,
   validateInventoryDefaultsPolicy,
   loadInventoryDefaultsPolicy,
+  loadVerifiedZeroCostSkus,
+  resolveSkuCostStatus,
+  updateVerifiedZeroCostSkus,
 } from '../../services/app/src/modules/inventory/inventory-defaults.config.ts';
 import {
   InventoryLedgerError,
@@ -18,6 +21,11 @@ import { MarketplaceStockSyncService } from '../../services/app/src/modules/inve
 import { CronReconcilerService } from '../../services/app/src/modules/ops/cron-reconciler.service.ts';
 import { WebhookIngestionService } from '../../services/app/src/modules/channels/webhook-ingestion.service.ts';
 import { AnalyticsError, AnalyticsService } from '../../services/app/src/modules/analytics/analytics.service.ts';
+import { LazadaOmsConnector } from '../../services/app/src/modules/channels/lazada/lazada.connector.ts';
+import {
+  parseSellerCenterCatalogPage,
+  parseSellerCenterStockSkuListPage,
+} from '../../services/app/src/modules/channels/tiktok/tiktok-seller-private-readmodel.ts';
 import { ConnectorRegistry } from '../../services/app/src/core/connector-registry.ts';
 import { encryptSecret } from '../../services/app/src/core/crypto-vault.ts';
 
@@ -1150,5 +1158,586 @@ describe('R39 SSOT P0: Inventory Authority, Catalog Observation Semantics & Poli
     assert.equal(partialRes.partialFailure, true);
     assert.equal(partialRes.partialStatus, 'COMMITTED_RECIPE_ACTIVATION_PARTIAL_FAILURE');
     assert.equal(partialRes.recipeActivationFailures.length, 1);
+  });
+
+  it('TC-SSOT-GPT2-01: concurrent cost provenance updates across distinct and same SKUs never drop verified-zero state or leave torn state', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyMigrations(sqlite);
+    const rawDb = createD1(sqlite);
+    // Serialize single-writer SQLite BEGIN..COMMIT batches cleanly (like D1's single-actor write queue) while allowing async read interleaving.
+    let batchChain: Promise<unknown> = Promise.resolve();
+    const db = {
+      prepare: (sql: string) => rawDb.prepare(sql),
+      batch: (stmts: any[]) => {
+        const next = batchChain.then(() => rawDb.batch(stmts));
+        batchChain = next.catch(() => {});
+        return next;
+      },
+    } as any;
+    const ledger = new InventoryLedgerService();
+    const analyticsSvc = new AnalyticsService(undefined, ledger);
+    const now = Date.now();
+
+    sqlite
+      .prepare(
+        `INSERT INTO inventory (id, sku, barcode, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, cost_price, selling_price, updated_at)
+         VALUES
+           ('inv-ca', 'SKU_CONC_A', 'SKU_CONC_A', 'Conc A', 'A-01', 10, 0, 5, 15000, 30000, ?),
+           ('inv-cb', 'SKU_CONC_B', 'SKU_CONC_B', 'Conc B', 'A-01', 10, 0, 5, 16000, 30000, ?),
+           ('inv-cc', 'SKU_CONC_C', 'SKU_CONC_C', 'Conc C', 'A-01', 10, 0, 5, 17000, 30000, ?),
+           ('inv-cs', 'SKU_CONC_SAME', 'SKU_CONC_SAME', 'Conc Same', 'A-01', 10, 0, 5, 12000, 30000, ?)`
+      )
+      .run(now - 5000, now - 5000, now - 5000, now - 5000);
+    sqlite
+      .prepare(
+        `INSERT INTO inventory_products (id, sku, status, unit_price, cost_price, lead_time_days, safety_buffer, updated_at)
+         VALUES
+           ('prod-ca', 'SKU_CONC_A', 'ACTIVE', 30000, 15000, 7, 5, ?),
+           ('prod-cb', 'SKU_CONC_B', 'ACTIVE', 30000, 16000, 7, 5, ?),
+           ('prod-cc', 'SKU_CONC_C', 'ACTIVE', 30000, 17000, 7, 5, ?),
+           ('prod-cs', 'SKU_CONC_SAME', 'ACTIVE', 30000, 12000, 7, 5, ?)`
+      )
+      .run(now - 5000, now - 5000, now - 5000, now - 5000);
+
+    // 1. Concurrent distinct-SKU VERIFIED_ZERO updates through BOTH batchUpdateSkuCostPrices and updateVerifiedZeroCostSkus
+    await Promise.all([
+      analyticsSvc.batchUpdateSkuCostPrices(db, [{ sku: 'SKU_CONC_A', costPrice: 0 }], 'op_a'),
+      analyticsSvc.batchUpdateSkuCostPrices(db, [{ sku: 'SKU_CONC_B', costPrice: 0 }], 'op_b'),
+      updateVerifiedZeroCostSkus(db, [{ sku: 'SKU_CONC_C', costStatus: 'VERIFIED_ZERO' }], now),
+    ]);
+
+    const verifiedAfterDistinct = await loadVerifiedZeroCostSkus(db);
+    assert.equal(verifiedAfterDistinct.has('SKU_CONC_A'), true, 'SKU_CONC_A VERIFIED_ZERO must not be lost under Promise.all');
+    assert.equal(verifiedAfterDistinct.has('SKU_CONC_B'), true, 'SKU_CONC_B VERIFIED_ZERO must not be lost under Promise.all');
+    assert.equal(verifiedAfterDistinct.has('SKU_CONC_C'), true, 'SKU_CONC_C VERIFIED_ZERO must not be lost under Promise.all');
+
+    // Legacy single-blob array key must NOT be the uncoordinated shared lock target
+    const perSkuRows = sqlite
+      .prepare(`SELECT key, value FROM system_auth_settings WHERE key LIKE 'inventory_cost_provenance::%'`)
+      .all() as Array<{ key: string; value: string }>;
+    assert.equal(perSkuRows.length >= 3, true, 'Must persist atomic per-SKU provenance rows');
+
+    // 2. Concurrent same-SKU updates (0 vs 25000) must commit without torn state
+    await Promise.all([
+      analyticsSvc.batchUpdateSkuCostPrices(db, [{ sku: 'SKU_CONC_SAME', costPrice: 0 }], 'op_s1'),
+      analyticsSvc.batchUpdateSkuCostPrices(db, [{ sku: 'SKU_CONC_SAME', costPrice: 25000 }], 'op_s2'),
+    ]);
+    const finalInvSame = sqlite
+      .prepare(`SELECT cost_price FROM inventory WHERE sku = 'SKU_CONC_SAME'`)
+      .get() as { cost_price: number };
+    const finalProdSame = sqlite
+      .prepare(`SELECT cost_price FROM inventory_products WHERE sku = 'SKU_CONC_SAME'`)
+      .get() as { cost_price: number };
+    const verifiedAfterSame = await loadVerifiedZeroCostSkus(db);
+    const statusSame = resolveSkuCostStatus(finalInvSame.cost_price, 'SKU_CONC_SAME', verifiedAfterSame);
+    assert.equal(finalInvSame.cost_price, finalProdSame.cost_price, 'inventory and inventory_products cost_price must match');
+    if (finalInvSame.cost_price === 0) {
+      assert.equal(statusSame, 'VERIFIED_ZERO', '0 cost winning race must have VERIFIED_ZERO provenance');
+    } else {
+      assert.equal(finalInvSame.cost_price, 25000);
+      assert.equal(statusSame, 'CONFIGURED', '25000 cost winning race must have CONFIGURED provenance');
+    }
+    const sameProvRow = sqlite
+      .prepare(`SELECT value FROM system_auth_settings WHERE key = 'inventory_cost_provenance::SKU_CONC_SAME'`)
+      .get() as { value?: string } | undefined;
+    assert.ok(sameProvRow?.value);
+    assert.ok(JSON.parse(sameProvRow.value).revision >= 2, 'Same-SKU provenance revision must advance monotonically');
+  });
+
+  it('TC-SSOT-GPT2-02: batch failure atomicity, all inventory cost/SKU lifecycle writers, and analytics cache invalidation', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyMigrations(sqlite);
+    const baseDb = createD1(sqlite);
+    const ledger = new InventoryLedgerService();
+    const analyticsSvc = new AnalyticsService(undefined, ledger);
+    const now = Date.now();
+
+    seedShopAndPool(sqlite, { id: 's-lc', channel: 'shopee', shopId: '1001', shopName: 'Shop LC', now });
+
+    // 1. upsertProduct(createOnly) with explicit costPrice=0 -> VERIFIED_ZERO; omitted costPrice -> UNKNOWN
+    await ledger.upsertProduct(baseDb, {
+      sku: 'SKU_UP_ZERO',
+      productName: 'Upsert Zero',
+      costPrice: 0,
+      sellingPrice: 10000,
+      stockQuantity: 5,
+      createOnly: true,
+    });
+    await ledger.upsertProduct(baseDb, {
+      sku: 'SKU_UP_OMIT',
+      productName: 'Upsert Omitted Cost',
+      sellingPrice: 10000,
+      stockQuantity: 5,
+      createOnly: true,
+    });
+    // Duplicate createOnly 409 must NOT clobber existing VERIFIED_ZERO provenance
+    await assert.rejects(
+      () =>
+        ledger.upsertProduct(baseDb, {
+          sku: 'SKU_UP_ZERO',
+          productName: 'Duplicate Should 409',
+          costPrice: 50000,
+          sellingPrice: 10000,
+          stockQuantity: 5,
+          createOnly: true,
+        }),
+      (err: unknown) => err instanceof InventoryLedgerError && err.httpStatus === 409
+    );
+
+    let verifiedSet = await loadVerifiedZeroCostSkus(baseDb);
+    assert.equal(verifiedSet.has('SKU_UP_ZERO'), true, 'Explicit upsert costPrice=0 must persist VERIFIED_ZERO');
+    assert.equal(verifiedSet.has('SKU_UP_OMIT'), false, 'Omitted upsert costPrice must remain UNKNOWN');
+
+    // 2. Failure atomicity on db.batch inside batchUpdateSkuCostPrices:
+    // Force failure inside batch execution by dropping system_auth_settings? Better: simulate SQLite trigger failure on system_auth_settings write
+    sqlite.exec(`
+      CREATE TRIGGER trg_test_fail_prov BEFORE UPDATE ON system_auth_settings
+      WHEN NEW.key = 'inventory_cost_provenance::SKU_UP_ZERO'
+      BEGIN
+        SELECT RAISE(ABORT, 'SIMULATED_PROV_FAILURE');
+      END;
+    `);
+    await assert.rejects(
+      () => analyticsSvc.batchUpdateSkuCostPrices(baseDb, [{ sku: 'SKU_UP_ZERO', costPrice: 19000 }], 'op_abort'),
+      /SIMULATED_PROV_FAILURE/
+    );
+    sqlite.exec(`DROP TRIGGER IF EXISTS trg_test_fail_prov;`);
+    const zeroInvAfterFail = sqlite
+      .prepare(`SELECT cost_price FROM inventory WHERE sku = 'SKU_UP_ZERO'`)
+      .get() as { cost_price: number };
+    assert.equal(zeroInvAfterFail.cost_price, 0, 'Aborted batch must roll back primary inventory.cost_price atomically');
+
+    // 3. quickUpdateProduct: cost edit -> VERIFIED_ZERO / CONFIGURED, AND SKU rename preserves/clears provenance + busts Analytics report cache
+    sqlite
+      .prepare(
+        `INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at)
+         VALUES ('ord_qup', '1001', 'ORD_QUP_1', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 50000, 'VND', ?, ?)`
+      )
+      .run(now, now);
+    sqlite
+      .prepare(
+        `INSERT INTO order_items (id, order_id, order_sn, sku, item_name, quantity, price, created_at)
+         VALUES ('oi_qup', 'ord_qup', 'ORD_QUP_1', 'SKU_UP_OMIT', 'Upsert Omitted', 1, 50000, ?)`
+      )
+      .run(now);
+
+    const ovBefore = await analyticsSvc.getSalesOverview(baseDb, { scopeShopIds: null, preset: '30d', now });
+    assert.equal(ovBefore.summary.missingCatalogCogsCount, 1, 'Before setting cost, omitted-cost SKU has missing catalog COGS');
+
+    await ledger.quickEditSku(baseDb, { sku: 'SKU_UP_OMIT', costPrice: 0, operatorId: 'op_qup' });
+    verifiedSet = await loadVerifiedZeroCostSkus(baseDb);
+    assert.equal(verifiedSet.has('SKU_UP_OMIT'), true, 'quickEditSku costPrice=0 must mark VERIFIED_ZERO');
+
+    // Immediately query getSalesOverview again with same instance -> cache MUST be invalidated by quickEditSku!
+    const ovAfterZero = await analyticsSvc.getSalesOverview(baseDb, { scopeShopIds: null, preset: '30d', now });
+    assert.equal(
+      ovAfterZero.summary.missingCatalogCogsCount,
+      0,
+      'Analytics report cache must invalidate on quickEditSku cost mutation'
+    );
+
+    // Rename SKU_UP_ZERO -> SKU_RENAMED without changing costPrice -> migrates VERIFIED_ZERO and clears old key
+    await ledger.quickEditSku(baseDb, { sku: 'SKU_UP_ZERO', newSku: 'SKU_RENAMED', operatorId: 'op_rename' });
+    verifiedSet = await loadVerifiedZeroCostSkus(baseDb);
+    assert.equal(verifiedSet.has('SKU_RENAMED'), true, 'Rename must preserve VERIFIED_ZERO on target SKU');
+    assert.equal(verifiedSet.has('SKU_UP_ZERO'), false, 'Rename must clear stale VERIFIED_ZERO on old SKU');
+
+    // 4. DELETE removes VERIFIED_ZERO provenance cleanly
+    await ledger.quickEditSku(baseDb, { sku: 'SKU_RENAMED', stockQuantity: 0, operatorId: 'op_zero_stk' });
+    await ledger.hideOrDeleteProduct(baseDb, 'SKU_RENAMED', 'DELETE');
+    verifiedSet = await loadVerifiedZeroCostSkus(baseDb);
+    assert.equal(verifiedSet.has('SKU_RENAMED'), false, 'DELETE must clear VERIFIED_ZERO provenance');
+
+    // 5. applyBulkAdjust('cost_price') -> 0 marks VERIFIED_ZERO and >0 marks CONFIGURED
+    await ledger.upsertProduct(baseDb, {
+      sku: 'SKU_BULK_COST',
+      productName: 'Bulk Cost Item',
+      costPrice: 10000,
+      sellingPrice: 30000,
+      stockQuantity: 10,
+      createOnly: true,
+    });
+    const pvBulkZero = await ledger.previewBulkAdjust(baseDb, {
+      shopId: null,
+      skus: ['SKU_BULK_COST'],
+      attribute: 'cost_price',
+      operator: 'SET',
+      value: 0,
+    });
+    await ledger.applyBulkAdjust(baseDb, {
+      batchId: 'bulk_cost_zero_1',
+      shopId: null,
+      skus: ['SKU_BULK_COST'],
+      attribute: 'cost_price',
+      operator: 'SET',
+      value: 0,
+      confirmed: true,
+      previewToken: pvBulkZero.previewToken,
+      operatorId: 'op_bulk',
+    });
+    verifiedSet = await loadVerifiedZeroCostSkus(baseDb);
+    assert.equal(verifiedSet.has('SKU_BULK_COST'), true, 'applyBulkAdjust cost_price=0 must mark VERIFIED_ZERO');
+
+    const pvBulkPos = await ledger.previewBulkAdjust(baseDb, {
+      shopId: null,
+      skus: ['SKU_BULK_COST'],
+      attribute: 'cost_price',
+      operator: 'SET',
+      value: 18000,
+    });
+    await ledger.applyBulkAdjust(baseDb, {
+      batchId: 'bulk_cost_pos_2',
+      shopId: null,
+      skus: ['SKU_BULK_COST'],
+      attribute: 'cost_price',
+      operator: 'SET',
+      value: 18000,
+      confirmed: true,
+      previewToken: pvBulkPos.previewToken,
+      operatorId: 'op_bulk',
+    });
+    verifiedSet = await loadVerifiedZeroCostSkus(baseDb);
+    assert.equal(verifiedSet.has('SKU_BULK_COST'), false, 'applyBulkAdjust cost_price>0 must clear VERIFIED_ZERO');
+  });
+
+  it('TC-SSOT-GPT2-03: Order-level COGS P&L estimator agrees with getMissingCogsSkus for VERIFIED_ZERO vs UNKNOWN SKUs and recipes', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyMigrations(sqlite);
+    const db = createD1(sqlite);
+    const ledger = new InventoryLedgerService();
+    const analyticsSvc = new AnalyticsService(undefined, ledger);
+    const skuMapping = new SkuMappingService();
+    const now = Date.now();
+
+    seedShopAndPool(sqlite, { id: 's-pnl', channel: 'shopee', shopId: '1001', shopName: 'Shop PNL', now });
+
+    // Seed SKUs: one VERIFIED_ZERO (cost 0), one UNKNOWN (cost 0, unverified), one CONFIGURED (cost 10000)
+    await ledger.upsertProduct(db, {
+      sku: 'SKU_PNL_ZERO_VERIFIED',
+      productName: 'Zero Verified Gift',
+      costPrice: 0,
+      sellingPrice: 10000,
+      stockQuantity: 10,
+      createOnly: true,
+    });
+    await ledger.upsertProduct(db, {
+      sku: 'SKU_PNL_ZERO_UNKNOWN',
+      productName: 'Missing Cost SKU',
+      sellingPrice: 20000,
+      stockQuantity: 10,
+      createOnly: true,
+    });
+    await ledger.upsertProduct(db, {
+      sku: 'SKU_PNL_CONF',
+      productName: 'Configured Main SKU',
+      costPrice: 10000,
+      sellingPrice: 30000,
+      stockQuantity: 10,
+      createOnly: true,
+    });
+
+    // Recipe on COMBO_GIFT_ITEM = 1x SKU_PNL_CONF (10000) + 1x SKU_PNL_ZERO_VERIFIED (0) => expected COGS = 10000
+    await skuMapping.saveCatalogPage(
+      db,
+      {
+        channelId: 'shopee',
+        shopId: '1001',
+        hasMore: false,
+        products: [
+          {
+            externalItemId: '701',
+            externalVariantId: '7001',
+            externalSku: 'COMBO_GIFT_ITEM',
+            title: 'Main + Free Gift',
+            variantName: null,
+            price: 30000,
+            stockQuantity: 5,
+            stockSource: 'SHOPEE_AVAILABLE',
+            status: 'NORMAL',
+          },
+        ],
+      },
+      { operationId: 'op_pnl_cat_1', expectedRevision: 0, cursor: null }
+    );
+    sqlite
+      .prepare(
+        `INSERT INTO inventory_variant_recipe_versions (id, channel, shop_id, item_id, variant_id, version, operation_id, created_by, created_at)
+         VALUES ('rv_pnl_gift', 'shopee', '1001', '701', '7001', 1, 'op_pnl_r1', 'op_pnl', ?)`
+      )
+      .run(now);
+    sqlite
+      .prepare(
+        `INSERT INTO inventory_variant_recipe_components (recipe_version_id, master_sku, quantity)
+         VALUES ('rv_pnl_gift', 'SKU_PNL_CONF', 1), ('rv_pnl_gift', 'SKU_PNL_ZERO_VERIFIED', 1)`
+      )
+      .run();
+    sqlite
+      .prepare(
+        `INSERT INTO inventory_active_recipe_versions (channel, shop_id, item_id, variant_id, recipe_version_id)
+         VALUES ('shopee', '1001', '701', '7001', 'rv_pnl_gift')`
+      )
+      .run();
+
+    // 3 orders with verified settlement income (20000 each)
+    sqlite
+      .prepare(
+        `INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at)
+         VALUES
+           ('ord_vz', '1001', 'ORD_PNL_VZ', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 20000, 'VND', ?, ?),
+           ('ord_unk', '1001', 'ORD_PNL_UNK', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 20000, 'VND', ?, ?),
+           ('ord_cmb', '1001', 'ORD_PNL_CMB', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 30000, 'VND', ?, ?)`
+      )
+      .run(now, now, now, now, now, now);
+    sqlite
+      .prepare(
+        `INSERT INTO order_items (id, order_id, order_sn, sku, item_name, quantity, price, marketplace_item_id, marketplace_variant_id, created_at)
+         VALUES
+           ('oi_vz', 'ord_vz', 'ORD_PNL_VZ', 'SKU_PNL_ZERO_VERIFIED', 'Zero Verified Gift', 2, 10000, NULL, NULL, ?),
+           ('oi_unk', 'ord_unk', 'ORD_PNL_UNK', 'SKU_PNL_ZERO_UNKNOWN', 'Missing Cost SKU', 1, 20000, NULL, NULL, ?),
+           ('oi_cmb', 'ord_cmb', 'ORD_PNL_CMB', 'COMBO_GIFT_ITEM', 'Main + Free Gift', 1, 30000, '701', '7001', ?)`
+      )
+      .run(now, now, now);
+    await analyticsSvc.recordSourceSettlementEvent(db, {
+      channel: 'shopee',
+      shopId: '1001',
+      orderSn: 'ORD_PNL_VZ',
+      sourceEventId: 'ev_pnl_vz_1',
+      sourceDigest: 'a'.repeat(64),
+      sourceRef: 'shopee_payout:settle_ORD_PNL_VZ',
+      eventKind: 'INITIAL_SETTLEMENT',
+      amountVnd: 18000,
+      occurredAt: now,
+      expectedRevision: 0,
+      scopeShopIds: ['1001'],
+    });
+    await analyticsSvc.recordSourceSettlementEvent(db, {
+      channel: 'shopee',
+      shopId: '1001',
+      orderSn: 'ORD_PNL_UNK',
+      sourceEventId: 'ev_pnl_unk_1',
+      sourceDigest: 'b'.repeat(64),
+      sourceRef: 'shopee_payout:settle_ORD_PNL_UNK',
+      eventKind: 'INITIAL_SETTLEMENT',
+      amountVnd: 18000,
+      occurredAt: now,
+      expectedRevision: 0,
+      scopeShopIds: ['1001'],
+    });
+    await analyticsSvc.recordSourceSettlementEvent(db, {
+      channel: 'shopee',
+      shopId: '1001',
+      orderSn: 'ORD_PNL_CMB',
+      sourceEventId: 'ev_pnl_cmb_1',
+      sourceDigest: 'c'.repeat(64),
+      sourceRef: 'shopee_payout:settle_ORD_PNL_CMB',
+      eventKind: 'INITIAL_SETTLEMENT',
+      amountVnd: 27000,
+      occurredAt: now,
+      expectedRevision: 0,
+      scopeShopIds: ['1001'],
+    });
+
+    const missingRes = await analyticsSvc.getMissingCogsSkus(db, { scopeShopIds: null, preset: '30d', now });
+    assert.deepEqual(
+      missingRes.items.map((x: any) => x.targetSku),
+      ['SKU_PNL_ZERO_UNKNOWN'],
+      'getMissingCogsSkus must report ONLY unverified UNKNOWN SKU, never VERIFIED_ZERO'
+    );
+
+    const salesRes = await analyticsSvc.getSalesOverview(db, { scopeShopIds: null, preset: '30d', now });
+    assert.equal(salesRes.summary.missingCatalogCogsCount, 1, 'Order P&L must agree: 2 resolved orders (0 + 10000), 1 missing order');
+    assert.equal(salesRes.summary.catalogCogsCount, 2);
+    assert.equal(salesRes.summary.catalogCogsSubtotal, 10000);
+    assert.equal(salesRes.summary.estimatedNetProfitSubtotal, 18000 + 27000 - 10000);
+  });
+
+  it('TC-SSOT-GPT2-04: channel stock extraction & MarketplaceStockSync respect NET_AVAILABLE vs GROSS_REPORTED semantics per ALLINONE-API', async () => {
+    // 1. Lazada connector: sellableQuantity vs quantity vs multiWarehouseInventories
+    const lzdCreds = {
+      channelId: 'lazada',
+      shopId: '2001',
+      tenantId: 't1',
+      credentials: { channelId: 'lazada', shopId: '2001', environment: 'live' as const, partnerId: '101', partnerKey: 'sec' },
+      tokens: { accessToken: 'tok', refreshToken: 'ref', expireAtEpochMs: Date.now() + 3600_000 },
+    };
+    const lzdConnector = new LazadaOmsConnector(async () =>
+      new Response(
+        JSON.stringify({
+          code: '0',
+          data: {
+            total_products: 1,
+            products: [
+              {
+                item_id: '101',
+                attributes: { name: 'LZD Contract Item' },
+                skus: [
+                  { SkuId: '1', SellerSku: 'LZD_SELLABLE', price: '10000', sellableQuantity: 40, quantity: 45 },
+                  { SkuId: '2', SellerSku: 'LZD_GROSS', price: '10000', quantity: 40 },
+                  {
+                    SkuId: '3',
+                    SellerSku: 'LZD_MULTI_WH',
+                    price: '10000',
+                    quantity: 40,
+                    multiWarehouseInventories: [
+                      { warehouseCode: 'WH1', quantity: 20, sellableQuantity: 18 },
+                      { warehouseCode: 'WH2', quantity: 20, sellableQuantity: 17 },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const lzdPage = await lzdConnector.fetchProducts(lzdCreds);
+    assert.equal(lzdPage.products[0].stockQuantity, 40);
+    assert.equal((lzdPage.products[0] as any).stockSemantic, 'NET_AVAILABLE');
+    assert.equal(lzdPage.products[1].stockQuantity, 40);
+    assert.equal((lzdPage.products[1] as any).stockSemantic, 'GROSS_REPORTED');
+    assert.equal(lzdPage.products[2].stockQuantity, null, 'Multi-warehouse Lazada SKU must stay unknown without blind sum');
+    assert.equal((lzdPage.products[2] as any).stockSemantic, 'UNKNOWN');
+
+    // 2. TikTok Seller Center: available_quantity / open_quantity vs warehouse_total_quantity vs multi-warehouse
+    const sellerId = '1234567890123456789';
+    const sellers = [{ sellerId, region: 'VN', shopName: 'TikTok Test', isVisible: true }];
+    const ttListPage = parseSellerCenterCatalogPage(
+      {
+        code: 0,
+        data: {
+          page_number: 1,
+          page_size: 50,
+          total_product_count: 1,
+          products: [
+            {
+              product_id: '501',
+              seller_id: sellerId,
+              region: { code: 'VN' },
+              product_name: 'TT List',
+              product_status: 2,
+              total_sku_count: 1,
+              is_multi_warehouse: false,
+              skus: [
+                { id: '5001', seller_sku: 'TT_LIST_AVAIL', base_price: { currency: 'VND', sale_price: '15000' }, quantities: [{ available_quantity: 15 }] },
+              ],
+            },
+          ],
+        },
+      },
+      sellerId,
+      sellers,
+      1
+    );
+    assert.equal(ttListPage.products[0].stockQuantity, 15);
+    assert.equal((ttListPage.products[0] as any).stockSemantic, 'NET_AVAILABLE');
+
+    const ttStockPage = parseSellerCenterStockSkuListPage(
+      {
+        code: 0,
+        data: {
+          page: 1,
+          size: 50,
+          total_sku_count: 3,
+          skus: [
+            { product_id: '601', sku_id: '6001', seller_sku: 'TT_OPEN', product_title: 'TT Open', status: 2, open_quantity: 18, warehouse_total_quantity: 22, warehouse_stock_list: [{ warehouse_id: 'w1', total_quantity: 22 }] },
+            { product_id: '602', sku_id: '6002', seller_sku: 'TT_WH_TOTAL', product_title: 'TT Gross', status: 2, warehouse_total_quantity: 25, warehouse_stock_list: [{ warehouse_id: 'w1', total_quantity: 25 }] },
+            { product_id: '603', sku_id: '6003', seller_sku: 'TT_MULTI_WH', product_title: 'TT Multi', status: 2, warehouse_total_quantity: 30, warehouse_stock_list: [{ warehouse_id: 'w1', total_quantity: 15 }, { warehouse_id: 'w2', total_quantity: 15 }] },
+          ],
+        },
+      },
+      sellerId,
+      sellers,
+      1,
+      50
+    );
+    assert.equal(ttStockPage.products[0].stockQuantity, 18);
+    assert.equal((ttStockPage.products[0] as any).stockSemantic, 'NET_AVAILABLE');
+    assert.equal(ttStockPage.products[1].stockQuantity, 25);
+    assert.equal((ttStockPage.products[1] as any).stockSemantic, 'GROSS_REPORTED');
+    assert.equal(ttStockPage.products[2].stockQuantity, null);
+    assert.equal((ttStockPage.products[2] as any).stockSemantic, 'UNKNOWN');
+
+    // 3. MarketplaceStockSync must ONLY add + reserved_quantity for NET_AVAILABLE sources, never for GROSS_REPORTED
+    const sqlite = new DatabaseSync(':memory:');
+    applyMigrations(sqlite);
+    const db = createD1(sqlite);
+    const now = Date.now();
+    seedShopAndPool(sqlite, { id: 's-sh', channel: 'shopee', shopId: '1001', shopName: 'SH1', now });
+    seedShopAndPool(sqlite, { id: 's-lz', channel: 'lazada', shopId: '2001', shopName: 'LZ1', now });
+    seedShopAndPool(sqlite, { id: 's-tt', channel: 'tiktok', shopId: '3001', shopName: 'TT1', now });
+
+    sqlite
+      .prepare(
+        `INSERT INTO inventory (id, sku, barcode, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, cost_price, selling_price, updated_at)
+         VALUES
+           ('i-sh', 'SKU_SEM_SHP', 'SKU_SEM_SHP', 'Shopee Net', 'A-01', 100, 5, 5, 10000, 20000, ?),
+           ('i-lz-net', 'SKU_SEM_LZD_NET', 'SKU_SEM_LZD_NET', 'Lazada Net', 'A-01', 100, 5, 5, 10000, 20000, ?),
+           ('i-lz-grs', 'SKU_SEM_LZD_GRS', 'SKU_SEM_LZD_GRS', 'Lazada Gross', 'A-01', 100, 5, 5, 10000, 20000, ?),
+           ('i-tt-flr', 'SKU_SEM_TTK_FLR', 'SKU_SEM_TTK_FLR', 'TikTok Gross Floor', 'A-01', 100, 5, 5, 10000, 20000, ?)`
+      )
+      .run(now - 60_000, now - 60_000, now - 60_000, now - 60_000);
+
+    const seedVar = (
+      ch: 'shopee' | 'lazada' | 'tiktok',
+      shopId: string,
+      itemId: string,
+      variantId: string,
+      extSku: string,
+      qty: number,
+      stockSource: string,
+      stockSemantic?: string
+    ) => {
+      sqlite
+        .prepare(
+          `INSERT INTO inventory_catalog_checkpoints (channel, shop_id, revision, next_cursor, completed, updated_at)
+           VALUES (?, ?, 1, NULL, 1, ?)
+           ON CONFLICT(channel, shop_id) DO UPDATE SET completed = 1, updated_at = excluded.updated_at`
+        )
+        .run(ch, shopId, now);
+      sqlite
+        .prepare(
+          `INSERT INTO inventory_catalog_variants (channel, shop_id, item_id, variant_id, content_json, changed_at, last_seen_revision, retired_at)
+           VALUES (?, ?, ?, ?, ?, ?, 1, NULL)`
+        )
+        .run(
+          ch,
+          shopId,
+          itemId,
+          variantId,
+          JSON.stringify({
+            externalItemId: itemId,
+            externalVariantId: variantId,
+            externalSku: extSku,
+            title: extSku,
+            stockQuantity: qty,
+            stockSource,
+            ...(stockSemantic ? { stockSemantic } : {}),
+            status: 'NORMAL',
+          }),
+          now
+        );
+    };
+
+    seedVar('shopee', '1001', '801', '8001', 'SKU_SEM_SHP', 20, 'SHOPEE_AVAILABLE');
+    seedVar('lazada', '2001', '802', '8002', 'SKU_SEM_LZD_NET', 20, 'LAZADA_REPORTED', 'NET_AVAILABLE');
+    seedVar('lazada', '2001', '803', '8003', 'SKU_SEM_LZD_GRS', 20, 'LAZADA_REPORTED');
+    seedVar('tiktok', '3001', '804', '8004', 'SKU_SEM_TTK_FLR', 3, 'TIKTOK_SELLER_CENTER_REPORTED', 'GROSS_REPORTED');
+
+    const syncSvc = new MarketplaceStockSyncService();
+    const pv = await syncSvc.previewMarketplaceStockSync(db, { nowMs: now });
+
+    const uShp = pv.updates.find((u) => u.sku === 'SKU_SEM_SHP');
+    const uLzdNet = pv.updates.find((u) => u.sku === 'SKU_SEM_LZD_NET');
+    const uLzdGrs = pv.updates.find((u) => u.sku === 'SKU_SEM_LZD_GRS');
+    const uTtkFlr = pv.updates.find((u) => u.sku === 'SKU_SEM_TTK_FLR');
+
+    assert.equal(uShp?.targetStock, 25, 'SHOPEE_AVAILABLE (20) + reserved (5) = 25');
+    assert.equal(uShp?.observationBasis, 'MARKETPLACE_AVAILABLE_OBSERVATION');
+    assert.equal(uLzdNet?.targetStock, 25, 'LAZADA_REPORTED with NET_AVAILABLE (20) + reserved (5) = 25');
+    assert.equal(uLzdGrs?.targetStock, 20, 'LAZADA_REPORTED GROSS (20) must NOT blindly add reserved (5)');
+    assert.equal(uLzdGrs?.targetAvailable, 15);
+    assert.equal((uLzdGrs as any)?.observationBasis, 'MARKETPLACE_REPORTED_OBSERVATION');
+    assert.equal(uTtkFlr?.targetStock, 5, 'TIKTOK GROSS (3 < reserved 5) clamps to reserved floor 5 without adding +5');
   });
 });

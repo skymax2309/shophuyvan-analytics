@@ -1,0 +1,38 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-R39-SSOT-COST-PROV-CONTRACT-20261207",
+  "repo": "analytics",
+  "owner": "AGY",
+  "lane": "r39-ssot-cost-prov-contract",
+  "status": "ACTIVE",
+  "baseCommit": "41778741a90968dfdcc72105eec943881d85ab6e",
+  "paths": [
+    "governance/work-scopes/SHV-R39-SSOT-COST-PROV-CONTRACT-20261207.json",
+    "packages/contracts/channel-connector.contract.ts",
+    "services/app/src/modules/inventory/inventory-defaults.config.ts",
+    "services/app/src/modules/inventory/inventory-reconciliation-writer.ts",
+    "services/app/src/modules/inventory/inventory-ledger.service.ts",
+    "services/app/src/modules/inventory/sku-mapping.service.ts",
+    "services/app/src/modules/inventory/marketplace-stock-sync.service.ts",
+    "services/app/src/modules/channels/lazada/lazada.connector.ts",
+    "services/app/src/modules/channels/tiktok/tiktok-seller-private-readmodel.ts",
+    "services/app/src/modules/analytics/analytics.service.ts",
+    "apps/fe/js/inventory/inventory-subtabs-mobile.js",
+    "tests/unit/r39-ssot-inventory-authority.test.ts",
+    "tests/unit/r39-r7-marketplace-catalog-stock-sync.test.ts",
+    "graphify-out/graph.json",
+    "graphify-out/manifest.json"
+  ],
+  "graphTargets": [
+    "packages/contracts/channel-connector.contract.ts",
+    "services/app/src/modules/inventory/inventory-defaults.config.ts",
+    "services/app/src/modules/inventory/inventory-reconciliation-writer.ts",
+    "services/app/src/modules/inventory/inventory-ledger.service.ts",
+    "services/app/src/modules/inventory/sku-mapping.service.ts",
+    "services/app/src/modules/inventory/marketplace-stock-sync.service.ts",
+    "services/app/src/modules/channels/lazada/lazada.connector.ts",
+    "services/app/src/modules/channels/tiktok/tiktok-seller-private-readmodel.ts",
+    "services/app/src/modules/analytics/analytics.service.ts",
+    "apps/fe/js/inventory/inventory-subtabs-mobile.js"
+  ]
+}

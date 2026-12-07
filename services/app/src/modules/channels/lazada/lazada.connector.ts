@@ -860,11 +860,40 @@ export class LazadaOmsConnector implements IChannelConnector {
         seen.add(variantId);
         const skuImageUrl = catalogImageUrl(sku.Images?.[0] ?? sku.images?.[0]);
         const resolvedImage = skuImageUrl ?? itemImageUrl;
+        const multiWh = Array.isArray(sku.multiWarehouseInventories) ? sku.multiWarehouseInventories : null;
+        let stockQuantity: number | null = null;
+        let stockSemantic: 'NET_AVAILABLE' | 'GROSS_REPORTED' | 'UNKNOWN' = 'UNKNOWN';
+        let stockField: string | undefined;
+        if (multiWh && multiWh.length > 1) {
+          stockQuantity = null;
+          stockSemantic = 'UNKNOWN';
+        } else {
+          const whEntry = multiWh && multiWh.length === 1 ? multiWh[0] : null;
+          const sellable =
+            catalogNonnegativeNumber(sku.sellableQuantity ?? sku.sellable_quantity, true) ??
+            (whEntry ? catalogNonnegativeNumber(whEntry.sellableQuantity ?? whEntry.sellable_quantity, true) : null);
+          if (sellable !== null) {
+            stockQuantity = sellable;
+            stockSemantic = 'NET_AVAILABLE';
+            stockField = 'sellableQuantity';
+          } else {
+            const reported =
+              catalogNonnegativeNumber(sku.quantity, true) ??
+              (whEntry ? catalogNonnegativeNumber(whEntry.quantity, true) : null);
+            if (reported !== null) {
+              stockQuantity = reported;
+              stockSemantic = 'GROSS_REPORTED';
+              stockField = 'quantity';
+            }
+          }
+        }
         products.push({externalItemId:id,externalVariantId:variantId,
           externalSku:catalogOptionalText(sku.SellerSku ?? sku.seller_sku),title,
           variantName:extractSalePropName(sku.saleProp),
-          price:catalogNonnegativeNumber(sku.price),stockQuantity:catalogNonnegativeNumber(sku.quantity,true),
-          stockSource:'LAZADA_REPORTED',status:catalogOptionalText(sku.Status ?? sku.status ?? item.status),
+          price:catalogNonnegativeNumber(sku.price),stockQuantity,
+          stockSource:'LAZADA_REPORTED',stockSemantic,
+          ...(stockField ? {stockField} : {}),
+          status:catalogOptionalText(sku.Status ?? sku.status ?? item.status),
           ...(resolvedImage ? {imageUrl:resolvedImage} : {}),
           ...(itemImageUrl ? {itemImageUrl} : {})});
         if (products.length > 500) throw new Error('LAZADA_CATALOG_VARIANT_LIMIT');

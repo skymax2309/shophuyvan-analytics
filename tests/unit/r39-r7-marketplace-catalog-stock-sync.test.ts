@@ -248,9 +248,9 @@ describe('Slice R7: Marketplace Catalog & Core 1:1 Stock Sync', () => {
     const k162Upd = pv.updates.find((u) => u.sku === 'K162_KEO');
     assert.ok(k162Upd);
     assert.equal(k162Upd.currentStock, 1277);
-    assert.equal(k162Upd.targetAvailable, 573);
-    assert.equal(k162Upd.targetStock, 576);
-    assert.equal(k162Upd.delta, -701);
+    assert.equal(k162Upd.targetAvailable, 570);
+    assert.equal(k162Upd.targetStock, 573);
+    assert.equal(k162Upd.delta, -704);
     assert.equal(k162Upd.hasCrossShopDivergence, true);
     assert.equal(k162Upd.costPrice, 35000);
 
@@ -261,7 +261,7 @@ describe('Slice R7: Marketplace Catalog & Core 1:1 Stock Sync', () => {
     assert.equal(pv.creates.length, 1);
     assert.equal(pv.creates[0].targetStock, 210);
     assert.equal(pv.totalPhysicalBefore, 1277 + 1182 + 100 + 200 + 99);
-    assert.equal(pv.totalPhysicalAfter, 576 + 456 + 100 + 200 + 99 + 210);
+    assert.equal(pv.totalPhysicalAfter, 573 + 456 + 100 + 200 + 99 + 210);
   });
 
   it('TC-R7-02: apply requires confirmation + valid previewToken, creates missing SKUs + recipes, logs BULK_ADJUST, and rolls back cleanly', async () => {

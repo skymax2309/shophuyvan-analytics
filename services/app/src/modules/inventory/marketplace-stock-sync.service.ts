@@ -26,6 +26,7 @@ import {
 import {
   loadInventoryDefaultsPolicy,
   loadVerifiedZeroCostSkus,
+  resolveMarketplaceStockSemantic,
   resolveSkuCostStatus,
   VALID_MARKETPLACE_STOCK_SOURCES,
   type InventoryDefaultsPolicy,
@@ -66,12 +67,19 @@ export interface MarketplaceStockSourceRef {
   readonly externalSku: string;
   readonly stockQuantity: number;
   readonly stockSource: MarketplaceStockSource;
+  readonly stockSemantic: 'NET_AVAILABLE' | 'GROSS_REPORTED';
+  readonly stockField?: string;
   readonly price: number | null;
   readonly observedAt: number;
   readonly changedAt: number;
   readonly lastSeenRevision: number | null;
   readonly matchedVia: 'ACTIVE_RECIPE' | 'EXACT_SKU' | 'CASE_INSENSITIVE_SKU' | 'NEW_SKU';
 }
+
+export type ObservationBasis =
+  | 'MARKETPLACE_AVAILABLE_OBSERVATION'
+  | 'MARKETPLACE_REPORTED_OBSERVATION'
+  | 'MARKETPLACE_MIXED_OBSERVATION';
 
 export interface MarketplaceStockUpdateCandidate {
   readonly sku: string;
@@ -90,7 +98,7 @@ export interface MarketplaceStockUpdateCandidate {
   readonly costStatus: ValueProvenance;
   readonly observedMin: number;
   readonly observedMax: number;
-  readonly observationBasis: 'MARKETPLACE_AVAILABLE_OBSERVATION';
+  readonly observationBasis: ObservationBasis;
   readonly stockSources: ReadonlyArray<MarketplaceStockSource>;
   readonly hasCrossShopDivergence: boolean;
   readonly sources: ReadonlyArray<MarketplaceStockSourceRef>;
@@ -109,7 +117,7 @@ export interface MarketplaceStockCreateCandidate {
   readonly shelfLocation: string;
   readonly observedMin: number;
   readonly observedMax: number;
-  readonly observationBasis: 'MARKETPLACE_AVAILABLE_OBSERVATION';
+  readonly observationBasis: ObservationBasis;
   readonly stockSources: ReadonlyArray<MarketplaceStockSource>;
   readonly hasCrossShopDivergence: boolean;
   readonly sources: ReadonlyArray<MarketplaceStockSourceRef>;
@@ -231,6 +239,8 @@ interface ParsedObservation {
   readonly variantName: string | null;
   readonly stockQuantity: number;
   readonly stockSource: MarketplaceStockSource;
+  readonly stockSemantic: 'NET_AVAILABLE' | 'GROSS_REPORTED';
+  readonly stockField?: string;
   readonly price: number | null;
   readonly observedAt: number;
   readonly changedAt: number;
@@ -262,12 +272,14 @@ function computePreviewToken(payload: {
 
 function consolidateFreshObservations(
   observations: ReadonlyArray<ParsedObservation>,
-  freshWindowMs: number
+  freshWindowMs: number,
+  reservedQuantity = 0
 ): {
   readonly targetStock: number;
   readonly observedMin: number;
   readonly observedMax: number;
   readonly hasCrossShopDivergence: boolean;
+  readonly observationBasis: ObservationBasis;
   readonly stockSources: ReadonlyArray<MarketplaceStockSource>;
   readonly freshSources: ReadonlyArray<ParsedObservation>;
 } {
@@ -276,19 +288,38 @@ function consolidateFreshObservations(
   );
   const maxObservedAt = sorted[0].observedAt;
   const freshSources = sorted.filter((o) => maxObservedAt - o.observedAt <= freshWindowMs);
+  const computeImpliedPhysical = (o: ParsedObservation): number =>
+    o.stockSemantic === 'NET_AVAILABLE'
+      ? o.stockQuantity + reservedQuantity
+      : Math.max(o.stockQuantity, reservedQuantity);
+
+  let minPhysical = computeImpliedPhysical(freshSources[0]);
   let minStock = freshSources[0].stockQuantity;
   let maxStock = freshSources[0].stockQuantity;
+  let hasNetAvailable = false;
+  let hasGrossReported = false;
   const sourceSet = new Set<MarketplaceStockSource>();
   for (const s of freshSources) {
+    const impliedPhysical = computeImpliedPhysical(s);
+    if (impliedPhysical < minPhysical) minPhysical = impliedPhysical;
     if (s.stockQuantity < minStock) minStock = s.stockQuantity;
     if (s.stockQuantity > maxStock) maxStock = s.stockQuantity;
+    if (s.stockSemantic === 'NET_AVAILABLE') hasNetAvailable = true;
+    else hasGrossReported = true;
     sourceSet.add(s.stockSource);
   }
+  const observationBasis: ObservationBasis =
+    hasNetAvailable && hasGrossReported
+      ? 'MARKETPLACE_MIXED_OBSERVATION'
+      : hasNetAvailable
+        ? 'MARKETPLACE_AVAILABLE_OBSERVATION'
+        : 'MARKETPLACE_REPORTED_OBSERVATION';
   return {
-    targetStock: minStock,
+    targetStock: minPhysical,
     observedMin: minStock,
     observedMax: maxStock,
     hasCrossShopDivergence: minStock !== maxStock,
+    observationBasis,
     stockSources: Array.from(sourceSet).sort(),
     freshSources,
   };
@@ -316,6 +347,8 @@ function toSourceRef(obs: ParsedObservation): MarketplaceStockSourceRef {
     externalSku: obs.externalSku,
     stockQuantity: obs.stockQuantity,
     stockSource: obs.stockSource,
+    stockSemantic: obs.stockSemantic,
+    ...(obs.stockField ? { stockField: obs.stockField } : {}),
     price: obs.price,
     observedAt: obs.observedAt,
     changedAt: obs.changedAt,
@@ -582,6 +615,8 @@ export class MarketplaceStockSyncService {
         continue;
       }
       const stockSource = rawStockSource as MarketplaceStockSource;
+      const stockSemantic = resolveMarketplaceStockSemantic(stockSource, parsed.stockSemantic);
+      const stockField = typeof parsed.stockField === 'string' && parsed.stockField.trim() ? parsed.stockField.trim() : undefined;
 
       const stockQty = parsed.stockQuantity;
       if (typeof stockQty !== 'number' || !Number.isInteger(stockQty) || stockQty < 0) {
@@ -641,6 +676,8 @@ export class MarketplaceStockSyncService {
         variantName,
         stockQuantity: stockQty,
         stockSource,
+        stockSemantic,
+        ...(stockField ? { stockField } : {}),
         price,
         observedAt,
         changedAt: v.changedAt,
@@ -730,16 +767,15 @@ export class MarketplaceStockSyncService {
       }
       const singlePoolObs = Array.from(byPool.values())[0];
       const {
-        targetStock: observedAvailable,
+        targetStock,
         observedMin,
         observedMax,
         hasCrossShopDivergence,
+        observationBasis,
         stockSources,
         freshSources,
-      } = consolidateFreshObservations(singlePoolObs, freshWindowMs);
-      // Marketplace sources report available sellable stock; physical stock = observedAvailable + active reserved_quantity
-      const targetStock = observedAvailable + row.reserved_quantity;
-      const targetAvailable = targetStock - row.reserved_quantity;
+      } = consolidateFreshObservations(singlePoolObs, freshWindowMs, row.reserved_quantity);
+      const targetAvailable = Math.max(0, targetStock - row.reserved_quantity);
       totalPhysicalAfter += targetStock;
       if (targetStock === row.stock_quantity) {
         unchangedCount++;
@@ -759,7 +795,7 @@ export class MarketplaceStockSyncService {
         currentStock: row.stock_quantity,
         reservedQuantity: row.reserved_quantity,
         currentAvailable: row.stock_quantity - row.reserved_quantity,
-        observedAvailable,
+        observedAvailable: observedMin,
         targetAvailable,
         targetStock,
         targetPhysical: targetStock,
@@ -769,7 +805,7 @@ export class MarketplaceStockSyncService {
         costStatus: resolveSkuCostStatus(row.cost_price, row.sku, verifiedZeroSkus),
         observedMin,
         observedMax,
-        observationBasis: 'MARKETPLACE_AVAILABLE_OBSERVATION',
+        observationBasis,
         stockSources,
         hasCrossShopDivergence,
         sources: freshSources.map(toSourceRef),
@@ -790,9 +826,10 @@ export class MarketplaceStockSyncService {
           observedMin,
           observedMax,
           hasCrossShopDivergence,
+          observationBasis,
           stockSources,
           freshSources,
-        } = consolidateFreshObservations(singlePoolObs, freshWindowMs);
+        } = consolidateFreshObservations(singlePoolObs, freshWindowMs, 0);
         const canonical = freshSources[0];
         const productName = canonical.variantName
           ? `${canonical.title} (${canonical.variantName})`.slice(0, 200)
@@ -812,7 +849,7 @@ export class MarketplaceStockSyncService {
           shelfLocation: policy.marketplaceUnassignedShelfLocation,
           observedMin,
           observedMax,
-          observationBasis: 'MARKETPLACE_AVAILABLE_OBSERVATION',
+          observationBasis,
           stockSources,
           hasCrossShopDivergence,
           sources: freshSources.map(toSourceRef),

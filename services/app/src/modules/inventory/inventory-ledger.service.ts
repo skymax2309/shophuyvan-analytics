@@ -20,7 +20,13 @@ import { catalogImageUrl } from '../../../../../packages/contracts/channel-conne
 import type { InventoryEntity } from './inventory.service.ts';
 import {
   DEFAULT_INVENTORY_POLICY,
+  buildConditionalCostProvenanceUpsertStatement,
+  buildCostProvenanceUpsertStatement,
+  bumpInventoryCostMutationEpoch,
+  hasSystemAuthSettingsTable,
   loadInventoryDefaultsPolicy,
+  loadVerifiedZeroCostSkus,
+  resolveSkuCostStatus,
   type InventoryDefaultsPolicy,
 } from './inventory-defaults.config.ts';
 import {
@@ -127,6 +133,7 @@ function invalidateInventoryProductReadCaches(db: D1Database, sku?: string): voi
   if (!db || typeof db !== 'object') return;
   const key = db as unknown as object;
   bumpInventoryReadRevision(db);
+  bumpInventoryCostMutationEpoch();
   tabCountsCacheByDb.delete(key);
   const thumbMap = thumbnailCacheByDb.get(key);
   if (thumbMap) {
@@ -2185,6 +2192,9 @@ export class InventoryLedgerService {
     const now = Date.now();
     const invId = `inv_${cleanSku}`;
     const prodId = `prod_${cleanSku}`;
+    const hasSettings = await hasSystemAuthSettingsTable(db);
+    const upsertCostStatus: 'VERIFIED_ZERO' | 'CONFIGURED' | 'UNKNOWN' =
+      input.costPrice !== undefined ? (input.costPrice === 0 ? 'VERIFIED_ZERO' : 'CONFIGURED') : 'UNKNOWN';
 
     if (input.createOnly === true) {
       const existing = await db
@@ -2243,8 +2253,21 @@ export class InventoryLedgerService {
         now
       );
 
+      const createStmts: D1PreparedStatement[] = [createInvStmt, createProdStmt];
+      if (hasSettings) {
+        const provStmt = buildConditionalCostProvenanceUpsertStatement(
+          db,
+          cleanSku,
+          upsertCostStatus,
+          now,
+          invId,
+          now
+        );
+        if (provStmt) createStmts.push(provStmt);
+      }
+
       try {
-        const results = await db.batch([createInvStmt, createProdStmt]);
+        const results = await db.batch(createStmts);
         const insertedInv = Number((results[0] as any)?.meta?.changes ?? 0);
         if (insertedInv === 0) {
           throw new InventoryLedgerError('SKU_ALREADY_EXISTS', 409, `SKU ${cleanSku} already exists in physical inventory.`);
@@ -2330,8 +2353,14 @@ export class InventoryLedgerService {
       now
     );
 
+    const upsertStmts: D1PreparedStatement[] = [invStmt, prodStmt];
+    if (hasSettings) {
+      const provStmt = buildCostProvenanceUpsertStatement(db, cleanSku, upsertCostStatus, now);
+      if (provStmt) upsertStmts.push(provStmt);
+    }
+
     try {
-      await db.batch([invStmt, prodStmt]);
+      await db.batch(upsertStmts);
     } catch (err: unknown) {
       if (isMissingTableError(err)) {
         throw new InventoryLedgerError(
@@ -2726,6 +2755,14 @@ export class InventoryLedgerService {
     const newAlert = params.minStockAlert !== undefined ? (parseFiniteInteger(params.minStockAlert) ?? current.min_stock_alert) : current.min_stock_alert;
 
     const metaStamp = Date.now();
+    const hasSettings = await hasSystemAuthSettingsTable(db);
+    const renameNormChanged = isRename && targetSku.toUpperCase() !== cleanSku.toUpperCase();
+    let carriedStatus: 'VERIFIED_ZERO' | 'CONFIGURED' | 'UNKNOWN' | null = null;
+    if (hasSettings && params.costPrice === undefined && renameNormChanged) {
+      const verifiedZeroSkus = await loadVerifiedZeroCostSkus(db);
+      carriedStatus = resolveSkuCostStatus(Number(current.cost_price ?? 0), cleanSku, verifiedZeroSkus);
+    }
+
     const batchStmts: D1PreparedStatement[] = [
       db
         .prepare('UPDATE inventory SET sku = ?, product_name = ?, shelf_location = ?, min_stock_alert = ?, selling_price = ?, cost_price = ?, updated_at = ? WHERE sku = ?')
@@ -2737,6 +2774,22 @@ export class InventoryLedgerService {
     if (isRename && cleanNewSku) {
       const depStmts = await this.buildRenameDependentStatements(db, cleanSku, cleanNewSku, metaStamp);
       batchStmts.push(...depStmts);
+    }
+    if (hasSettings) {
+      const nextStatus: 'VERIFIED_ZERO' | 'CONFIGURED' | 'UNKNOWN' | null =
+        params.costPrice !== undefined
+          ? newCost === 0
+            ? 'VERIFIED_ZERO'
+            : 'CONFIGURED'
+          : carriedStatus;
+      if (nextStatus !== null) {
+        const targetProv = buildCostProvenanceUpsertStatement(db, targetSku, nextStatus, metaStamp);
+        if (targetProv) batchStmts.push(targetProv);
+      }
+      if (renameNormChanged) {
+        const clearOldProv = buildCostProvenanceUpsertStatement(db, cleanSku, 'UNKNOWN', metaStamp);
+        if (clearOldProv) batchStmts.push(clearOldProv);
+      }
     }
 
     try {
@@ -2798,10 +2851,15 @@ export class InventoryLedgerService {
         );
       }
       try {
-        await db.batch([
+        const deleteStmts: D1PreparedStatement[] = [
           db.prepare('DELETE FROM inventory WHERE sku = ?').bind(cleanSku),
           db.prepare('DELETE FROM inventory_products WHERE sku = ?').bind(cleanSku),
-        ]);
+        ];
+        if (await hasSystemAuthSettingsTable(db)) {
+          const provClear = buildCostProvenanceUpsertStatement(db, cleanSku, 'UNKNOWN', now);
+          if (provClear) deleteStmts.push(provClear);
+        }
+        await db.batch(deleteStmts);
       } catch (err: unknown) {
         if (isMissingTableError(err)) {
           throw new InventoryLedgerError(
@@ -3538,6 +3596,7 @@ export class InventoryLedgerService {
 
     const stmts: D1PreparedStatement[] = [];
     const stockCheckIndices: Array<{ sku: string; updateIdx: number; ledgerIdx: number }> = [];
+    const priceUpdateIndices: number[] = [];
     const batchStamp = nextCasTimestamp(0);
     const noteText =
       typeof params.note === 'string' && params.note.trim()
@@ -3705,12 +3764,14 @@ export class InventoryLedgerService {
     } else {
       const col = attribute === 'selling_price' ? 'selling_price' : 'cost_price';
       const prodCol = attribute === 'selling_price' ? 'unit_price' : 'cost_price';
+      const trackCostProv = attribute === 'cost_price' && (await hasSystemAuthSettingsTable(db));
 
       for (let idx = 0; idx < computedRows.length; idx++) {
         const row = computedRows[idx];
         const currentUpdatedAt = Number(row.current.updated_at || 0);
         const casUpdatedAt = nextCasTimestamp(currentUpdatedAt);
 
+        priceUpdateIndices.push(stmts.length);
         stmts.push(
           db
             .prepare(`UPDATE inventory SET ${col} = ?, updated_at = ? WHERE sku = ? AND ${col} = ? AND updated_at = ?;`)
@@ -3734,6 +3795,15 @@ export class InventoryLedgerService {
             .prepare(`UPDATE inventory_products SET ${prodCol} = ?, updated_at = ? WHERE sku = ?;`)
             .bind(row.newValue, casUpdatedAt, row.sku)
         );
+        if (trackCostProv) {
+          const provStmt = buildCostProvenanceUpsertStatement(
+            db,
+            row.sku,
+            row.newValue === 0 ? 'VERIFIED_ZERO' : 'CONFIGURED',
+            casUpdatedAt
+          );
+          if (provStmt) stmts.push(provStmt);
+        }
       }
     }
 
@@ -3753,7 +3823,7 @@ export class InventoryLedgerService {
         }
       } else {
         for (let idx = 0; idx < computedRows.length; idx++) {
-          const updChanges = Number((results?.[idx * 3] as any)?.meta?.changes ?? 0);
+          const updChanges = Number((results?.[priceUpdateIndices[idx]] as any)?.meta?.changes ?? 0);
           if (updChanges !== 1) {
             throw new InventoryLedgerError(
               'CAS_CONFLICT',
