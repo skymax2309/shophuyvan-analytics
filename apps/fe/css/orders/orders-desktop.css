@@ -1025,49 +1025,56 @@
   vertical-align: top;
 }
 
+.shv-ret-table th {
+  white-space: normal;
+  line-height: 1.3;
+  font-size: 11px;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
 .shv-ret-table th:nth-child(1),
 .shv-ret-table td:nth-child(1) {
-  width: 32px;
+  width: 30px;
   padding: 8px 4px;
 }
 
 .shv-ret-table th:nth-child(2),
 .shv-ret-table td:nth-child(2) {
-  width: 28%;
   overflow-wrap: break-word;
 }
 
 .shv-ret-table th:nth-child(3),
 .shv-ret-table td:nth-child(3) {
-  width: 15%;
+  width: 14%;
   overflow-wrap: anywhere;
   font-size: 11.5px;
 }
 
 .shv-ret-table th:nth-child(4),
 .shv-ret-table td:nth-child(4) {
-  width: 17%;
+  width: 15.5%;
   overflow-wrap: break-word;
   font-size: 11.5px;
 }
 
 .shv-ret-table th:nth-child(5),
 .shv-ret-table td:nth-child(5) {
-  width: 14%;
-  overflow-wrap: anywhere;
+  width: 19%;
+  overflow-wrap: break-word;
   font-size: 11.5px;
 }
 
 .shv-ret-table th:nth-child(6),
 .shv-ret-table td:nth-child(6) {
-  width: 12%;
-  overflow-wrap: anywhere;
+  width: 14%;
+  overflow-wrap: break-word;
   font-size: 11.5px;
 }
 
 .shv-ret-table th:nth-child(7),
 .shv-ret-act-cell {
-  width: 114px;
+  width: 112px;
   text-align: right;
   white-space: normal;
   padding-right: 10px;
@@ -1607,4 +1614,145 @@
   font-size: 12px;
   font-weight: 600;
   line-height: 1.45;
+}
+
+/* R5 ShipXanh Parity Toolbar, Dual Timestamps, Warehouse Chips & Tracking Preview */
+.shv-ret-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.shv-ret-toolbar .search-input {
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+
+.shv-ret-date-sel,
+.shv-ret-sort-sel {
+  width: auto;
+  min-width: 145px;
+}
+
+.shv-ret-custom-dates {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.shv-ret-date-inp {
+  width: 132px;
+}
+
+.shv-ret-date-sep {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.shv-ret-wh-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.shv-ret-wh-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.shv-ret-wh-chip.is-printed {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.shv-ret-wh-chip.is-packed {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.shv-ret-timeline-list {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.shv-ret-timeline-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.shv-ret-timeline-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-top: 4px;
+  flex-shrink: 0;
+  background: #94a3b8;
+}
+
+.shv-ret-timeline-item.is-latest .shv-ret-timeline-dot {
+  background: #2563eb;
+}
+
+.shv-ret-timeline-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.shv-ret-timeline-text {
+  font-size: 11px;
+  line-height: 1.3;
+  color: #334155;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.shv-ret-timeline-item.is-latest .shv-ret-timeline-text {
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.shv-ret-timeline-time {
+  font-size: 10.5px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+  margin-top: 1px;
+}
+
+.shv-ret-time-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.shv-ret-time-row {
+  font-size: 11px;
+  line-height: 1.3;
+  color: #334155;
+  font-variant-numeric: tabular-nums;
+}
+
+.shv-ret-time-lbl {
+  color: #64748b;
+  font-weight: 600;
+}
+
+.shv-ret-time-rel {
+  font-size: 10.5px;
+  color: #64748b;
 }

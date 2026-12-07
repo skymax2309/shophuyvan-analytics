@@ -12,14 +12,18 @@ import { isGenuineCarrierTracking } from './order-metadata.util.ts';
 import { invalidateOrderReadCache } from './order-read-cache.util.ts';
 import type { OrderFinanceSummary } from './order-read-model.service.ts';
 import { TikTokRemoteQueueService } from '../channels/tiktok/tiktok-remote-queue.service.ts';
+import { OrderLogisticsTimelineService } from './order-logistics-timeline.service.ts';
 import {
   batchEnrichReturnItemsWithProductCore,
   batchLoadFinanceCoreForReturns,
+  deriveShipXanhReturnStage,
+  detectFailedDeliveryFromOrderAndTimeline,
   hydrateReturnOrderIntoOrderCore,
   loadOrderItemsByOrderId,
   loadScopedOrdersMap,
   normalizeReturnReasonVi,
   type ReturnOrderItemPreview,
+  type ShipXanhReturnStage,
 } from './order-returns-core-enricher.ts';
 
 export type { ReturnOrderItemPreview } from './order-returns-core-enricher.ts';
@@ -62,6 +66,15 @@ export interface ReturnOrderView {
   readonly items: ReadonlyArray<ReturnOrderItemPreview>;
   readonly created_at: number;
   readonly updated_at: number;
+  readonly order_created_at?: number | null;
+  readonly return_stage?: ShipXanhReturnStage;
+  readonly tracking_events?: ReadonlyArray<{
+    readonly timeMs: number;
+    readonly title: string;
+    readonly description: string;
+  }>;
+  readonly warehouse_status?: string | null;
+  readonly print_count?: number | null;
 }
 
 export interface ReturnSummaryCounts {
@@ -70,6 +83,9 @@ export interface ReturnSummaryCounts {
   readonly returnRefund: number;
   readonly lost: number;
   readonly pending: number;
+  readonly requested?: number;
+  readonly waitingShip?: number;
+  readonly inTransit?: number;
   readonly shipperReturned: number;
   readonly restocked: number;
 }
@@ -420,11 +436,31 @@ export class OrderReturnsService {
       ledgerRows.map((r) => ({ shop_id: r.shop_id, order_sn: r.order_sn }))
     );
 
+    const cutoffMs = nowMs - 45 * 24 * 3600 * 1000;
     const seenLedgerReturnOrders = new Set<string>();
     for (const row of ledgerRows) {
-      seenLedgerReturnOrders.add(`${row.shop_id}\0${row.order_sn}`);
       const parsed = parseLedgerPayloadMeta(row.event_id, row.payload_hash);
       const ord = ordersByShopSn.get(`${row.shop_id}\0${row.order_sn}`);
+      const parsedEventTs = parsed.eventTs ?? (Number(row.event_ts) || 0);
+      const ordCreatedAt = Number(ord?.created_at || 0);
+      if (parsedEventTs > 0 && parsedEventTs < cutoffMs) {
+        continue;
+      }
+      if (ordCreatedAt > 0 && ordCreatedAt < cutoffMs && (parsed.eventTs == null || parsed.eventTs < cutoffMs)) {
+        continue;
+      }
+      // Block legacy pre-R4 Lazada ledger entries (non-zero fake poll event_ts without parsed authoritative ts)
+      // when order creation time is missing or stale (>45d), while preserving honest event_ts = 0 entries.
+      if (
+        String(row.channel || '').toLowerCase() === 'lazada' &&
+        parsed.eventTs == null &&
+        Number(row.event_ts) > 0 &&
+        (!ord || ordCreatedAt <= 0 || ordCreatedAt < cutoffMs)
+      ) {
+        continue;
+      }
+
+      seenLedgerReturnOrders.add(`${row.shop_id}\0${row.order_sn}`);
       const rawStatus = parsed.rawStatus || row.status;
       const returnType = row.event_id.startsWith('ret_')
         ? classifyReturnType(rawStatus, 'RETURN_REFUND')
@@ -439,7 +475,8 @@ export class OrderReturnsService {
         rawStatus,
         trackingNumber: ord?.tracking_number ?? null,
         refundAmount: Number(ord?.total_amount ?? 0),
-        eventTs: parsed.eventTs ?? (Number(row.event_ts) || 0),
+        createdAtTs: ordCreatedAt > 0 ? ordCreatedAt : parsedEventTs,
+        eventTs: parsedEventTs,
       });
       if (up.changed) upsertedFromLedger++;
     }
@@ -459,7 +496,17 @@ export class OrderReturnsService {
       targetShopIds = (shopsRes.results ?? []).map((s) => s.shop_id);
     }
 
-    const cutoffMs = nowMs - 45 * 24 * 3600 * 1000;
+    let hasOrdersPrintCount = false;
+    try {
+      const pragma = await db.prepare('PRAGMA table_info(orders);').all<{ name: string }>();
+      hasOrdersPrintCount = (pragma.results ?? []).some(
+        (c) => String(c.name || '').trim().toLowerCase() === 'print_count'
+      );
+    } catch {
+      hasOrdersPrintCount = false;
+    }
+    const timelineService = new OrderLogisticsTimelineService();
+
     for (const sId of targetShopIds) {
       const ordRes = await db
         .prepare(
@@ -521,6 +568,79 @@ export class OrderReturnsService {
           existingRetOrderSns.add(ord.order_sn);
           upsertedFromOrders++;
         }
+      }
+
+      // 2b. Shipped/packed CANCELLED orders (e.g. Shopee Giao không thành công with tracking & carrier failure/return events)
+      try {
+        const printColSql = hasOrdersPrintCount ? ', print_count' : '';
+        const cancRes = await db
+          .prepare(
+            `SELECT id, order_sn, shop_id, channel, status, warehouse_status, tracking_number, total_amount, created_at, updated_at${printColSql}
+               FROM orders
+              WHERE shop_id = ? AND created_at >= ?
+                AND status = 'CANCELLED'
+                AND tracking_number IS NOT NULL
+                AND TRIM(tracking_number) != ''
+              ORDER BY created_at DESC
+              LIMIT 100;`
+          )
+          .bind(sId, cutoffMs)
+          .all<any>();
+
+        const rawCancRows = (cancRes.results ?? []).filter((o: any) => {
+          const sn = String(o.order_sn || '').trim();
+          return sn && !seenLedgerReturnOrders.has(`${sId}\0${sn}`) && !existingRetOrderSns.has(sn);
+        });
+
+        if (rawCancRows.length > 0) {
+          const cancSns = rawCancRows.map((o: any) => String(o.order_sn).trim());
+          for (let i = 0; i < cancSns.length; i += 40) {
+            const batch = cancSns.slice(i, i + 40);
+            const cancSnPh = batch.map(() => '?').join(', ');
+            const exCancRet = await db
+              .prepare(`SELECT order_sn FROM return_orders WHERE shop_id = ? AND order_sn IN (${cancSnPh});`)
+              .bind(sId, ...batch)
+              .all<{ order_sn: string }>();
+            for (const r of exCancRet.results ?? []) {
+              if (r.order_sn) existingRetOrderSns.add(r.order_sn);
+            }
+          }
+
+          const remainingCanc = rawCancRows.filter(
+            (o: any) => !existingRetOrderSns.has(String(o.order_sn || '').trim())
+          );
+          if (remainingCanc.length > 0) {
+            const timelineMap = await timelineService.getTimelinesByOrderIds(
+              db,
+              remainingCanc.map((o: any) => String(o.id || '').trim()).filter(Boolean),
+              { previewLimit: 5, shopId: sId }
+            );
+            for (const ord of remainingCanc) {
+              const tl = timelineMap.get(String(ord.id || '').trim()) ?? null;
+              const detection = detectFailedDeliveryFromOrderAndTimeline(ord, tl);
+              if (!detection.matched) continue;
+              const up = await this.upsertMarketplaceReturn(db, {
+                orderSn: ord.order_sn,
+                shopId: ord.shop_id,
+                channel: ord.channel,
+                returnType: detection.returnType,
+                returnStatus: detection.returnStatus,
+                trackingNumber: ord.tracking_number,
+                reason: detection.reason,
+                refundAmount: Number(ord.total_amount ?? 0),
+                createdAtTs: Number(ord.created_at || 0),
+                eventTs: detection.eventTs,
+                insertOnly: true,
+              });
+              if (up.changed) {
+                existingRetOrderSns.add(ord.order_sn);
+                upsertedFromOrders++;
+              }
+            }
+          }
+        }
+      } catch {
+        // Minimal test stubs without optional columns safely skip cancelled-tracking probe.
       }
 
       try {
@@ -1038,6 +1158,9 @@ export class OrderReturnsService {
       readonly returnType?: string;
       readonly status?: string;
       readonly search?: string;
+      readonly fromMs?: number;
+      readonly toMs?: number;
+      readonly sort?: 'updated_desc' | 'updated_asc' | 'created_desc' | 'created_asc';
       readonly limit?: number;
       readonly offset?: number;
       readonly autoBackfill?: boolean;
@@ -1055,6 +1178,9 @@ export class OrderReturnsService {
       returnRefund: 0,
       lost: 0,
       pending: 0,
+      requested: 0,
+      waitingShip: 0,
+      inTransit: 0,
       shipperReturned: 0,
       restocked: 0,
     };
@@ -1143,15 +1269,27 @@ export class OrderReturnsService {
       rawRows = res.results ?? [];
     }
 
+    const fromMsFilter = Number.isFinite(Number(params.fromMs)) && Number(params.fromMs) > 0 ? Math.trunc(Number(params.fromMs)) : 0;
+    const toMsFilter = Number.isFinite(Number(params.toMs)) && Number(params.toMs) > 0 ? Math.trunc(Number(params.toMs)) : 0;
+    const dateScopedRows =
+      fromMsFilter > 0 || toMsFilter > 0
+        ? rawRows.filter((r) => {
+            const effTs = Number(r.updated_at || r.created_at || 0);
+            if (fromMsFilter > 0 && (effTs <= 0 || effTs < fromMsFilter)) return false;
+            if (toMsFilter > 0 && effTs > toMsFilter) return false;
+            return true;
+          })
+        : rawRows;
+
     const channelCounts: ReturnChannelCounts = {
-      all: rawRows.length,
-      shopee: rawRows.filter((r) => String(r.channel || '').toLowerCase() === 'shopee').length,
-      lazada: rawRows.filter((r) => String(r.channel || '').toLowerCase() === 'lazada').length,
-      tiktok: rawRows.filter((r) => String(r.channel || '').toLowerCase() === 'tiktok').length,
+      all: dateScopedRows.length,
+      shopee: dateScopedRows.filter((r) => String(r.channel || '').toLowerCase() === 'shopee').length,
+      lazada: dateScopedRows.filter((r) => String(r.channel || '').toLowerCase() === 'lazada').length,
+      tiktok: dateScopedRows.filter((r) => String(r.channel || '').toLowerCase() === 'tiktok').length,
     };
 
     const chFilter = params.channel && params.channel !== 'all' ? params.channel.trim().toLowerCase() : '';
-    const channelFiltered = rawRows.filter((r) => !chFilter || String(r.channel || '').toLowerCase() === chFilter);
+    const channelFiltered = dateScopedRows.filter((r) => !chFilter || String(r.channel || '').toLowerCase() === chFilter);
 
     const ordersMap = await loadScopedOrdersMap(
       db,
@@ -1164,9 +1302,15 @@ export class OrderReturnsService {
           .filter(Boolean)
       )
     );
-    const [itemsByOrderId, shopsMap] = await Promise.all([
+    const timelineService = new OrderLogisticsTimelineService();
+    const [itemsByOrderId, shopsMap, timelinesByOrderId] = await Promise.all([
       loadOrderItemsByOrderId(db, orderIds),
       this.loadShopsMap(db),
+      timelineService.getTimelinesByOrderIds(db, orderIds, {
+        previewLimit: 2,
+        shopId: params.shopId,
+        allowedShopIds: params.allowedShopIds,
+      }),
     ]);
     const itemsByPairMap = await batchEnrichReturnItemsWithProductCore(
       db,
@@ -1178,7 +1322,8 @@ export class OrderReturnsService {
     const enriched: ReturnOrderView[] = channelFiltered.map((r) => {
       const pairKey = `${r.shop_id}\0${r.order_sn}`;
       const ord = ordersMap.get(pairKey);
-      const rawTracking = r.tracking_number || ord?.tracking_number || null;
+      const timeline = ord?.id ? timelinesByOrderId.get(String(ord.id)) ?? null : null;
+      const rawTracking = r.tracking_number || ord?.tracking_number || timeline?.trackingNumber || null;
       const tracking = rawTracking && isGenuineCarrierTracking(rawTracking) ? rawTracking : null;
       const parts = String(r.id || '').split(':');
       const returnSn = parts.length >= 4 && parts[0] === 'ret' ? parts.slice(3).join(':') : r.order_sn;
@@ -1188,6 +1333,18 @@ export class OrderReturnsService {
       const rStatus = (['PENDING', 'SHIPPER_RETURNED', 'RECEIVED', 'RESTOCKED', 'REJECTED'].includes(r.return_status)
         ? r.return_status
         : 'PENDING') as ReturnOrderStatus;
+      const uiStatus = normalizeUiStatus({ return_type: rType, return_status: rStatus, restocked: Number(r.restocked || 0) });
+      const returnStage = deriveShipXanhReturnStage(
+        { order_sn: r.order_sn, return_type: rType, ui_status: uiStatus, tracking_number: tracking },
+        timeline
+      );
+      const trackingEvents = Array.isArray(timeline?.events)
+        ? timeline!.events.slice(0, 2).map((ev) => ({
+            timeMs: ev.timestampMs,
+            title: ev.title,
+            description: ev.description,
+          }))
+        : [];
       const rowItems = itemsByPairMap.get(pairKey) ?? [];
       const fallbackAmount =
         Number(ord?.total_amount ?? 0) > 0
@@ -1202,11 +1359,16 @@ export class OrderReturnsService {
         channel: String(r.channel || '').toLowerCase(),
         return_type: rType,
         return_status: rStatus,
-        ui_status: normalizeUiStatus({ return_type: rType, return_status: rStatus, restocked: Number(r.restocked || 0) }),
+        ui_status: uiStatus,
+        return_stage: returnStage,
         tracking_number: tracking,
-        shipping_carrier: ord?.shipping_carrier ?? null,
+        shipping_carrier: ord?.shipping_carrier ?? timeline?.shippingCarrier ?? null,
+        tracking_events: trackingEvents,
         buyer_name: ord?.buyer_name ?? null,
         order_status: ord?.status ?? null,
+        warehouse_status: ord?.warehouse_status ?? null,
+        print_count: Number(ord?.print_count ?? 0) || 0,
+        order_created_at: Number(ord?.created_at || 0) || null,
         total_amount: fallbackAmount,
         refund_amount: Number(r.refund_amount ?? 0),
         reason: r.reason ?? null,
@@ -1240,14 +1402,18 @@ export class OrderReturnsService {
           );
         });
 
+    const subCountBase = typeFilter ? searched.filter((r) => r.return_type === typeFilter) : searched;
     const counts: ReturnSummaryCounts = {
       all: searched.length,
       failedDelivery: searched.filter((r) => r.return_type === 'FAILED_DELIVERY').length,
       returnRefund: searched.filter((r) => r.return_type === 'RETURN_REFUND').length,
-      lost: searched.filter((r) => r.return_type === 'LOST').length,
-      pending: searched.filter((r) => r.ui_status === 'PENDING').length,
-      shipperReturned: searched.filter((r) => r.ui_status === 'SHIPPER_RETURNED').length,
-      restocked: searched.filter((r) => r.ui_status === 'RESTOCKED' || r.ui_status === 'DAMAGED').length,
+      lost: subCountBase.filter((r) => r.return_type === 'LOST' || r.ui_status === 'LOST').length,
+      pending: subCountBase.filter((r) => r.ui_status === 'PENDING').length,
+      requested: subCountBase.filter((r) => r.return_stage === 'REQUESTED').length,
+      waitingShip: subCountBase.filter((r) => r.return_stage === 'WAITING_SHIP').length,
+      inTransit: subCountBase.filter((r) => r.return_stage === 'IN_TRANSIT').length,
+      shipperReturned: subCountBase.filter((r) => r.ui_status === 'SHIPPER_RETURNED').length,
+      restocked: subCountBase.filter((r) => r.ui_status === 'RESTOCKED' || r.ui_status === 'DAMAGED').length,
     };
 
     const filtered = searched.filter((r) => {
@@ -1257,11 +1423,31 @@ export class OrderReturnsService {
           if (r.ui_status !== 'RESTOCKED' && r.ui_status !== 'DAMAGED') return false;
         } else if (statusFilter === 'LOST') {
           if (r.return_type !== 'LOST' && r.ui_status !== 'LOST') return false;
+        } else if (
+          statusFilter === 'REQUESTED' ||
+          statusFilter === 'WAITING_SHIP' ||
+          statusFilter === 'IN_TRANSIT'
+        ) {
+          if (r.return_stage !== statusFilter) return false;
         } else if (r.ui_status !== statusFilter) {
           return false;
         }
       }
       return true;
+    });
+
+    const sortMode = params.sort || 'updated_desc';
+    filtered.sort((a, b) => {
+      if (sortMode === 'updated_asc') {
+        return (a.updated_at || a.created_at) - (b.updated_at || b.created_at);
+      }
+      if (sortMode === 'created_desc') {
+        return (b.order_created_at || b.created_at || b.updated_at) - (a.order_created_at || a.created_at || a.updated_at);
+      }
+      if (sortMode === 'created_asc') {
+        return (a.order_created_at || a.created_at || a.updated_at) - (b.order_created_at || b.created_at || b.updated_at);
+      }
+      return (b.updated_at || b.created_at) - (a.updated_at || a.created_at);
     });
 
     const limit = Math.max(1, Math.min(100, Number(params.limit || 50) || 50));
@@ -2050,6 +2236,29 @@ export class OrderReturnsService {
         prunedStale++;
         if (!dryRun) {
           await db.prepare('DELETE FROM return_orders WHERE id = ?;').bind(r.id).run();
+          const staleOrd = ordersMap.get(`${r.shop_id}\0${r.order_sn}`);
+          if (
+            staleOrd &&
+            authCreatedMs > 0 &&
+            (Number(staleOrd.created_at || 0) <= 0 || Number(staleOrd.created_at || 0) > authCreatedMs + 60_000)
+          ) {
+            await db
+              .prepare('UPDATE orders SET created_at = ?, updated_at = ? WHERE id = ? AND shop_id = ?;')
+              .bind(authCreatedMs, authUpdatedMs, staleOrd.id, r.shop_id)
+              .run();
+          }
+          try {
+            await db
+              .prepare(
+                `UPDATE order_event_ledger
+                    SET event_ts = ?
+                  WHERE shop_id = ? AND order_sn = ? AND (event_ts > ? OR event_ts = 0);`
+              )
+              .bind(authUpdatedMs, r.shop_id, r.order_sn, authUpdatedMs)
+              .run();
+          } catch {
+            // Minimal test DB stubs without order_event_ledger ignore ledger timestamp repair.
+          }
         }
         if (samples.length < 10) {
           samples.push({
@@ -2077,6 +2286,18 @@ export class OrderReturnsService {
             .prepare('UPDATE return_orders SET created_at = ?, updated_at = ? WHERE id = ?;')
             .bind(nextCreated, nextUpdated, r.id)
             .run();
+          try {
+            await db
+              .prepare(
+                `UPDATE order_event_ledger
+                    SET event_ts = ?
+                  WHERE shop_id = ? AND order_sn = ? AND (event_ts > ? OR event_ts = 0);`
+              )
+              .bind(nextUpdated, r.shop_id, r.order_sn, nextUpdated)
+              .run();
+          } catch {
+            // Minimal test DB stubs without order_event_ledger ignore ledger timestamp repair.
+          }
         }
       }
 

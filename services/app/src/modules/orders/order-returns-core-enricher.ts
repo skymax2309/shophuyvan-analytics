@@ -12,6 +12,16 @@ import {
   batchEnrichOrderReadModels,
   type OrderFinanceSummary,
 } from './order-read-model.service.ts';
+import type { OrderLogisticsTimelineSummary } from './order-logistics-timeline.service.ts';
+
+export type ShipXanhReturnStage =
+  | 'REQUESTED'
+  | 'WAITING_SHIP'
+  | 'IN_TRANSIT'
+  | 'SHIPPER_RETURNED'
+  | 'RESTOCKED'
+  | 'DAMAGED'
+  | 'LOST';
 
 export interface ReturnOrderItemPreview {
   readonly sku: string;
@@ -698,4 +708,118 @@ export async function batchLoadFinanceCoreForReturns(
     }
   }
   return out;
+}
+
+const WAREHOUSE_ACTIVE_RETURN_STATUSES = new Set([
+  'DA_IN_DON',
+  'DA_DONG_GOI',
+  'CHO_GIAO_HANG',
+  'DA_GIAO_HANG',
+]);
+
+const TIMELINE_FAILED_DELIVERY_SIGNAL_RE =
+  /RETURN_INITIATED|RETURN_DELIVERED|DELIVERY_FAILED|FAILED_DELIVERY|PICKUP_FAILED|LOST_BY_3PL|DAMAGED_BY_3PL|trả hàng|hoàn trả|hoàn hàng|không thành công|giao thất bại|thất lạc|hủy yêu cầu lấy hàng/i;
+
+const TIMELINE_RETURNED_TO_SELLER_RE =
+  /RETURN_DELIVERED|SELLER_RECEIVED|REVERSE_COMPLETE|trả hàng thành công|hoàn hàng thành công|hoàn về người bán thành công|giao trả thành công/i;
+
+const TIMELINE_LOST_RE = /LOST_BY_3PL|DAMAGED_BY_3PL|\bLOST\b|thất lạc|hư hỏng trong quá trình vận chuyển/i;
+
+/**
+ * Classifies whether a `CANCELLED` marketplace order actually shipped or entered
+ * carrier failed-delivery/return flow (matching ShipXanh's `GIAO KHÔNG THÀNH CÔNG` bucket).
+ */
+export function detectFailedDeliveryFromOrderAndTimeline(
+  order: {
+    readonly order_sn: string;
+    readonly status?: string | null;
+    readonly warehouse_status?: string | null;
+    readonly tracking_number?: string | null;
+    readonly print_count?: number | null;
+    readonly created_at?: number | null;
+    readonly updated_at?: number | null;
+  },
+  timeline?: OrderLogisticsTimelineSummary | null
+): {
+  readonly matched: boolean;
+  readonly returnType: 'FAILED_DELIVERY' | 'LOST';
+  readonly returnStatus: 'PENDING' | 'SHIPPER_RETURNED';
+  readonly eventTs: number;
+  readonly reason: string | null;
+} {
+  if (!isGenuineCarrierTracking(order.tracking_number, order.order_sn)) {
+    return { matched: false, returnType: 'FAILED_DELIVERY', returnStatus: 'PENDING', eventTs: 0, reason: null };
+  }
+
+  const events = Array.isArray(timeline?.events) ? timeline!.events : [];
+  const headlineParts = [timeline?.latestEventTitle, timeline?.latestEventDescription]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+  const signalTextList: string[] = [
+    ...headlineParts,
+    ...events.flatMap((ev) => [ev.statusCode || '', ev.title || '', ev.description || '']),
+  ];
+  const combinedSignals = signalTextList.join('\n');
+  const hasTimelineSignal = TIMELINE_FAILED_DELIVERY_SIGNAL_RE.test(combinedSignals);
+
+  const whStatus = String(order.warehouse_status || '').trim().toUpperCase();
+  const hasWarehouseFulfillment =
+    Number(order.print_count || 0) > 0 || WAREHOUSE_ACTIVE_RETURN_STATUSES.has(whStatus);
+
+  if (!hasTimelineSignal && !hasWarehouseFulfillment) {
+    return { matched: false, returnType: 'FAILED_DELIVERY', returnStatus: 'PENDING', eventTs: 0, reason: null };
+  }
+
+  const isLost = TIMELINE_LOST_RE.test(combinedSignals);
+  const isShipperReturned = !isLost && TIMELINE_RETURNED_TO_SELLER_RE.test(combinedSignals);
+  const matchingEv = events.find((ev) =>
+    TIMELINE_FAILED_DELIVERY_SIGNAL_RE.test(`${ev.statusCode || ''} ${ev.title || ''} ${ev.description || ''}`)
+  );
+  const reason =
+    matchingEv?.description?.trim() ||
+    matchingEv?.title?.trim() ||
+    timeline?.latestEventDescription?.trim() ||
+    null;
+
+  const rawEventTs =
+    Number(timeline?.latestEventTimeMs || 0) ||
+    Number(order.updated_at || 0) ||
+    Number(order.created_at || 0) ||
+    0;
+
+  return {
+    matched: true,
+    returnType: isLost ? 'LOST' : 'FAILED_DELIVERY',
+    returnStatus: isShipperReturned ? 'SHIPPER_RETURNED' : 'PENDING',
+    eventTs: rawEventTs > 0 ? Math.trunc(rawEventTs) : 0,
+    reason,
+  };
+}
+
+/**
+ * Maps stored return row + carrier timeline into ShipXanh's granular workflow stage.
+ */
+export function deriveShipXanhReturnStage(
+  row: {
+    readonly order_sn: string;
+    readonly return_type: string;
+    readonly ui_status: string;
+    readonly tracking_number?: string | null;
+  },
+  timeline?: OrderLogisticsTimelineSummary | null
+): ShipXanhReturnStage {
+  if (row.ui_status === 'RESTOCKED') return 'RESTOCKED';
+  if (row.ui_status === 'DAMAGED') return 'DAMAGED';
+  if (row.ui_status === 'LOST' || row.return_type === 'LOST') return 'LOST';
+  if (row.ui_status === 'SHIPPER_RETURNED') return 'SHIPPER_RETURNED';
+
+  if (row.return_type === 'FAILED_DELIVERY') {
+    return 'IN_TRANSIT';
+  }
+  if (timeline && Number(timeline.eventsCount || 0) > 0) {
+    return 'IN_TRANSIT';
+  }
+  if (row.tracking_number && isGenuineCarrierTracking(row.tracking_number, row.order_sn)) {
+    return 'WAITING_SHIP';
+  }
+  return 'REQUESTED';
 }

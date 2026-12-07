@@ -4134,6 +4134,55 @@ body[data-active-view="view-order-list"] .canvas-stage.mobile-frame-active .cont
   flex-shrink: 0;
 }
 
+.shv-ret-mob-filter-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.shv-ret-mob-date-sel,
+.shv-ret-mob-sort-sel {
+  width: 100%;
+  min-height: 38px;
+  font-size: 12px;
+}
+
+.shv-ret-mob-custom-dates {
+  grid-column: 1 / -1;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+}
+
+.shv-ret-mob-custom-dates .shv-ret-date-inp {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 36px;
+  font-size: 12px;
+}
+
+.shv-ret-mob-times {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0 6px;
+  font-size: 11px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.shv-ret-mob-timeline {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
 .shv-ret-mob-batch-bar {
   display: flex;
   align-items: center;

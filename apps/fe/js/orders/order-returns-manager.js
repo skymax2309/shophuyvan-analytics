@@ -19,6 +19,32 @@
     box: '<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>',
   };
 
+  function toVnDateInputStr(epochMs) {
+    var ms = Number(epochMs || 0);
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    var d = new Date(ms + 7 * 3600 * 1000);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toISOString().slice(0, 10);
+  }
+
+  function parseVnDateBoundaryMs(dateStr, endOfDay) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || '').trim())) return 0;
+    var iso = String(dateStr).trim() + (endOfDay ? 'T23:59:59.999+07:00' : 'T00:00:00.000+07:00');
+    var ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : 0;
+  }
+
+  function defaultDatesForPreset(preset) {
+    var nowMs = Date.now();
+    var daysBack = preset === '7d' ? 6 : preset === '90d' ? 89 : 29;
+    return {
+      fromDate: toVnDateInputStr(nowMs - daysBack * 86400000),
+      toDate: toVnDateInputStr(nowMs),
+    };
+  }
+
+  var initDates = defaultDatesForPreset('30d');
+
   var state = {
     open: false,
     loading: false,
@@ -28,6 +54,10 @@
     returnType: 'all',
     status: 'all',
     channel: 'all',
+    datePreset: '30d',
+    fromDate: initDates.fromDate,
+    toDate: initDates.toDate,
+    sort: 'updated_desc',
     search: '',
     items: [],
     selectedIds: new Set(),
@@ -37,6 +67,9 @@
       returnRefund: 0,
       lost: 0,
       pending: 0,
+      requested: 0,
+      waitingShip: 0,
+      inTransit: 0,
       shipperReturned: 0,
       restocked: 0,
     },
@@ -93,6 +126,89 @@
     if (Number.isNaN(d.getTime())) return '';
     var pad = function (n) { return n < 10 ? '0' + n : String(n); };
     return pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ' ' + pad(d.getUTCDate()) + '/' + pad(d.getUTCMonth() + 1) + '/' + d.getUTCFullYear();
+  }
+
+  function formatShortTimeVn(epochMs) {
+    var ms = Number(epochMs || 0);
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    var d = new Date(ms + 7 * 3600 * 1000);
+    if (Number.isNaN(d.getTime())) return '';
+    var pad = function (n) { return n < 10 ? '0' + n : String(n); };
+    return pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ' - ' + pad(d.getUTCDate()) + '/' + pad(d.getUTCMonth() + 1) + '/' + d.getUTCFullYear();
+  }
+
+  function formatRelativeAgeVi(epochMs) {
+    var ms = Number(epochMs || 0);
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    var diffDays = Math.floor((Date.now() - ms) / 86400000);
+    if (diffDays <= 0) return 'Hôm nay';
+    if (diffDays === 1) return '1 ngày trước';
+    return diffDays + ' ngày trước';
+  }
+
+  function renderOrderStateChipsHtml(row) {
+    var chips = [];
+    if (Number(row && row.print_count ? row.print_count : 0) > 0) {
+      chips.push('<span class="shv-ret-wh-chip is-printed">Đã in</span>');
+    }
+    var wh = String(row && row.warehouse_status ? row.warehouse_status : '').toUpperCase();
+    if (wh === 'DA_DONG_GOI' || wh === 'CHO_GIAO_HANG' || wh === 'DA_GIAO_HANG') {
+      chips.push('<span class="shv-ret-wh-chip is-packed">[ ĐÃ ĐÓNG GÓI ]</span>');
+    }
+    return chips.length ? '<div class="shv-ret-wh-chips">' + chips.join('') + '</div>' : '';
+  }
+
+  function renderTrackingPreviewHtml(events, mobileMode) {
+    if (!Array.isArray(events) || events.length === 0) return '';
+    var wrapCls = mobileMode ? 'shv-ret-mob-timeline' : 'shv-ret-timeline-list';
+    return (
+      '<div class="' + wrapCls + '">' +
+        events.slice(0, 2).map(function (ev, idx) {
+          var label = String((ev && (ev.description || ev.title)) || '').trim();
+          if (!label) return '';
+          var t = formatShortTimeVn(ev.timeMs);
+          return (
+            '<div class="shv-ret-timeline-item' + (idx === 0 ? ' is-latest' : '') + '">' +
+              '<span class="shv-ret-timeline-dot" aria-hidden="true"></span>' +
+              '<div class="shv-ret-timeline-body">' +
+                '<div class="shv-ret-timeline-text" title="' + esc(label) + '">' + esc(label) + '</div>' +
+                (t ? '<div class="shv-ret-timeline-time">' + esc(t) + '</div>' : '') +
+              '</div>' +
+            '</div>'
+          );
+        }).join('') +
+      '</div>'
+    );
+  }
+
+  function renderDualTimestampsHtml(row, mobileMode) {
+    var createdTs = Number((row && (row.order_created_at || row.created_at)) || 0);
+    var updatedTs = Number((row && (row.updated_at || row.created_at)) || 0);
+    if (!createdTs && !updatedTs) {
+      return '<div class="' + (mobileMode ? 'shv-ret-mob-time' : 'shv-ret-time') + '">Chưa rõ ngày sàn</div>';
+    }
+    var createdStr = formatTimeVn(createdTs);
+    var updatedStr = formatTimeVn(updatedTs);
+    var createdRel = formatRelativeAgeVi(createdTs);
+    var updatedRel = formatRelativeAgeVi(updatedTs);
+    if (mobileMode) {
+      return (
+        '<div class="shv-ret-mob-times">' +
+          (createdStr ? '<span>Tạo: <strong>' + esc(createdStr) + '</strong>' + (createdRel ? ' (' + esc(createdRel) + ')' : '') + '</span>' : '') +
+          (updatedStr ? '<span>Cập nhật: <strong>' + esc(updatedStr) + '</strong>' + (updatedRel ? ' (' + esc(updatedRel) + ')' : '') + '</span>' : '') +
+        '</div>'
+      );
+    }
+    return (
+      '<div class="shv-ret-time-stack">' +
+        (createdStr
+          ? '<div class="shv-ret-time-row"><span class="shv-ret-time-lbl">Tạo:</span> <span>' + esc(createdStr) + '</span>' + (createdRel ? '<div class="shv-ret-time-rel">' + esc(createdRel) + '</div>' : '') + '</div>'
+          : '') +
+        (updatedStr
+          ? '<div class="shv-ret-time-row"><span class="shv-ret-time-lbl">Cập nhật:</span> <span>' + esc(updatedStr) + '</span>' + (updatedRel ? '<div class="shv-ret-time-rel">' + esc(updatedRel) + '</div>' : '') + '</div>'
+          : '') +
+      '</div>'
+    );
   }
 
   function isRowNeedsReconcile(row) {
@@ -455,6 +571,7 @@
           '<td>' + renderItemsSummaryHtml(row.items) + '</td>' +
           '<td>' +
             '<div class="shv-ret-ordersn">#' + esc(row.order_sn) + ' ' + copyChipHtml(row.order_sn, 'mã đơn') + '</div>' +
+            renderOrderStateChipsHtml(row) +
             returnIdLine +
             (row.buyer_name ? '<div class="shv-ret-buyer">Khách: ' + esc(row.buyer_name) + '</div>' : '') +
           '</td>' +
@@ -467,11 +584,12 @@
             trackingLine +
             (row.shipping_carrier ? '<div class="shv-ret-carrier">' + esc(row.shipping_carrier) + '</div>' : '') +
             '<div class="shv-ret-status-wrap">' + uiStatusBadgeHtml(row.ui_status, needsReconcile) + '</div>' +
+            renderTrackingPreviewHtml(row.tracking_events, false) +
           '</td>' +
           '<td>' +
             '<div class="shv-ret-ch-wrap">' + channelBadgeHtml(row.channel) + '</div>' +
             '<div class="shv-ret-shop-name">' + esc(row.shop_name) + '</div>' +
-            '<div class="shv-ret-time">' + esc(formatTimeVn(row.updated_at || row.created_at) || 'Chưa rõ ngày sàn') + '</div>' +
+            renderDualTimestampsHtml(row, false) +
           '</td>' +
           '<td class="shv-ret-act-cell">' + actionHtml + '</td>' +
         '</tr>'
@@ -487,8 +605,8 @@
               '<th>Sản phẩm &amp; SKU</th>' +
               '<th>Mã đơn &amp; Mã hoàn</th>' +
               '<th>Phân loại &amp; Lý do</th>' +
-              '<th>Vận đơn &amp; Trạng thái kho</th>' +
-              '<th>Gian hàng &amp; Cập nhật</th>' +
+              '<th>Vận đơn &amp; Hành trình</th>' +
+              '<th>Gian hàng &amp; Thời gian</th>' +
               '<th style="text-align:right;">Thao tác kho</th>' +
             '</tr>' +
           '</thead>' +
@@ -530,17 +648,19 @@
         '<div class="shv-ret-mob-card' + (checked ? ' is-selected' : '') + '">' +
           '<div class="shv-ret-mob-head">' +
             '<div class="shv-ret-mob-head-left">' + cbHtml + channelBadgeHtml(row.channel) + ' <strong class="shv-ret-mob-shop">' + esc(row.shop_name) + '</strong></div>' +
-            '<span class="shv-ret-mob-time">' + esc(formatTimeVn(row.updated_at || row.created_at) || 'Chưa rõ ngày sàn') + '</span>' +
           '</div>' +
+          renderDualTimestampsHtml(row, true) +
           '<div class="shv-ret-mob-codes">' +
             '<span class="shv-ret-mob-sn">#' + esc(row.order_sn) + '</span> ' + copyChipHtml(row.order_sn, 'mã đơn') +
           '</div>' +
+          renderOrderStateChipsHtml(row) +
           '<div class="shv-ret-mob-badges">' +
             typeBadgeHtml(row.return_type) +
             uiStatusBadgeHtml(row.ui_status, needsReconcile) +
           '</div>' +
           renderFinanceCoreHtml(row) +
           (row.tracking_number ? '<div class="shv-ret-mob-trk">MVĐ: <strong>' + esc(row.tracking_number) + '</strong>' + (row.shipping_carrier ? (' · ' + esc(row.shipping_carrier)) : '') + '</div>' : '') +
+          renderTrackingPreviewHtml(row.tracking_events, true) +
           (reasonDisplayMob ? '<div class="shv-ret-reason">' + esc(reasonDisplayMob) + '</div>' : '') +
           '<div class="shv-ret-mob-items">' + renderItemsSummaryHtml(row.items) + '</div>' +
           '<div class="shv-ret-mob-foot">' + btnHtml + '</div>' +
@@ -567,13 +687,29 @@
       { key: 'FAILED_DELIVERY', label: 'Giao không thành công', cnt: c.failedDelivery },
       { key: 'RETURN_REFUND', label: 'Trả hàng / Hoàn tiền', cnt: c.returnRefund },
     ];
-    var statusTabs = [
-      { key: 'all', label: 'Tất cả trạng thái', cnt: c.all },
-      { key: 'PENDING', label: 'Đang hoàn', cnt: c.pending },
-      { key: 'SHIPPER_RETURNED', label: 'Shipper đã trả', cnt: c.shipperReturned },
-      { key: 'RESTOCKED', label: 'Đã nhận hàng hoàn', cnt: c.restocked },
-      { key: 'LOST', label: 'Thất lạc / Hư hỏng', cnt: c.lost },
-    ];
+    var subAllCount =
+      state.returnType === 'RETURN_REFUND'
+        ? c.returnRefund
+        : state.returnType === 'FAILED_DELIVERY'
+          ? c.failedDelivery
+          : c.all;
+    var statusTabs = state.returnType === 'RETURN_REFUND'
+      ? [
+          { key: 'all', label: 'Tất cả trạng thái', cnt: subAllCount },
+          { key: 'REQUESTED', label: 'Yêu cầu trả hàng', cnt: c.requested || 0 },
+          { key: 'WAITING_SHIP', label: 'Khách trả, chờ gửi', cnt: c.waitingShip || 0 },
+          { key: 'IN_TRANSIT', label: 'Khách trả, đang hoàn', cnt: c.inTransit || 0 },
+          { key: 'SHIPPER_RETURNED', label: 'Shipper đã trả', cnt: c.shipperReturned },
+          { key: 'RESTOCKED', label: 'Đã nhận hàng hoàn', cnt: c.restocked },
+          { key: 'LOST', label: 'Thất lạc / Hư hỏng', cnt: c.lost },
+        ]
+      : [
+          { key: 'all', label: 'Tất cả trạng thái', cnt: subAllCount },
+          { key: 'PENDING', label: 'Đang hoàn', cnt: c.pending },
+          { key: 'SHIPPER_RETURNED', label: 'Shipper đã trả', cnt: c.shipperReturned },
+          { key: 'RESTOCKED', label: 'Đã nhận hàng hoàn', cnt: c.restocked },
+          { key: 'LOST', label: 'Thất lạc / Hư hỏng', cnt: c.lost },
+        ];
 
     var headerTabsHtml =
       '<div class="feature-tabs-bar shv-ret-type-tabs">' +
@@ -607,9 +743,28 @@
         syncBtn.disabled = Boolean(state.syncing);
         syncBtn.textContent = state.syncing ? 'Đang đồng bộ...' : (surface === 'mobile' ? 'Đồng bộ' : 'Đồng bộ đơn hoàn');
       }
+      var dpSel = root.querySelector('#shv-ret-date-preset');
+      if (dpSel) dpSel.value = state.datePreset;
+      var sortSel = root.querySelector('#shv-ret-sort-select');
+      if (sortSel) sortSel.value = state.sort;
+      var customWrap = root.querySelector('.shv-ret-custom-dates');
+      if (customWrap) customWrap.style.display = state.datePreset === 'custom' ? (surface === 'mobile' ? 'flex' : 'inline-flex') : 'none';
       existingBody.innerHTML = bodyContent;
       return;
     }
+
+    var datePresetOptionsHtml =
+      '<option value="7d"' + (state.datePreset === '7d' ? ' selected' : '') + '>7 ngày gần nhất</option>' +
+      '<option value="30d"' + (state.datePreset === '30d' ? ' selected' : '') + '>30 ngày gần nhất</option>' +
+      '<option value="90d"' + (state.datePreset === '90d' ? ' selected' : '') + '>90 ngày gần nhất</option>' +
+      '<option value="all"' + (state.datePreset === 'all' ? ' selected' : '') + '>Tất cả thời gian</option>' +
+      '<option value="custom"' + (state.datePreset === 'custom' ? ' selected' : '') + '>Tuỳ chọn ngày</option>';
+
+    var sortOptionsHtml =
+      '<option value="updated_desc"' + (state.sort === 'updated_desc' ? ' selected' : '') + '>Cập nhật mới -> cũ</option>' +
+      '<option value="updated_asc"' + (state.sort === 'updated_asc' ? ' selected' : '') + '>Cập nhật cũ -> mới</option>' +
+      '<option value="created_desc"' + (state.sort === 'created_desc' ? ' selected' : '') + '>Tạo đơn mới -> cũ</option>' +
+      '<option value="created_asc"' + (state.sort === 'created_asc' ? ' selected' : '') + '>Tạo đơn cũ -> mới</option>';
 
     if (surface === 'mobile') {
       root.innerHTML =
@@ -629,6 +784,15 @@
             '<option value="lazada"' + (state.channel === 'lazada' ? ' selected' : '') + '>Lazada</option>' +
             '<option value="tiktok"' + (state.channel === 'tiktok' ? ' selected' : '') + '>TikTok</option>' +
           '</select>' +
+        '</div>' +
+        '<div class="shv-ret-mob-filter-row">' +
+          '<select id="shv-ret-date-preset" class="r35-select shv-ret-mob-date-sel" aria-label="Khoảng ngày">' + datePresetOptionsHtml + '</select>' +
+          '<select id="shv-ret-sort-select" class="r35-select shv-ret-mob-sort-sel" aria-label="Sắp xếp">' + sortOptionsHtml + '</select>' +
+          '<div class="shv-ret-custom-dates shv-ret-mob-custom-dates" style="display:' + (state.datePreset === 'custom' ? 'flex' : 'none') + ';">' +
+            '<input type="date" id="shv-ret-from-date" class="r35-select shv-ret-date-inp" aria-label="Từ ngày" value="' + esc(state.fromDate) + '" />' +
+            '<span class="shv-ret-date-sep">→</span>' +
+            '<input type="date" id="shv-ret-to-date" class="r35-select shv-ret-date-inp" aria-label="Đến ngày" value="' + esc(state.toDate) + '" />' +
+          '</div>' +
         '</div>' +
         '<div id="shv-ret-batch-slot" class="shv-ret-mob-batch-bar">' + batchBtnHtml + skuBtnHtml + '</div>' +
         '<div id="shv-ret-results-wrap">' + bodyContent + '</div>';
@@ -652,12 +816,19 @@
       '<div id="shv-ret-tabs-wrap">' + headerTabsHtml + '</div>' +
       '<div class="feature-card shv-ret-toolbar">' +
         '<input type="search" id="shv-ret-search-input" class="search-input" placeholder="Tìm mã đơn, mã trả hàng, vận đơn, SKU..." value="' + esc(state.search) + '" />' +
+        '<select id="shv-ret-date-preset" class="select-input shv-ret-date-sel" aria-label="Khoảng ngày">' + datePresetOptionsHtml + '</select>' +
+        '<div class="shv-ret-custom-dates" style="display:' + (state.datePreset === 'custom' ? 'inline-flex' : 'none') + ';">' +
+          '<input type="date" id="shv-ret-from-date" class="select-input shv-ret-date-inp" aria-label="Từ ngày" value="' + esc(state.fromDate) + '" />' +
+          '<span class="shv-ret-date-sep">→</span>' +
+          '<input type="date" id="shv-ret-to-date" class="select-input shv-ret-date-inp" aria-label="Đến ngày" value="' + esc(state.toDate) + '" />' +
+        '</div>' +
         '<select id="shv-ret-channel-select" class="select-input" aria-label="Lọc sàn trả hàng">' +
           '<option value="all"' + (state.channel === 'all' ? ' selected' : '') + '>Tất cả sàn</option>' +
           '<option value="shopee"' + (state.channel === 'shopee' ? ' selected' : '') + '>Shopee</option>' +
           '<option value="lazada"' + (state.channel === 'lazada' ? ' selected' : '') + '>Lazada</option>' +
           '<option value="tiktok"' + (state.channel === 'tiktok' ? ' selected' : '') + '>TikTok Shop</option>' +
         '</select>' +
+        '<select id="shv-ret-sort-select" class="select-input shv-ret-sort-sel" aria-label="Sắp xếp đơn hoàn">' + sortOptionsHtml + '</select>' +
       '</div>' +
       '<div id="shv-ret-results-wrap">' + bodyContent + '</div>';
   }
@@ -876,7 +1047,7 @@
         }).join('') + '</div>';
       } else {
         bodyEl.innerHTML =
-          '<table class="data-table shv-ret-table"><thead><tr><th>Sản phẩm &amp; SKU</th><th>Liên kết kho</th><th>Số đơn</th><th style="text-align:right;">Tổng SL</th></tr></thead><tbody>' +
+          '<table class="data-table shv-ret-sku-table"><thead><tr><th>Sản phẩm &amp; SKU</th><th>Liên kết kho</th><th>Số đơn</th><th style="text-align:right;">Tổng SL</th></tr></thead><tbody>' +
             list.map(function (item) {
               var linkCell = item.masterSku
                 ? '<span class="shv-ret-sku-link is-linked">' + esc(item.masterSku) + (item.availableStock !== null ? (' (Tồn ' + Number(item.availableStock) + ')') : '') + '</span>'
@@ -992,6 +1163,16 @@
     }
     try {
       var shopFilter = getActiveShopFilter();
+      var fromMsQuery;
+      var toMsQuery;
+      if (state.datePreset === '7d' || state.datePreset === '30d' || state.datePreset === '90d') {
+        var dRange = defaultDatesForPreset(state.datePreset);
+        fromMsQuery = parseVnDateBoundaryMs(dRange.fromDate, false) || undefined;
+        toMsQuery = parseVnDateBoundaryMs(dRange.toDate, true) || undefined;
+      } else if (state.datePreset === 'custom') {
+        fromMsQuery = parseVnDateBoundaryMs(state.fromDate, false) || undefined;
+        toMsQuery = parseVnDateBoundaryMs(state.toDate, true) || undefined;
+      }
       var res = await reqFn('GET', '/api/v1/returns', {
         query: {
           shop_id: shopFilter || undefined,
@@ -999,6 +1180,9 @@
           return_type: state.returnType,
           status: state.status,
           search: state.search || undefined,
+          from_ms: fromMsQuery,
+          to_ms: toMsQuery,
+          sort: state.sort,
           limit: 100,
         },
       });
@@ -1121,6 +1305,14 @@
         syncReturnsNow();
       } else if (action === 'set-type') {
         state.returnType = val || 'all';
+        if (
+          state.returnType !== 'RETURN_REFUND' &&
+          (state.status === 'REQUESTED' || state.status === 'WAITING_SHIP' || state.status === 'IN_TRANSIT')
+        ) {
+          state.status = 'all';
+        } else if (state.returnType === 'RETURN_REFUND' && state.status === 'PENDING') {
+          state.status = 'all';
+        }
         loadReturns();
       } else if (action === 'set-status') {
         state.status = val || 'all';
@@ -1152,6 +1344,25 @@
       if (!t) return;
       if (t.id === 'shv-ret-channel-select') {
         state.channel = String(t.value || 'all');
+        loadReturns();
+      } else if (t.id === 'shv-ret-date-preset') {
+        state.datePreset = String(t.value || '30d');
+        if (state.datePreset === '7d' || state.datePreset === '30d' || state.datePreset === '90d') {
+          var nextDates = defaultDatesForPreset(state.datePreset);
+          state.fromDate = nextDates.fromDate;
+          state.toDate = nextDates.toDate;
+        }
+        loadReturns();
+      } else if (t.id === 'shv-ret-from-date') {
+        state.fromDate = String(t.value || '');
+        state.datePreset = 'custom';
+        loadReturns();
+      } else if (t.id === 'shv-ret-to-date') {
+        state.toDate = String(t.value || '');
+        state.datePreset = 'custom';
+        loadReturns();
+      } else if (t.id === 'shv-ret-sort-select') {
+        state.sort = String(t.value || 'updated_desc');
         loadReturns();
       } else if (t.id === 'shv-ret-select-all') {
         var selAll = Boolean(t.checked);

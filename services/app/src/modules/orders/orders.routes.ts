@@ -1010,6 +1010,24 @@ export function registerOrderRoutes(
         return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
       }
 
+      const rawFromMs = c.req.query('from_ms');
+      const rawToMs = c.req.query('to_ms');
+      const rawDays = c.req.query('days');
+      const parsedFrom = rawFromMs !== undefined && rawFromMs !== '' ? Number(rawFromMs) : NaN;
+      const parsedTo = rawToMs !== undefined && rawToMs !== '' ? Number(rawToMs) : NaN;
+      const parsedDays = rawDays !== undefined && rawDays !== '' ? Number(rawDays) : NaN;
+      const fromMs =
+        Number.isFinite(parsedFrom) && parsedFrom > 0
+          ? Math.trunc(parsedFrom)
+          : Number.isFinite(parsedDays) && parsedDays > 0
+            ? Date.now() - Math.trunc(parsedDays) * 86_400_000
+            : undefined;
+      const toMs = Number.isFinite(parsedTo) && parsedTo > 0 ? Math.trunc(parsedTo) : undefined;
+      const rawSort = String(c.req.query('sort') || 'updated_desc').trim();
+      const sort = (['updated_desc', 'updated_asc', 'created_desc', 'created_asc'].includes(rawSort)
+        ? rawSort
+        : 'updated_desc') as 'updated_desc' | 'updated_asc' | 'created_desc' | 'created_asc';
+
       const data = await orderReturnsService.listReturns(validatedEnv.DB, {
         allowedShopIds,
         shopId,
@@ -1017,6 +1035,9 @@ export function registerOrderRoutes(
         returnType: c.req.query('return_type') || 'all',
         status: c.req.query('status') || 'all',
         search: c.req.query('search') || '',
+        fromMs,
+        toMs,
+        sort,
         limit: Number(c.req.query('limit') || 50) || 50,
         offset: Number(c.req.query('offset') || 0) || 0,
         autoBackfill: true,
