@@ -145,6 +145,57 @@ describe('Slice R5: ShipXanh Returns Parity & Ledger Resurrection Guard', () => 
 
     const postSync = await retSvc.syncReturnsFromExistingData(db, { nowMs: now });
     assert.equal(postSync.upsertedFromLedger, 0, 'Pruned order must remain absent after subsequent sync');
+
+    // Regression (R5B): Legacy pre-R4 ledger row whose payload_hash STILL carries `ret:<revId>:<status>:<fakeSyncTs>`
+    const revPoisonId = '701018232510347';
+    const ancientOrderTs = now - 700 * 86_400_000;
+    const ancientStaleTs = now - 690 * 86_400_000;
+    sqlite.exec(`
+      INSERT INTO orders (id, order_sn, shop_id, channel, status, warehouse_status, total_amount, created_at, updated_at)
+      VALUES ('ord_laz_poison', '488924633910347', 'laz_1', 'lazada', 'RETURNED', 'CHO_XAC_NHAN', 95000, ${ancientOrderTs}, ${ancientStaleTs});
+      INSERT INTO return_orders (id, order_sn, shop_id, channel, return_type, return_status, restocked, created_at, updated_at)
+      VALUES ('ret:lazada:laz_1:${revPoisonId}', '488924633910347', 'laz_1', 'lazada', 'RETURN_REFUND', 'PENDING', 0, ${ancientOrderTs}, ${fakeSyncTs});
+      INSERT INTO order_event_ledger (event_id, shop_id, channel, order_sn, event_ts, status, outcome, payload_hash, created_at)
+      VALUES ('ret_laz_poison_2', 'laz_1', 'lazada', '488924633910347', ${fakeSyncTs}, 'REFUND_COMPLETE', 'APPLY_NEW', 'ret:${revPoisonId}:REFUND_COMPLETE:${fakeSyncTs}', ${fakeSyncTs});
+    `);
+    const reg2 = new ConnectorRegistry();
+    reg2.register({
+      manifest: { channelId: 'lazada' },
+      fetchReverseOrders: async () => ({
+        ok: true,
+        items: [
+          { reverseOrderId: revPoisonId, orderSn: '488924633910347', createTimeMs: ancientStaleTs, updateTimeMs: ancientStaleTs },
+        ],
+      }),
+    } as any);
+    TokenManagerService.prototype.ensureValidShopAuth = async () => ({
+      shopId: 'laz_1',
+      channel: 'lazada',
+      credentials: { shopId: 'laz_1', partnerId: 'k', partnerKey: 's', environment: 'live' },
+      tokens: { accessToken: 'tok' },
+    }) as any;
+    let rec2: any;
+    try {
+      rec2 = await retSvc.reconcileReturnTimestampsAndPruneStale(db, {
+        registry: reg2,
+        masterEncryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        channel: 'lazada',
+        staleDays: 45,
+        dryRun: false,
+        nowMs: now,
+      });
+    } finally {
+      TokenManagerService.prototype.ensureValidShopAuth = origEnsure;
+    }
+    assert.equal(rec2.prunedStale, 1);
+    const poisonAfter = sqlite
+      .prepare('SELECT event_ts, payload_hash FROM order_event_ledger WHERE event_id = ?;')
+      .get('ret_laz_poison_2') as { event_ts: number; payload_hash: string };
+    assert.equal(poisonAfter.event_ts, ancientStaleTs);
+    assert.equal(poisonAfter.payload_hash, `ret:${revPoisonId}:REFUND_COMPLETE:${ancientStaleTs}`);
+
+    const postPoisonSync = await retSvc.syncReturnsFromExistingData(db, { nowMs: now });
+    assert.equal(postPoisonSync.upsertedFromLedger, 0, 'Payload-hash poisoned Lazada row must never resurrect');
   });
 
   it('TC-R5-02: Detects Shopee CANCELLED failed-delivery orders with tracking/timeline/print while excluding normal unshipped cancels', async () => {

@@ -191,6 +191,53 @@ function parseLedgerPayloadMeta(
   return { returnSn: suffix || '', rawStatus: '', eventTs: null };
 }
 
+/**
+ * Repairs inflated/zero `order_event_ledger` timestamps AND trailing `:ts` inside `payload_hash`
+ * (`ret:<reverseId>:<status>:<ts>`) so pruned or repaired returns never resurrect on future syncs.
+ */
+async function repairOrderEventLedgerTimestamps(
+  db: D1Database,
+  shopId: string,
+  orderSn: string,
+  targetTs: number
+): Promise<void> {
+  if (!(targetTs > 0)) return;
+  const safeTarget = Math.trunc(targetTs);
+  try {
+    const ledgerRes = await db
+      .prepare('SELECT event_id, payload_hash, event_ts FROM order_event_ledger WHERE shop_id = ? AND order_sn = ?;')
+      .bind(shopId, orderSn)
+      .all<{ event_id: string; payload_hash: string | null; event_ts: number }>();
+
+    for (const row of ledgerRes.results ?? []) {
+      const curTs = Number(row.event_ts || 0);
+      const hashStr = String(row.payload_hash || '').trim();
+      let nextHash = row.payload_hash ?? null;
+      let hashChanged = false;
+      if (hashStr.startsWith('ret:')) {
+        const parts = hashStr.split(':');
+        if (parts.length >= 3) {
+          const suffixTs = Number(parts[parts.length - 1]);
+          if (!Number.isFinite(suffixTs) || suffixTs <= 0 || suffixTs > safeTarget) {
+            parts[parts.length - 1] = String(safeTarget);
+            nextHash = parts.join(':');
+            hashChanged = nextHash !== row.payload_hash;
+          }
+        }
+      }
+      const tsNeedsRepair = curTs <= 0 || curTs > safeTarget;
+      if (!tsNeedsRepair && !hashChanged) continue;
+      const nextTs = tsNeedsRepair ? safeTarget : curTs;
+      await db
+        .prepare('UPDATE order_event_ledger SET event_ts = ?, payload_hash = ? WHERE event_id = ? AND shop_id = ?;')
+        .bind(nextTs, nextHash, row.event_id, shopId)
+        .run();
+    }
+  } catch {
+    // Minimal test DB stubs without order_event_ledger safely ignore ledger timestamp repair.
+  }
+}
+
 export class OrderReturnsService {
   private lastAutoBackfillAt = 0;
 
@@ -441,12 +488,26 @@ export class OrderReturnsService {
     for (const row of ledgerRows) {
       const parsed = parseLedgerPayloadMeta(row.event_id, row.payload_hash);
       const ord = ordersByShopSn.get(`${row.shop_id}\0${row.order_sn}`);
-      const parsedEventTs = parsed.eventTs ?? (Number(row.event_ts) || 0);
+      const rowEventTs = Number(row.event_ts) || 0;
+      const effectiveEventTs =
+        parsed.eventTs != null && parsed.eventTs > 0 && rowEventTs > 0
+          ? Math.min(parsed.eventTs, rowEventTs)
+          : (parsed.eventTs ?? rowEventTs);
       const ordCreatedAt = Number(ord?.created_at || 0);
-      if (parsedEventTs > 0 && parsedEventTs < cutoffMs) {
+      if (effectiveEventTs > 0 && effectiveEventTs < cutoffMs) {
         continue;
       }
-      if (ordCreatedAt > 0 && ordCreatedAt < cutoffMs && (parsed.eventTs == null || parsed.eventTs < cutoffMs)) {
+      if (ordCreatedAt > 0 && ordCreatedAt < cutoffMs && (parsed.eventTs == null || effectiveEventTs < cutoffMs)) {
+        continue;
+      }
+      // Pre-R4 poisoned ledger rows stamped with a recent poll timestamp (in event_ts or payload_hash)
+      // cannot belong to an ancient (>45d) order with >90 days between order creation and return timestamp.
+      if (
+        ordCreatedAt > 0 &&
+        ordCreatedAt < cutoffMs &&
+        effectiveEventTs > 0 &&
+        effectiveEventTs - ordCreatedAt > 90 * 24 * 3600 * 1000
+      ) {
         continue;
       }
       // Block legacy pre-R4 Lazada ledger entries (non-zero fake poll event_ts without parsed authoritative ts)
@@ -454,7 +515,7 @@ export class OrderReturnsService {
       if (
         String(row.channel || '').toLowerCase() === 'lazada' &&
         parsed.eventTs == null &&
-        Number(row.event_ts) > 0 &&
+        rowEventTs > 0 &&
         (!ord || ordCreatedAt <= 0 || ordCreatedAt < cutoffMs)
       ) {
         continue;
@@ -475,8 +536,8 @@ export class OrderReturnsService {
         rawStatus,
         trackingNumber: ord?.tracking_number ?? null,
         refundAmount: Number(ord?.total_amount ?? 0),
-        createdAtTs: ordCreatedAt > 0 ? ordCreatedAt : parsedEventTs,
-        eventTs: parsedEventTs,
+        createdAtTs: ordCreatedAt > 0 ? ordCreatedAt : effectiveEventTs,
+        eventTs: effectiveEventTs,
       });
       if (up.changed) upsertedFromLedger++;
     }
@@ -2247,18 +2308,7 @@ export class OrderReturnsService {
               .bind(authCreatedMs, authUpdatedMs, staleOrd.id, r.shop_id)
               .run();
           }
-          try {
-            await db
-              .prepare(
-                `UPDATE order_event_ledger
-                    SET event_ts = ?
-                  WHERE shop_id = ? AND order_sn = ? AND (event_ts > ? OR event_ts = 0);`
-              )
-              .bind(authUpdatedMs, r.shop_id, r.order_sn, authUpdatedMs)
-              .run();
-          } catch {
-            // Minimal test DB stubs without order_event_ledger ignore ledger timestamp repair.
-          }
+          await repairOrderEventLedgerTimestamps(db, r.shop_id, r.order_sn, authUpdatedMs);
         }
         if (samples.length < 10) {
           samples.push({
@@ -2286,18 +2336,7 @@ export class OrderReturnsService {
             .prepare('UPDATE return_orders SET created_at = ?, updated_at = ? WHERE id = ?;')
             .bind(nextCreated, nextUpdated, r.id)
             .run();
-          try {
-            await db
-              .prepare(
-                `UPDATE order_event_ledger
-                    SET event_ts = ?
-                  WHERE shop_id = ? AND order_sn = ? AND (event_ts > ? OR event_ts = 0);`
-              )
-              .bind(nextUpdated, r.shop_id, r.order_sn, nextUpdated)
-              .run();
-          } catch {
-            // Minimal test DB stubs without order_event_ledger ignore ledger timestamp repair.
-          }
+          await repairOrderEventLedgerTimestamps(db, r.shop_id, r.order_sn, nextUpdated);
         }
       }
 
