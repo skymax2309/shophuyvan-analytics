@@ -72,4 +72,5 @@ profiles*.local.json
 
 # Ephemeral Graphify analysis scratch output (keep graph.json & manifest.json tracked)
 graphify-out/.graphify_analysis.json
+.tmp-oauth/
 

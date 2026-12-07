@@ -1,0 +1,18 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-R39-SSOT-P2B-TMPOAUTH-RM-20261207",
+  "repo": "analytics",
+  "owner": "AGY",
+  "lane": "r39-ssot-tmpoauth-cleanup",
+  "status": "ACTIVE",
+  "baseCommit": "b2d38513a3086769202865c398846288c21d9ceb",
+  "paths": [
+    ".gitignore",
+    ".tmp-oauth/cf-main-login.err.txt",
+    ".tmp-oauth/cf-main-login.out.txt",
+    "governance/work-scopes/SHV-R39-SSOT-P2B-TMPOAUTH-RM-20261207.json"
+  ],
+  "graphTargets": [
+    "services/app/src/index.ts"
+  ]
+}
