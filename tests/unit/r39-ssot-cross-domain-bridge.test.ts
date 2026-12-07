@@ -369,4 +369,105 @@ describe('R39 SSOT P1: Cross-Domain Consistency, Core Bridge Queue & Loopback El
     assert.match(src, /const failedCoreUpload = Boolean\(labelData\.coreError\) && labelData\.cachedCount === 0;/);
     assert.match(src, /status:\s*failedCoreUpload \? 'FAILED' : 'COMPLETED'/);
   });
+
+  it('TC-SSOT-BR-08: POST /api/v1/orders/print-labels chunks 25 TikTok orders into 2 Core FETCH_LABELS commands (20 + 5) and surfaces queue errors explicitly', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyMigrations(sqlite);
+    const db = createD1(sqlite);
+    const { bucket } = createR2();
+    const now = Date.now();
+
+    sqlite
+      .prepare(
+        `INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, environment, created_at, updated_at)
+         VALUES ('s_ttk_25', 'tiktok', '3001', 'TikTok 25', 'ACTIVE', 'live', ?, ?)`
+      )
+      .run(now, now);
+
+    const insOrd = sqlite.prepare(
+      `INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, buyer_name, tracking_number, shipping_carrier, created_at, updated_at)
+       VALUES (?, '3001', ?, 'tiktok', 'PROCESSED', 'CHO_IN_DON', 100000, 'VND', 'Buyer', ?, 'J&T', ?, ?)`
+    );
+    const orderSns: string[] = [];
+    for (let i = 1; i <= 25; i++) {
+      const sn = `TTK_CHUNK_${String(i).padStart(2, '0')}`;
+      orderSns.push(sn);
+      insOrd.run(`ord_c_${i}`, sn, `TRK_${i}`, now - 60_000, now - 60_000);
+    }
+
+    const app = new Hono<any>();
+    app.use('*', async (c, next) => {
+      c.set('staffClaims', { sub: 'admin_1', role: 'ADMIN', allowedShopIds: ['*'] });
+      await next();
+    });
+    registerOrderRoutes(app, {
+      orderService: {} as any,
+      orderReturnsService: new OrderReturnsService(),
+      orderTimestampReconciler: {} as any,
+      lazadaOrderReconciler: {} as any,
+      orderTrackingPaymentReconciler: {} as any,
+      orderLogisticsTimelineService: {} as any,
+      labelService: new ShippingLabelService(),
+      manifestService: {} as any,
+      analyticsService: {} as any,
+      inventoryLedgerService: new InventoryLedgerService(),
+      registry: new ConnectorRegistry(),
+      getTokenManagerService: () => ({} as any),
+      resolveMasterKey: () => MASTER_KEY,
+      enforceStaffRbac() {},
+      isForbiddenError: () => false,
+    });
+
+    const env = {
+      ENVIRONMENT: 'test',
+      DB: db,
+      BUCKET: bucket,
+      REPORTS_BUCKET: bucket,
+      OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+      OMIHUB_JWT_SECRET: 'r39-ssot-test-jwt-secret-32-bytes!',
+    } as any;
+
+    const res1 = await app.fetch(
+      new Request('https://omihub.test/api/v1/orders/print-labels', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ shopId: '3001', orderSns }),
+      }),
+      env
+    );
+    assert.equal(res1.status, 200);
+    const json1 = (await res1.json()) as any;
+    const bridge1 = json1.data.tiktokBridgeStatus;
+    assert.equal(bridge1.queuedCommands.length, 2, '25 orders must be chunked into 2 Core FETCH_LABELS commands (20 + 5)');
+    assert.deepEqual(
+      bridge1.queuedCommands.map((c: any) => c.orderCount),
+      [20, 5]
+    );
+    assert.equal(bridge1.partialQueueFailure, false);
+    assert.deepEqual(bridge1.failedQueueCommands, []);
+
+    // Explicit failure surfacing test when TikTok queue throws on invalid command write
+    insOrd.run('ord_c_fail_1', 'TTK_CHUNK_FAIL_01', 'TRK_FAIL_01', now - 30_000, now - 30_000);
+    const origEnqueue = TikTokRemoteQueueService.prototype.enqueueCommand;
+    TikTokRemoteQueueService.prototype.enqueueCommand = async () => {
+      throw new TikTokRemoteQueueError('QUEUE_WRITE_UNAVAILABLE', 503, 'Simulated bridge queue unavailable');
+    };
+    try {
+      const resFail = await app.fetch(
+        new Request('https://omihub.test/api/v1/orders/print-labels', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shopId: '3001', orderSns: ['TTK_CHUNK_FAIL_01'] }),
+        }),
+        env
+      );
+      assert.equal(resFail.status, 200);
+      const jsonFail = (await resFail.json()) as any;
+      assert.equal(jsonFail.data.tiktokBridgeStatus.partialQueueFailure, true);
+      assert.equal(jsonFail.data.tiktokBridgeStatus.failedQueueCommands.length, 1);
+      assert.equal(jsonFail.data.tiktokBridgeStatus.failedQueueCommands[0].code, 'QUEUE_WRITE_UNAVAILABLE');
+    } finally {
+      TikTokRemoteQueueService.prototype.enqueueCommand = origEnqueue;
+    }
+  });
 });

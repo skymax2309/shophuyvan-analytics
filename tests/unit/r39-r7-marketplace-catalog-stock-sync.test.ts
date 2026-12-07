@@ -65,6 +65,16 @@ function seedCatalogVariant(
   });
   sqlite
     .prepare(
+      `INSERT INTO inventory_catalog_checkpoints (channel, shop_id, revision, next_cursor, completed, updated_at)
+       VALUES (?, ?, 1, NULL, 1, ?)
+       ON CONFLICT(channel, shop_id) DO UPDATE SET
+         revision = MAX(revision, 1),
+         completed = 1,
+         updated_at = excluded.updated_at`
+    )
+    .run(input.channel, input.shopId, input.changedAt);
+  sqlite
+    .prepare(
       `INSERT INTO inventory_catalog_variants (channel, shop_id, item_id, variant_id, content_json, changed_at, last_seen_revision, retired_at)
        VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
     )
@@ -238,8 +248,9 @@ describe('Slice R7: Marketplace Catalog & Core 1:1 Stock Sync', () => {
     const k162Upd = pv.updates.find((u) => u.sku === 'K162_KEO');
     assert.ok(k162Upd);
     assert.equal(k162Upd.currentStock, 1277);
-    assert.equal(k162Upd.targetStock, 573);
-    assert.equal(k162Upd.delta, -704);
+    assert.equal(k162Upd.targetAvailable, 573);
+    assert.equal(k162Upd.targetStock, 576);
+    assert.equal(k162Upd.delta, -701);
     assert.equal(k162Upd.hasCrossShopDivergence, true);
     assert.equal(k162Upd.costPrice, 35000);
 
@@ -250,7 +261,7 @@ describe('Slice R7: Marketplace Catalog & Core 1:1 Stock Sync', () => {
     assert.equal(pv.creates.length, 1);
     assert.equal(pv.creates[0].targetStock, 210);
     assert.equal(pv.totalPhysicalBefore, 1277 + 1182 + 100 + 200 + 99);
-    assert.equal(pv.totalPhysicalAfter, 573 + 456 + 100 + 200 + 99 + 210);
+    assert.equal(pv.totalPhysicalAfter, 576 + 456 + 100 + 200 + 99 + 210);
   });
 
   it('TC-R7-02: apply requires confirmation + valid previewToken, creates missing SKUs + recipes, logs BULK_ADJUST, and rolls back cleanly', async () => {
@@ -745,7 +756,7 @@ describe('Slice R7: Marketplace Catalog & Core 1:1 Stock Sync', () => {
       )
       .run(now, now, now);
 
-    // Marketplace stock 2 < reserved_quantity 5 -> clamps to 5
+    // Marketplace available=2 + reserved_quantity=5 -> physical targetStock=7 (available=2, never below reserved 5)
     seedCatalogVariant(sqlite, {
       channel: 'shopee',
       shopId: '1001',
@@ -837,7 +848,8 @@ describe('Slice R7: Marketplace Catalog & Core 1:1 Stock Sync', () => {
     assert.equal(pv.skippedStaleVariantsCount, 1);
     assert.equal(pv.updates.length, 1);
     assert.equal(pv.updates[0].sku, 'RES_CLAMP');
-    assert.equal(pv.updates[0].targetStock, 5);
+    assert.equal(pv.updates[0].targetStock, 7); // observedAvailable 2 + reserved 5 = 7
+    assert.equal(pv.updates[0].targetAvailable, 2);
     assert.equal(pv.creates.length, 1);
     assert.equal(pv.creates[0].sku, 'CONCURRENT_NEW_SKU');
 

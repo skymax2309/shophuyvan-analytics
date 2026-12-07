@@ -402,24 +402,28 @@ export class SkuMappingService {
 
       const receiptRows = (
         await db
-          .prepare('SELECT channel, shop_id, revision FROM inventory_catalog_page_receipts WHERE completed = 1 ORDER BY channel, shop_id, revision DESC LIMIT 500')
-          .all<{ channel: string; shop_id: string; revision: number }>()
+          .prepare(
+            `SELECT r.channel, r.shop_id, MAX(r.revision) AS prev_completed_revision
+             FROM inventory_catalog_page_receipts r
+             INNER JOIN inventory_catalog_checkpoints c
+               ON c.channel = r.channel AND c.shop_id = r.shop_id
+             WHERE r.completed = 1 AND r.revision < c.revision
+             GROUP BY r.channel, r.shop_id`
+          )
+          .all<{ channel: string; shop_id: string; prev_completed_revision: number | null }>()
       ).results ?? [];
 
-      const completedRevsByShop = new Map<string, number[]>();
+      const prevCompletedByShop = new Map<string, number>();
       for (const r of receiptRows) {
         const key = `${r.channel}\u0000${r.shop_id}`;
-        const list = completedRevsByShop.get(key) ?? [];
-        list.push(Number(r.revision || 0));
-        completedRevsByShop.set(key, list);
+        prevCompletedByShop.set(key, Number(r.prev_completed_revision || 0));
       }
 
       for (const cp of cpRows) {
         const key = `${cp.channel}\u0000${cp.shop_id}`;
         const rev = Number(cp.revision || 0);
         const completed = Number(cp.completed || 0) === 1;
-        const completedRevs = completedRevsByShop.get(key) ?? [];
-        const prevCompletedRev = completedRevs.find((r) => r < rev) ?? 0;
+        const prevCompletedRev = prevCompletedByShop.get(key) ?? 0;
         const scanStartRevision = completed && rev > 0 ? prevCompletedRev + 1 : null;
         out.set(key, {
           channel: String(cp.channel),

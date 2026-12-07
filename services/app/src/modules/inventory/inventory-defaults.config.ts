@@ -18,6 +18,7 @@ function isMissingSettingsTableError(err: unknown): boolean {
 }
 
 export const INVENTORY_DEFAULTS_POLICY_SETTINGS_KEY = 'inventory_defaults_policy_json';
+export const INVENTORY_VERIFIED_ZERO_COST_SKUS_KEY = 'inventory_verified_zero_cost_skus_json';
 
 export const VALID_MARKETPLACE_STOCK_SOURCES = new Set([
   'SHOPEE_AVAILABLE',
@@ -30,7 +31,12 @@ export type MarketplaceStockSource =
   | 'LAZADA_REPORTED'
   | 'TIKTOK_SELLER_CENTER_REPORTED';
 
-export type ValueProvenance = 'UNKNOWN' | 'CONFIGURED' | 'MARKETPLACE_OBSERVED' | 'PURCHASE_ORDER';
+export type ValueProvenance =
+  | 'UNKNOWN'
+  | 'VERIFIED_ZERO'
+  | 'CONFIGURED'
+  | 'MARKETPLACE_OBSERVED'
+  | 'PURCHASE_ORDER';
 
 export interface InventoryDefaultsPolicy {
   readonly manualProductShelfLocation: string;
@@ -45,7 +51,8 @@ export interface InventoryDefaultsPolicy {
 
 export interface LoadedInventoryDefaultsPolicy {
   readonly policy: InventoryDefaultsPolicy;
-  readonly provenance: 'SYSTEM_SETTINGS' | 'POLICY_FALLBACK';
+  readonly provenance: 'SYSTEM_SETTINGS' | 'POLICY_FALLBACK' | 'INVALID_PERSISTED_POLICY';
+  readonly policyInvalid: boolean;
   readonly configWarning: string | null;
 }
 
@@ -157,19 +164,19 @@ export function validateInventoryDefaultsPolicy(
   };
 }
 
-/** Loads canonical inventory defaults policy from `system_auth_settings`, falling back safely if unconfigured. */
+/** Loads canonical inventory defaults policy from `system_auth_settings`, surfacing invalid persisted configs explicitly. */
 export async function loadInventoryDefaultsPolicy(db: D1Database): Promise<LoadedInventoryDefaultsPolicy> {
   if (!db || typeof db.prepare !== 'function') {
-    return { policy: DEFAULT_INVENTORY_POLICY, provenance: 'POLICY_FALLBACK', configWarning: null };
+    return { policy: DEFAULT_INVENTORY_POLICY, provenance: 'POLICY_FALLBACK', policyInvalid: false, configWarning: null };
   }
   try {
     const stmt = db.prepare('SELECT value FROM system_auth_settings WHERE key = ? LIMIT 1') as any;
     if (!stmt || typeof stmt.bind !== 'function') {
-      return { policy: DEFAULT_INVENTORY_POLICY, provenance: 'POLICY_FALLBACK', configWarning: null };
+      return { policy: DEFAULT_INVENTORY_POLICY, provenance: 'POLICY_FALLBACK', policyInvalid: false, configWarning: null };
     }
     const row = await stmt.bind(INVENTORY_DEFAULTS_POLICY_SETTINGS_KEY).first<{ value?: string }>();
     if (!row || typeof row.value !== 'string' || !row.value.trim()) {
-      return { policy: DEFAULT_INVENTORY_POLICY, provenance: 'POLICY_FALLBACK', configWarning: null };
+      return { policy: DEFAULT_INVENTORY_POLICY, provenance: 'POLICY_FALLBACK', policyInvalid: false, configWarning: null };
     }
     let parsed: unknown;
     try {
@@ -177,27 +184,107 @@ export async function loadInventoryDefaultsPolicy(db: D1Database): Promise<Loade
     } catch {
       return {
         policy: DEFAULT_INVENTORY_POLICY,
-        provenance: 'POLICY_FALLBACK',
-        configWarning: 'Malformed inventory_defaults_policy_json; using validated policy defaults.',
+        provenance: 'INVALID_PERSISTED_POLICY',
+        policyInvalid: true,
+        configWarning: 'Malformed inventory_defaults_policy_json; unsafe reconciliation apply blocked until repaired.',
       };
     }
     const validated = validateInventoryDefaultsPolicy(parsed);
     if (!validated.ok) {
       return {
         policy: DEFAULT_INVENTORY_POLICY,
-        provenance: 'POLICY_FALLBACK',
-        configWarning: `Invalid inventory_defaults_policy_json (${validated.message}); using validated policy defaults.`,
+        provenance: 'INVALID_PERSISTED_POLICY',
+        policyInvalid: true,
+        configWarning: `Invalid inventory_defaults_policy_json (${validated.message}); unsafe reconciliation apply blocked until repaired.`,
       };
     }
     return {
       policy: validated.policy,
       provenance: 'SYSTEM_SETTINGS',
+      policyInvalid: false,
       configWarning: null,
     };
   } catch (err) {
     if (isMissingSettingsTableError(err)) {
-      return { policy: DEFAULT_INVENTORY_POLICY, provenance: 'POLICY_FALLBACK', configWarning: null };
+      return { policy: DEFAULT_INVENTORY_POLICY, provenance: 'POLICY_FALLBACK', policyInvalid: false, configWarning: null };
     }
+    throw err;
+  }
+}
+
+/** Reads canonical set of SKUs explicitly verified with cost_price = 0 (distinct from unconfigured UNKNOWN cost). */
+export async function loadVerifiedZeroCostSkus(db: D1Database): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!db || typeof db.prepare !== 'function') return out;
+  try {
+    const stmt = db.prepare('SELECT value FROM system_auth_settings WHERE key = ? LIMIT 1') as any;
+    if (!stmt || typeof stmt.bind !== 'function') return out;
+    const row = await stmt.bind(INVENTORY_VERIFIED_ZERO_COST_SKUS_KEY).first<{ value?: string }>();
+    if (!row || typeof row.value !== 'string' || !row.value.trim()) return out;
+    const parsed = JSON.parse(row.value);
+    if (!Array.isArray(parsed)) return out;
+    for (const entry of parsed) {
+      if (typeof entry === 'string' && entry.trim()) {
+        out.add(entry.trim().toUpperCase());
+      }
+    }
+    return out;
+  } catch (err) {
+    if (isMissingSettingsTableError(err)) return out;
+    if (err instanceof SyntaxError) return out;
+    throw err;
+  }
+}
+
+export function resolveSkuCostStatus(
+  costPrice: number | null,
+  sku: string,
+  verifiedZeroSkus: ReadonlySet<string>
+): 'CONFIGURED' | 'VERIFIED_ZERO' | 'UNKNOWN' {
+  if (typeof costPrice === 'number' && Number.isFinite(costPrice) && costPrice > 0) {
+    return 'CONFIGURED';
+  }
+  const norm = String(sku || '').trim().toUpperCase();
+  if (norm && costPrice === 0 && verifiedZeroSkus.has(norm)) {
+    return 'VERIFIED_ZERO';
+  }
+  return 'UNKNOWN';
+}
+
+/** Persists canonical verified-zero vs configured/unknown cost provenance without mutating D1 schema. */
+export async function updateVerifiedZeroCostSkus(
+  db: D1Database,
+  changes: ReadonlyArray<{ readonly sku: string; readonly costStatus: 'VERIFIED_ZERO' | 'CONFIGURED' | 'UNKNOWN' }>,
+  nowMs: number
+): Promise<void> {
+  if (!db || typeof db.prepare !== 'function' || changes.length === 0) return;
+  try {
+    const existing = await loadVerifiedZeroCostSkus(db);
+    let dirty = false;
+    for (const ch of changes) {
+      const norm = String(ch.sku || '').trim().toUpperCase();
+      if (!norm) continue;
+      if (ch.costStatus === 'VERIFIED_ZERO') {
+        if (!existing.has(norm)) {
+          existing.add(norm);
+          dirty = true;
+        }
+      } else if (existing.delete(norm)) {
+        dirty = true;
+      }
+    }
+    if (!dirty) return;
+    const sorted = Array.from(existing).sort();
+    await db
+      .prepare(
+        `INSERT INTO system_auth_settings (key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+      )
+      .bind(INVENTORY_VERIFIED_ZERO_COST_SKUS_KEY, JSON.stringify(sorted), nowMs)
+      .run();
+  } catch (err) {
+    if (isMissingSettingsTableError(err)) return;
     throw err;
   }
 }

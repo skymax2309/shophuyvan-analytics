@@ -1618,10 +1618,15 @@ ${hasActiveOrDraftLink ? `<button type="button" id="r35-btn-recipe-unlink" class
         }).join('')}</div>`
       : '';
 
+    const policyWarningHtml = pv && pv.defaultsPolicyWarning
+      ? `<div id="r35-mkt-sync-policy-warning" class="r35-banner r35-banner-err" style="margin-top:8px;"><strong>Cảnh báo cấu hình chính sách tồn kho:</strong> ${esc(pv.defaultsPolicyWarning)}</div>`
+      : '';
+
     const exclusions = pv
       ? [
           pv.skippedIncompleteSnapshotVariantsCount > 0 ? `Chưa quét xong: ${fNum(pv.skippedIncompleteSnapshotVariantsCount)}` : '',
           pv.skippedStaleSnapshotVariantsCount > 0 ? `Ảnh chụp quá cũ: ${fNum(pv.skippedStaleSnapshotVariantsCount)}` : '',
+          pv.skippedFutureTimestampVariantsCount > 0 ? `Mốc thời gian tương lai: ${fNum(pv.skippedFutureTimestampVariantsCount)}` : '',
           pv.skippedUnknownStockCount > 0 ? `Thiếu số tồn: ${fNum(pv.skippedUnknownStockCount)}` : '',
           pv.skippedUnknownStockSourceCount > 0 ? `Nguồn không hợp lệ: ${fNum(pv.skippedUnknownStockSourceCount)}` : '',
           pv.skippedMultiPoolConflictsCount > 0 ? `Xung đột đa kho: ${fNum(pv.skippedMultiPoolConflictsCount)}` : '',
@@ -1652,10 +1657,10 @@ ${hasActiveOrDraftLink ? `<button type="button" id="r35-btn-recipe-unlink" class
     if (pv && !ms.loading) {
       const combined = [];
       for (const u of (pv.updates || [])) {
-        combined.push({ kind: 'UPDATE', sku: u.sku, name: u.productName, cur: u.currentStock, next: u.targetStock, delta: u.delta, div: u.hasCrossShopDivergence, costUnknown: u.costStatus === 'UNKNOWN', sources: u.sources || [] });
+        combined.push({ kind: 'UPDATE', sku: u.sku, name: u.productName, cur: u.currentStock, next: u.targetStock, delta: u.delta, div: u.hasCrossShopDivergence, costUnknown: u.costStatus === 'UNKNOWN', costVerifiedZero: u.costStatus === 'VERIFIED_ZERO', sources: u.sources || [] });
       }
       for (const c of (pv.creates || [])) {
-        combined.push({ kind: 'CREATE', sku: c.sku, name: c.productName, cur: 0, next: c.targetStock, delta: c.targetStock, div: c.hasCrossShopDivergence, costUnknown: c.costStatus === 'UNKNOWN' || c.costPrice === null, priceUnknown: c.sellingPriceStatus === 'UNKNOWN', sources: c.sources || [] });
+        combined.push({ kind: 'CREATE', sku: c.sku, name: c.productName, cur: 0, next: c.targetStock, delta: c.targetStock, div: c.hasCrossShopDivergence, costUnknown: c.costStatus === 'UNKNOWN' || c.costPrice === null, costVerifiedZero: false, priceUnknown: c.sellingPriceStatus === 'UNKNOWN', sources: c.sources || [] });
       }
       if (combined.length === 0) {
         listHtml = '<div style="margin-top:10px;padding:12px;border:1px dashed #cbd5e1;border-radius:8px;text-align:center;font-size:12.5px;color:#475569;">Tồn kho OmiHub đã khớp 100% với các biến thể đơn hợp lệ từ API Sàn.</div>';
@@ -1663,14 +1668,14 @@ ${hasActiveOrDraftLink ? `<button type="button" id="r35-btn-recipe-unlink" class
         listHtml = `<div id="r35-mkt-sync-mobile-list" style="margin-top:10px;display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;">${combined.slice(0, 40).map(item => {
           const deltaStr = item.delta > 0 ? `+${fNum(item.delta)}` : fNum(item.delta);
           const srcLabel = item.sources.slice(0, 2).map(s => `${String(s.channel || '').toUpperCase()}:${fNum(s.stockQuantity)}`).join(' · ');
-          const unknownTag = item.costUnknown ? ' · Chưa có giá vốn' : '';
+          const costTag = item.costUnknown ? ' · Chưa có giá vốn' : (item.costVerifiedZero ? ' · Giá vốn 0đ (đã xác minh)' : '');
           return `<div class="r35-card" style="padding:10px;border:1px solid #e2e8f0;">
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
               <div><span class="r35-badge ${item.kind === 'CREATE' ? 'r35-badge-verified' : 'r35-badge-low'}" style="font-size:10px;">${item.kind === 'CREATE' ? 'Tạo mới' : 'Cập nhật'}</span> <strong style="font-size:12.5px;">${esc(item.sku)}</strong></div>
               <div style="font-size:12.5px;font-weight:700;color:${item.delta < 0 ? '#b91c1c' : '#15803d'};">${fNum(item.cur)} → ${fNum(item.next)} (${deltaStr})</div>
             </div>
             <div class="r35-muted" style="font-size:11.5px;margin-top:4px;">${esc(item.name || '')}</div>
-            ${(srcLabel || unknownTag) ? `<div class="r35-muted" style="font-size:11px;margin-top:2px;">Nguồn: ${esc(srcLabel || 'Sàn')}${item.div ? ' (chọn MIN)' : ''}${esc(unknownTag)}</div>` : ''}
+            ${(srcLabel || costTag) ? `<div class="r35-muted" style="font-size:11px;margin-top:2px;">Nguồn: ${esc(srcLabel || 'Sàn')}${item.div ? ' (chọn MIN)' : ''}${esc(costTag)}</div>` : ''}
           </div>`;
         }).join('')}${combined.length > 40 ? `<div class="r35-muted" style="text-align:center;font-size:11.5px;">Hiển thị 40/${fNum(combined.length)} thay đổi đầu tiên.</div>` : ''}</div>`;
       } else {
@@ -1687,7 +1692,7 @@ ${hasActiveOrDraftLink ? `<button type="button" id="r35-btn-recipe-unlink" class
                 <td class="r35-tc r35-num">${fNum(item.cur)}</td>
                 <td class="r35-tc r35-num" style="font-weight:700;">${fNum(item.next)}</td>
                 <td class="r35-tc r35-num" style="font-weight:700;color:${item.delta < 0 ? '#b91c1c' : '#15803d'};">${deltaStr}</td>
-                <td style="font-size:11.5px;color:#475569;">${esc(srcLabel)}${item.div ? ' · <span style="color:#b45309;">chọn MIN</span>' : ''}${item.costUnknown ? ' · <span style="color:#9a3412;">Chưa có giá vốn</span>' : ''}</td>
+                <td style="font-size:11.5px;color:#475569;">${esc(srcLabel)}${item.div ? ' · <span style="color:#b45309;">chọn MIN</span>' : ''}${item.costUnknown ? ' · <span style="color:#9a3412;">Chưa có giá vốn</span>' : (item.costVerifiedZero ? ' · <span style="color:#475569;">Giá vốn 0đ (đã xác minh)</span>' : '')}</td>
               </tr>`;
             }).join('')}</tbody>
           </table>
@@ -1696,7 +1701,7 @@ ${hasActiveOrDraftLink ? `<button type="button" id="r35-btn-recipe-unlink" class
     }
 
     const totalPending = pv ? Number(pv.updatedCount || 0) + Number(pv.createdCount || 0) : 0;
-    const applyDisabled = ms.loading || ms.refreshing || ms.applying || !pv || totalPending === 0;
+    const applyDisabled = ms.loading || ms.refreshing || ms.applying || !pv || Boolean(pv.defaultsPolicyInvalid) || totalPending === 0;
 
     return `<div id="r35-mkt-sync-panel" class="r35-card" style="margin-top:10px;border:1px solid #fdba74;background:#fff;">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
@@ -1718,10 +1723,11 @@ ${hasActiveOrDraftLink ? `<button type="button" id="r35-btn-recipe-unlink" class
       </div>
       ${ms.progressText ? `<div id="r35-mkt-sync-progress" style="margin-top:8px;font-size:12px;color:#1d4ed8;font-weight:600;">${esc(ms.progressText)}</div>` : ''}
       ${shopChipsHtml}
+      ${policyWarningHtml}
       ${ms.error ? `<div id="r35-mkt-sync-error" class="r35-banner r35-banner-err" style="margin-top:8px;">${esc(ms.error)}</div>` : ''}
       ${ms.rollbackNotice ? `<div id="r35-mkt-sync-rollback-msg" class="r35-banner r35-banner-ok" style="margin-top:8px;">${esc(ms.rollbackNotice)}</div>` : ''}
-      ${ms.appliedResult ? `<div id="r35-mkt-sync-applied" class="r35-banner r35-banner-ok" style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <span>✓ Đã đồng bộ xong (${esc(ms.appliedResult.batchId)}): cập nhật ${fNum(ms.appliedResult.updatedCount)} SKU, tạo mới ${fNum(ms.appliedResult.createdCount)} SKU, tổng tồn ${fNum(ms.appliedResult.totalPhysicalBefore)} → ${fNum(ms.appliedResult.totalPhysicalAfter)}.</span>
+      ${ms.appliedResult ? `<div id="r35-mkt-sync-applied" class="r35-banner ${ms.appliedResult.partialFailure ? 'r35-banner-err' : 'r35-banner-ok'}" style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span>${ms.appliedResult.partialFailure ? 'Cảnh báo: Đã ghi tồn kho nhưng kích hoạt Recipe 1:1 gặp lỗi một phần' : '✓ Đã đồng bộ xong'} (${esc(ms.appliedResult.batchId)}): cập nhật ${fNum(ms.appliedResult.updatedCount)} SKU, tạo mới ${fNum(ms.appliedResult.createdCount)} SKU, tổng tồn ${fNum(ms.appliedResult.totalPhysicalBefore)} → ${fNum(ms.appliedResult.totalPhysicalAfter)}.</span>
         <button type="button" id="r35-btn-mkt-rollback" class="r35-btn r35-btn-sm" data-batch-id="${esc(ms.appliedResult.batchId)}" ${ms.rollingBack ? 'disabled' : ''} onclick="OmiHubInventory.rollbackMarketplaceStockBatch(this.getAttribute('data-batch-id'))">${ms.rollingBack ? 'Đang hoàn tác...' : 'Hoàn tác lô này'}</button>
       </div>` : ''}
       ${kpiHtml}

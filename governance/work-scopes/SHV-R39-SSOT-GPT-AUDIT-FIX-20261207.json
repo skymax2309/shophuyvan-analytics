@@ -1,0 +1,37 @@
+{
+    "schema":  "shv-ci-work-scope/v1",
+    "id":  "SHV-R39-SSOT-GPT-AUDIT-FIX-20261207",
+    "repo":  "analytics",
+    "owner":  "AGY",
+    "lane":  "r39-ssot-gpt-audit-fix",
+    "status":  "ACTIVE",
+    "baseCommit":  "ce51444eeae83d34d313e9b296e3f280b3b4e2ef",
+    "paths":  [
+                  "governance/work-scopes/SHV-R39-SSOT-GPT-AUDIT-FIX-20261207.json",
+                  "services/app/src/modules/inventory/inventory-defaults.config.ts",
+                  "services/app/src/modules/inventory/inventory-reconciliation-writer.ts",
+                  "services/app/src/modules/inventory/sku-mapping.service.ts",
+                  "services/app/src/modules/inventory/marketplace-stock-sync.service.ts",
+                  "services/app/src/modules/inventory/inventory.routes.ts",
+                  "services/app/src/modules/analytics/analytics.service.ts",
+                  "services/app/src/modules/orders/orders.routes.ts",
+                  "apps/fe/js/inventory/inventory-subtabs-mobile.js",
+                  "apps/fe/js/orders/order-print-manager.js",
+                  "tests/unit/r39-r7-marketplace-catalog-stock-sync.test.ts",
+                  "tests/unit/r39-ssot-inventory-authority.test.ts",
+                  "tests/unit/r39-ssot-cross-domain-bridge.test.ts",
+                  "graphify-out/graph.json",
+                  "graphify-out/manifest.json"
+              ],
+    "graphTargets":  [
+                         "services/app/src/modules/inventory/inventory-defaults.config.ts",
+                         "services/app/src/modules/inventory/inventory-reconciliation-writer.ts",
+                         "services/app/src/modules/inventory/sku-mapping.service.ts",
+                         "services/app/src/modules/inventory/marketplace-stock-sync.service.ts",
+                         "services/app/src/modules/inventory/inventory.routes.ts",
+                         "services/app/src/modules/analytics/analytics.service.ts",
+                         "services/app/src/modules/orders/orders.routes.ts",
+                         "apps/fe/js/inventory/inventory-subtabs-mobile.js",
+                         "apps/fe/js/orders/order-print-manager.js"
+                     ]
+}

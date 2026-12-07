@@ -5,6 +5,7 @@
  */
 
 import { InventoryLedgerError, InventoryLedgerService } from '../inventory/inventory-ledger.service.ts';
+import { loadVerifiedZeroCostSkus, resolveSkuCostStatus } from '../inventory/inventory-defaults.config.ts';
 
 export interface DashboardStatsSnapshot {
   readonly todayOrders: number;
@@ -656,6 +657,7 @@ export interface MissingCogsSkuItem {
   readonly productName: string;
   readonly inventoryExists: boolean;
   readonly costPrice: number | null;
+  readonly costStatus: 'CONFIGURED' | 'VERIFIED_ZERO' | 'UNKNOWN';
   readonly sellingPrice: number | null;
   readonly stockQuantity: number | null;
   readonly orderCount: number;
@@ -1353,7 +1355,10 @@ export class AnalyticsService {
     }
 
     const shopIds = Array.from(new Set(aggRows.map((r: any) => String(r?.shop_id || '').trim()).filter(Boolean)));
-    const recipeLookup = await loadCatalogRecipeLookup(db, shopIds);
+    const [recipeLookup, verifiedZeroSkus] = await Promise.all([
+      loadCatalogRecipeLookup(db, shopIds),
+      loadVerifiedZeroCostSkus(db),
+    ]);
 
     const grouped = new Map<
       string,
@@ -1438,6 +1443,9 @@ export class AnalyticsService {
       productName: g.productName,
       inventoryExists: g.inventoryExists,
       costPrice: g.costPrice,
+      costStatus: g.inventoryExists
+        ? resolveSkuCostStatus(g.costPrice, g.targetSku, verifiedZeroSkus)
+        : 'UNKNOWN',
       sellingPrice: g.sellingPrice,
       stockQuantity: g.stockQuantity,
       orderCount: g.orderCount,
@@ -1446,7 +1454,7 @@ export class AnalyticsService {
       sampleOrderSkus: [...g.sampleOrderSkus].slice(0, 5),
     }));
 
-    const missingEntries = allEntries.filter((it) => !it.inventoryExists || !it.costPrice || it.costPrice <= 0);
+    const missingEntries = allEntries.filter((it) => !it.inventoryExists || it.costStatus === 'UNKNOWN');
     const inInventoryMissingCount = missingEntries.filter((it) => it.inventoryExists).length;
     const unlinkedOrderSkusCount = missingEntries.filter((it) => !it.inventoryExists).length;
 

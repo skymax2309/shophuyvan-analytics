@@ -1352,36 +1352,59 @@ export function registerOrderRoutes(
         }
       }
 
-      const queuedCommands: Array<{ shopId: string; commandId: string; orderCount: number; deduplicated: boolean }> = [];
+      const queuedCommands: Array<{
+        shopId: string;
+        commandId: string;
+        orderCount: number;
+        orderSns: string[];
+        deduplicated: boolean;
+      }> = [];
+      const failedQueueCommands: Array<{
+        shopId: string;
+        orderSns: string[];
+        code: string;
+        message: string;
+      }> = [];
       const bridgeOnlineShops: string[] = [];
       const offlineOrStaleShops: string[] = [];
       if (tiktokSnsByShop.size > 0) {
         const tiktokQueue = new TikTokRemoteQueueService();
         const tiktokBridge = new TikTokBridgeService();
         for (const [ttShopId, sns] of tiktokSnsByShop.entries()) {
-          try {
-            const bStatus = await tiktokBridge.getStatus(validatedEnv.DB, ttShopId).catch(() => null);
-            const effStatus = String(bStatus?.effectiveStatus || '');
-            if (effStatus === 'CONNECTED_VERIFIED' || effStatus === 'SYNCING_READ_ONLY') {
-              bridgeOnlineShops.push(ttShopId);
-            } else {
-              offlineOrStaleShops.push(ttShopId);
+          const cleanSns = Array.from(new Set(sns.map((s) => String(s || '').trim()).filter(Boolean)));
+          if (cleanSns.length === 0) continue;
+          const bStatus = await tiktokBridge.getStatus(validatedEnv.DB, ttShopId).catch(() => null);
+          const effStatus = String(bStatus?.effectiveStatus || '');
+          if (effStatus === 'CONNECTED_VERIFIED' || effStatus === 'SYNCING_READ_ONLY') {
+            bridgeOnlineShops.push(ttShopId);
+          } else {
+            offlineOrStaleShops.push(ttShopId);
+          }
+          for (let offset = 0; offset < cleanSns.length; offset += 20) {
+            const chunk = cleanSns.slice(offset, offset + 20);
+            try {
+              const enq = await tiktokQueue.enqueueCommand(validatedEnv.DB, {
+                shopId: ttShopId,
+                type: 'FETCH_LABELS',
+                orderSns: chunk,
+                requestedBy: claims?.sub || 'operator',
+                requestedFrom: 'orders-print-labels',
+              });
+              queuedCommands.push({
+                shopId: ttShopId,
+                commandId: enq.command.id,
+                orderCount: chunk.length,
+                orderSns: chunk,
+                deduplicated: enq.deduplicated,
+              });
+            } catch (qErr) {
+              failedQueueCommands.push({
+                shopId: ttShopId,
+                orderSns: chunk,
+                code: typeof (qErr as any)?.code === 'string' ? (qErr as any).code : 'QUEUE_ENQUEUE_FAILED',
+                message: qErr instanceof Error ? qErr.message : String(qErr),
+              });
             }
-            const enq = await tiktokQueue.enqueueCommand(validatedEnv.DB, {
-              shopId: ttShopId,
-              type: 'FETCH_LABELS',
-              orderSns: sns.slice(0, 20),
-              requestedBy: claims?.sub || 'operator',
-              requestedFrom: 'orders-print-labels',
-            });
-            queuedCommands.push({
-              shopId: ttShopId,
-              commandId: enq.command.id,
-              orderCount: Math.min(20, sns.length),
-              deduplicated: enq.deduplicated,
-            });
-          } catch {
-            // Best-effort Core queue enqueue: thermal fallback A6 print response remains intact.
           }
         }
       }
@@ -1391,6 +1414,8 @@ export function registerOrderRoutes(
           ...result,
           tiktokBridgeStatus: {
             queuedCommands,
+            failedQueueCommands,
+            partialQueueFailure: failedQueueCommands.length > 0,
             bridgeOnlineShops,
             offlineOrStaleShops,
           },

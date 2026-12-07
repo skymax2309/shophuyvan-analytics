@@ -6,9 +6,10 @@
  * and enforces atomic CAS, partial-batch idempotent retry, and policy-driven defaults.
  */
 
-import type { InventoryDefaultsPolicy } from './inventory-defaults.config.ts';
+import { updateVerifiedZeroCostSkus, type InventoryDefaultsPolicy } from './inventory-defaults.config.ts';
 
 const MAX_D1_CHUNK_SKUS = 20;
+const BATCH_ID_RE = /^[A-Za-z0-9._:-]{1,96}$/;
 export const MAX_SKU_COST_VND = 1_000_000_000;
 
 export interface ReconciliationUpdateItem {
@@ -90,6 +91,9 @@ export async function executeMarketplaceReconciliationBatch(
   },
   support: LedgerWriterSupport
 ): Promise<MarketplaceReconciliationWriteResult> {
+  if (!BATCH_ID_RE.test(String(params.batchId || ''))) {
+    throw support.createError('INVALID_BATCH_ID', 400, 'batchId must be 1..96 valid characters.');
+  }
   const now = Date.now();
   const operatorId = (params.operatorId || 'system').trim() || 'system';
   const note = params.note?.trim() || `Đồng bộ tồn chuẩn từ API Sàn (${params.batchId})`;
@@ -139,6 +143,7 @@ export async function executeMarketplaceReconciliationBatch(
       chunkPendingSkus++;
       const movId = `mov_${now}_u_${i + j}_${crypto.randomUUID().slice(0, 6)}`;
       const hasUpdatedAtCas = typeof u.expectedUpdatedAt === 'number' && Number.isFinite(u.expectedUpdatedAt);
+      const nextUpdatedAt = hasUpdatedAtCas ? Math.max(now, Math.trunc(u.expectedUpdatedAt!) + 1) : now;
       const casWhere = hasUpdatedAtCas
         ? 'sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ?'
         : 'sku = ? AND stock_quantity = ? AND reserved_quantity = ?';
@@ -184,7 +189,7 @@ export async function executeMarketplaceReconciliationBatch(
              SET stock_quantity = ?, updated_at = ?
              WHERE ${casWhere}`
           )
-          .bind(u.targetStock, now, ...casBinds)
+          .bind(u.targetStock, nextUpdatedAt, ...casBinds)
       );
     }
     await runSyncChunkWithConflictGuard(stmts, committedBeforeCount);
@@ -273,6 +278,14 @@ export async function executeMarketplaceReconciliationBatch(
     await runSyncChunkWithConflictGuard(stmts, committedBeforeCount);
     createdAppliedCount += chunkPendingSkus;
     committedBeforeCount += chunkPendingSkus;
+  }
+
+  if (params.creates.length > 0) {
+    await updateVerifiedZeroCostSkus(
+      db,
+      params.creates.map((c) => ({ sku: c.sku, costStatus: 'UNKNOWN' })),
+      now
+    );
   }
 
   try {
@@ -423,6 +436,11 @@ export async function executeBatchSkuCostUpdate(
     } catch {
       // Audit table may be absent in minimal fixtures
     }
+    await updateVerifiedZeroCostSkus(
+      db,
+      updates.map((u) => ({ sku: u.sku, costStatus: u.costPrice === 0 ? 'VERIFIED_ZERO' : 'CONFIGURED' })),
+      now
+    );
     support.invalidateCaches(db);
   }
 

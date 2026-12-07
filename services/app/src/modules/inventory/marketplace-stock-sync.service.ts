@@ -25,6 +25,8 @@ import {
 } from './inventory-ledger.service.ts';
 import {
   loadInventoryDefaultsPolicy,
+  loadVerifiedZeroCostSkus,
+  resolveSkuCostStatus,
   VALID_MARKETPLACE_STOCK_SOURCES,
   type InventoryDefaultsPolicy,
   type MarketplaceStockSource,
@@ -34,6 +36,9 @@ import {
   SkuMappingService,
   type CatalogScanWindow,
 } from './sku-mapping.service.ts';
+
+const MAX_FUTURE_CLOCK_SKEW_MS = 5 * 60 * 1000;
+const BATCH_ID_RE = /^[A-Za-z0-9._:-]{1,96}$/;
 
 const STALE_MARKETPLACE_STATUSES = new Set([
   'DELETED',
@@ -75,7 +80,10 @@ export interface MarketplaceStockUpdateCandidate {
   readonly currentStock: number;
   readonly reservedQuantity: number;
   readonly currentAvailable: number;
+  readonly observedAvailable: number;
+  readonly targetAvailable: number;
   readonly targetStock: number;
+  readonly targetPhysical: number;
   readonly delta: number;
   readonly expectedUpdatedAt: number;
   readonly costPrice: number;
@@ -124,7 +132,9 @@ export interface MarketplaceStockPreviewResult {
   readonly freshWindowMs: number;
   readonly maxObservationAgeMs: number;
   readonly defaultsPolicy: InventoryDefaultsPolicy;
-  readonly defaultsPolicyProvenance: 'SYSTEM_SETTINGS' | 'POLICY_FALLBACK';
+  readonly defaultsPolicyProvenance: 'SYSTEM_SETTINGS' | 'POLICY_FALLBACK' | 'INVALID_PERSISTED_POLICY';
+  readonly defaultsPolicyInvalid: boolean;
+  readonly defaultsPolicyWarning: string | null;
   readonly totalMasterSkusBefore: number;
   readonly totalPhysicalBefore: number;
   readonly totalPhysicalAfter: number;
@@ -135,6 +145,7 @@ export interface MarketplaceStockPreviewResult {
   readonly skippedStaleVariantsCount: number;
   readonly skippedIncompleteSnapshotVariantsCount: number;
   readonly skippedStaleSnapshotVariantsCount: number;
+  readonly skippedFutureTimestampVariantsCount: number;
   readonly skippedUnknownStockCount: number;
   readonly skippedUnknownStockSourceCount: number;
   readonly skippedCaseCollisionVariantsCount: number;
@@ -145,6 +156,13 @@ export interface MarketplaceStockPreviewResult {
   readonly updates: ReadonlyArray<MarketplaceStockUpdateCandidate>;
   readonly creates: ReadonlyArray<MarketplaceStockCreateCandidate>;
   readonly previewToken: string;
+}
+
+export interface RecipeActivationFailure {
+  readonly channel: string;
+  readonly shopId: string;
+  readonly code: string;
+  readonly message: string;
 }
 
 export interface ApplyMarketplaceStockSyncParams {
@@ -165,6 +183,9 @@ export interface ApplyMarketplaceStockSyncResult {
   readonly createdCount: number;
   readonly replayedCount: number;
   readonly recipesActivatedCount: number;
+  readonly partialFailure: boolean;
+  readonly partialStatus: 'COMPLETE' | 'COMMITTED_RECIPE_ACTIVATION_PARTIAL_FAILURE';
+  readonly recipeActivationFailures: ReadonlyArray<RecipeActivationFailure>;
   readonly unchangedCount: number;
   readonly skippedComboVariantsCount: number;
   readonly skippedCaseCollisionVariantsCount: number;
@@ -387,12 +408,41 @@ export class MarketplaceStockSyncService {
     const nowMs =
       typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) ? Math.trunc(options.nowMs) : Date.now();
     const createMissingSkus = options.createMissingSkus !== false;
-    const rawFreshMs = Number(options.freshWindowMs ?? policy.freshWindowMs);
-    const freshWindowMs =
-      Number.isFinite(rawFreshMs) && rawFreshMs >= 0 ? Math.trunc(rawFreshMs) : policy.freshWindowMs;
-    const rawMaxAgeMs = Number(options.maxObservationAgeMs ?? policy.maxObservationAgeMs);
-    const maxObservationAgeMs =
-      Number.isFinite(rawMaxAgeMs) && rawMaxAgeMs > 0 ? Math.trunc(rawMaxAgeMs) : policy.maxObservationAgeMs;
+
+    let maxObservationAgeMs = policy.maxObservationAgeMs;
+    if (options.maxObservationAgeMs !== undefined) {
+      if (
+        typeof options.maxObservationAgeMs !== 'number' ||
+        !Number.isSafeInteger(options.maxObservationAgeMs) ||
+        options.maxObservationAgeMs < 1 ||
+        options.maxObservationAgeMs > policy.maxObservationAgeMs
+      ) {
+        throw new InventoryLedgerError(
+          'INVALID_FRESHNESS_OVERRIDE',
+          400,
+          `maxObservationAgeMs must be an integer between 1 and policy upper bound (${policy.maxObservationAgeMs}).`
+        );
+      }
+      maxObservationAgeMs = options.maxObservationAgeMs;
+    }
+
+    const freshUpperBound = Math.min(policy.freshWindowMs, maxObservationAgeMs);
+    let freshWindowMs = freshUpperBound;
+    if (options.freshWindowMs !== undefined) {
+      if (
+        typeof options.freshWindowMs !== 'number' ||
+        !Number.isSafeInteger(options.freshWindowMs) ||
+        options.freshWindowMs < 0 ||
+        options.freshWindowMs > freshUpperBound
+      ) {
+        throw new InventoryLedgerError(
+          'INVALID_FRESHNESS_OVERRIDE',
+          400,
+          `freshWindowMs must be an integer between 0 and policy upper bound (${freshUpperBound}).`
+        );
+      }
+      freshWindowMs = options.freshWindowMs;
+    }
 
     const invRows =
       (
@@ -424,9 +474,10 @@ export class MarketplaceStockSyncService {
       lowerGroups.set(lower, arr);
     }
 
-    const [scanWindows, shopPools] = await Promise.all([
+    const [scanWindows, shopPools, verifiedZeroSkus] = await Promise.all([
       this.skuMappingService.getLatestCompletedCatalogScanWindows(db),
       this.loadShopPoolAssignmentsSafe(db),
+      loadVerifiedZeroCostSkus(db),
     ]);
 
     let catalogRows: JoinedCatalogRow[] = [];
@@ -503,6 +554,7 @@ export class MarketplaceStockSyncService {
     let skippedStaleVariantsCount = 0;
     let skippedIncompleteSnapshotVariantsCount = 0;
     let skippedStaleSnapshotVariantsCount = 0;
+    let skippedFutureTimestampVariantsCount = 0;
     let skippedUnknownStockCount = 0;
     let skippedUnknownStockSourceCount = 0;
     let skippedCaseCollisionVariantsCount = 0;
@@ -539,22 +591,27 @@ export class MarketplaceStockSyncService {
 
       const shopKey = `${v.channel}\u0000${v.shopId}`;
       const scanWin: CatalogScanWindow | undefined = scanWindows.get(shopKey);
-      if (scanWin) {
-        if (!scanWin.completed) {
-          skippedIncompleteSnapshotVariantsCount++;
-          continue;
-        }
-        if (
-          v.lastSeenRevision !== null &&
-          scanWin.scanStartRevision !== null &&
-          v.lastSeenRevision < scanWin.scanStartRevision
-        ) {
-          skippedStaleVariantsCount++;
-          continue;
-        }
+      if (
+        !scanWin ||
+        !scanWin.completed ||
+        scanWin.revision <= 0 ||
+        scanWin.scanStartRevision === null ||
+        scanWin.updatedAt === null
+      ) {
+        skippedIncompleteSnapshotVariantsCount++;
+        continue;
       }
-      const observedAt = scanWin?.updatedAt ?? v.changedAt;
-      if (!Number.isFinite(observedAt) || nowMs - observedAt > maxObservationAgeMs) {
+      if (v.lastSeenRevision === null || v.lastSeenRevision < scanWin.scanStartRevision) {
+        skippedStaleVariantsCount++;
+        continue;
+      }
+      const observedAt = scanWin.updatedAt;
+      if (!Number.isFinite(observedAt) || observedAt <= 0 || observedAt > nowMs + MAX_FUTURE_CLOCK_SKEW_MS) {
+        skippedStaleSnapshotVariantsCount++;
+        skippedFutureTimestampVariantsCount++;
+        continue;
+      }
+      if (nowMs - observedAt > maxObservationAgeMs) {
         skippedStaleSnapshotVariantsCount++;
         continue;
       }
@@ -673,14 +730,16 @@ export class MarketplaceStockSyncService {
       }
       const singlePoolObs = Array.from(byPool.values())[0];
       const {
-        targetStock: rawTargetStock,
+        targetStock: observedAvailable,
         observedMin,
         observedMax,
         hasCrossShopDivergence,
         stockSources,
         freshSources,
       } = consolidateFreshObservations(singlePoolObs, freshWindowMs);
-      const targetStock = Math.max(rawTargetStock, row.reserved_quantity);
+      // Marketplace sources report available sellable stock; physical stock = observedAvailable + active reserved_quantity
+      const targetStock = observedAvailable + row.reserved_quantity;
+      const targetAvailable = targetStock - row.reserved_quantity;
       totalPhysicalAfter += targetStock;
       if (targetStock === row.stock_quantity) {
         unchangedCount++;
@@ -700,11 +759,14 @@ export class MarketplaceStockSyncService {
         currentStock: row.stock_quantity,
         reservedQuantity: row.reserved_quantity,
         currentAvailable: row.stock_quantity - row.reserved_quantity,
+        observedAvailable,
+        targetAvailable,
         targetStock,
+        targetPhysical: targetStock,
         delta: targetStock - row.stock_quantity,
         expectedUpdatedAt: row.updated_at,
         costPrice: row.cost_price,
-        costStatus: row.cost_price > 0 ? 'CONFIGURED' : 'UNKNOWN',
+        costStatus: resolveSkuCostStatus(row.cost_price, row.sku, verifiedZeroSkus),
         observedMin,
         observedMax,
         observationBasis: 'MARKETPLACE_AVAILABLE_OBSERVATION',
@@ -772,6 +834,8 @@ export class MarketplaceStockSyncService {
       maxObservationAgeMs,
       defaultsPolicy: policy,
       defaultsPolicyProvenance: loadedPolicy.provenance,
+      defaultsPolicyInvalid: loadedPolicy.policyInvalid,
+      defaultsPolicyWarning: loadedPolicy.configWarning,
       totalMasterSkusBefore: exactMap.size,
       totalPhysicalBefore,
       totalPhysicalAfter,
@@ -782,6 +846,7 @@ export class MarketplaceStockSyncService {
       skippedStaleVariantsCount,
       skippedIncompleteSnapshotVariantsCount,
       skippedStaleSnapshotVariantsCount,
+      skippedFutureTimestampVariantsCount,
       skippedUnknownStockCount,
       skippedUnknownStockSourceCount,
       skippedCaseCollisionVariantsCount,
@@ -823,6 +888,14 @@ export class MarketplaceStockSyncService {
       nowMs: params.nowMs,
     });
 
+    if (preview.defaultsPolicyInvalid) {
+      throw new InventoryLedgerError(
+        'INVALID_INVENTORY_POLICY',
+        409,
+        preview.defaultsPolicyWarning || 'Cấu hình inventory_defaults_policy_json không hợp lệ; từ chối ghi tồn kho.'
+      );
+    }
+
     if (preview.previewToken !== token) {
       throw new InventoryLedgerError(
         'PREVIEW_STALE',
@@ -835,6 +908,9 @@ export class MarketplaceStockSyncService {
       typeof params.batchId === 'string' && params.batchId.trim()
         ? params.batchId.trim()
         : `mkt_sync_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`;
+    if (!BATCH_ID_RE.test(batchId)) {
+      throw new InventoryLedgerError('INVALID_BATCH_ID', 400, 'batchId phải có 1..96 ký tự hợp lệ.');
+    }
 
     if (preview.updates.length === 0 && preview.creates.length === 0) {
       return {
@@ -843,6 +919,9 @@ export class MarketplaceStockSyncService {
         createdCount: 0,
         replayedCount: 0,
         recipesActivatedCount: 0,
+        partialFailure: false,
+        partialStatus: 'COMPLETE',
+        recipeActivationFailures: [],
         unchangedCount: preview.unchangedCount,
         skippedComboVariantsCount: preview.skippedComboVariantsCount,
         skippedCaseCollisionVariantsCount: preview.skippedCaseCollisionVariantsCount,
@@ -876,6 +955,7 @@ export class MarketplaceStockSyncService {
     });
 
     let recipesActivatedCount = 0;
+    const recipeActivationFailures: RecipeActivationFailure[] = [];
     const mappingSvc = params.skuMappingService ?? this.skuMappingService;
     if (preview.creates.length > 0) {
       const affectedShops = new Map<string, { channel: string; shopId: string }>();
@@ -888,8 +968,13 @@ export class MarketplaceStockSyncService {
         try {
           const res = await mappingSvc.autoActivateExactCatalogMappings(db, shop, operatorId);
           recipesActivatedCount += Number(res?.activatedCount || 0);
-        } catch {
-          // Non-fatal: new inventory & ledger rows are already committed
+        } catch (err) {
+          recipeActivationFailures.push({
+            channel: shop.channel,
+            shopId: shop.shopId,
+            code: typeof (err as any)?.code === 'string' ? (err as any).code : 'RECIPE_ACTIVATION_FAILED',
+            message: err instanceof Error ? err.message : String(err),
+          });
         }
       }
     }
@@ -900,6 +985,10 @@ export class MarketplaceStockSyncService {
       createdCount: writeRes.createdAppliedCount,
       replayedCount: writeRes.replayedCount,
       recipesActivatedCount,
+      partialFailure: recipeActivationFailures.length > 0,
+      partialStatus:
+        recipeActivationFailures.length > 0 ? 'COMMITTED_RECIPE_ACTIVATION_PARTIAL_FAILURE' : 'COMPLETE',
+      recipeActivationFailures,
       unchangedCount: preview.unchangedCount,
       skippedComboVariantsCount: preview.skippedComboVariantsCount,
       skippedCaseCollisionVariantsCount: preview.skippedCaseCollisionVariantsCount,

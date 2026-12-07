@@ -521,15 +521,22 @@
       applyPrintOutcomesToLocalState(results);
 
       var okCount = results.filter(function (r) { return r && r.ok; }).length;
-      var queuedTtk = (data.tiktokBridgeStatus && Array.isArray(data.tiktokBridgeStatus.queuedCommands))
-        ? data.tiktokBridgeStatus.queuedCommands.length
+      var queuedTtkCmds = (data.tiktokBridgeStatus && Array.isArray(data.tiktokBridgeStatus.queuedCommands))
+        ? data.tiktokBridgeStatus.queuedCommands
+        : [];
+      var queuedTtkOrders = queuedTtkCmds.reduce(function (sum, cmd) {
+        return sum + Number((cmd && cmd.orderCount) || 0);
+      }, 0);
+      var failedTtkCount = (data.tiktokBridgeStatus && Array.isArray(data.tiktokBridgeStatus.failedQueueCommands))
+        ? data.tiktokBridgeStatus.failedQueueCommands.length
         : 0;
       if (typeof window.showToast === 'function') {
         var printMsg =
           'Đã chuẩn bị ' + okCount + '/' + results.length + ' tem A6' +
           (job && job.job_code ? ' (Lô ' + esc(job.job_code) + ')' : '') +
-          (queuedTtk > 0 ? ' · Đã xếp hàng tải tem gốc TikTok' : '');
-        window.showToast(printMsg, 3200);
+          (queuedTtkCmds.length > 0 ? (' · Đã xếp hàng tải ' + queuedTtkOrders + ' tem TikTok (' + queuedTtkCmds.length + ' lệnh)') : '') +
+          (failedTtkCount > 0 ? (' · Lỗi xếp hàng TikTok: ' + failedTtkCount + ' nhóm (cần thử lại)') : '');
+        window.showToast(printMsg, failedTtkCount > 0 ? 4500 : 3200);
       }
 
       if (results.length > 0) {

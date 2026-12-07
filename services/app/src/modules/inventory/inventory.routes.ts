@@ -1257,10 +1257,16 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
       deps.enforceRbac(c, { allowedRoles: ADMIN_ROLES });
       const db = getDb(c);
       const body = ((await c.req.json().catch(() => ({}))) || {}) as Record<string, unknown>;
+      if (body.freshWindowMs !== undefined && typeof body.freshWindowMs !== 'number') {
+        throw new InventoryLedgerError('INVALID_FRESHNESS_OVERRIDE', 400, 'freshWindowMs must be an integer.');
+      }
+      if (body.maxObservationAgeMs !== undefined && typeof body.maxObservationAgeMs !== 'number') {
+        throw new InventoryLedgerError('INVALID_FRESHNESS_OVERRIDE', 400, 'maxObservationAgeMs must be an integer.');
+      }
       const result = await marketplaceStockSyncService.previewMarketplaceStockSync(db, {
         createMissingSkus: body.createMissingSkus !== false,
-        freshWindowMs: typeof body.freshWindowMs === 'number' ? body.freshWindowMs : undefined,
-        maxObservationAgeMs: typeof body.maxObservationAgeMs === 'number' ? body.maxObservationAgeMs : undefined,
+        freshWindowMs: body.freshWindowMs,
+        maxObservationAgeMs: body.maxObservationAgeMs,
       });
       c.header('Cache-Control', 'no-store');
       return c.json(createSuccessResponse(result));
@@ -1279,12 +1285,18 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         throw new InventoryLedgerError('INVALID_INPUT', 400, 'Apply payload must be a JSON object.');
       }
+      if (body.freshWindowMs !== undefined && typeof body.freshWindowMs !== 'number') {
+        throw new InventoryLedgerError('INVALID_FRESHNESS_OVERRIDE', 400, 'freshWindowMs must be an integer.');
+      }
+      if (body.maxObservationAgeMs !== undefined && typeof body.maxObservationAgeMs !== 'number') {
+        throw new InventoryLedgerError('INVALID_FRESHNESS_OVERRIDE', 400, 'maxObservationAgeMs must be an integer.');
+      }
       const result = await marketplaceStockSyncService.applyMarketplaceStockSync(db, {
         confirmed: body.confirmed === true,
         previewToken: typeof body.previewToken === 'string' ? body.previewToken : '',
         createMissingSkus: body.createMissingSkus !== false,
-        freshWindowMs: typeof body.freshWindowMs === 'number' ? body.freshWindowMs : undefined,
-        maxObservationAgeMs: typeof body.maxObservationAgeMs === 'number' ? body.maxObservationAgeMs : undefined,
+        freshWindowMs: body.freshWindowMs,
+        maxObservationAgeMs: body.maxObservationAgeMs,
         batchId: typeof body.batchId === 'string' ? body.batchId : undefined,
         operatorId: claims.sub,
         skuMappingService,

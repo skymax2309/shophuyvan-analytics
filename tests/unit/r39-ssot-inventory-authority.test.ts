@@ -706,4 +706,449 @@ describe('R39 SSOT P0: Inventory Authority, Catalog Observation Semantics & Poli
     };
     assert.equal(row.stock_quantity, 999);
   });
+
+  it('TC-SSOT-GPT-P0-1: matching SHOPEE_AVAILABLE (80 == physical 100 - reserved 20) triggers ZERO physical mutation; shrinkage and 0-available floor compute physical = available + reserved', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyMigrations(sqlite);
+    const db = createD1(sqlite);
+    const now = Date.now();
+
+    seedShopAndPool(sqlite, {
+      id: 's-p0-1',
+      channel: 'shopee',
+      shopId: '1001',
+      shopName: 'Shopee P0-1',
+      poolId: 'POOL_1',
+      now,
+    });
+    seedShopAndPool(sqlite, {
+      id: 's-p0-1b',
+      channel: 'tiktok',
+      shopId: '3001',
+      shopName: 'TikTok Pool 2',
+      poolId: 'POOL_2',
+      now,
+    });
+
+    sqlite
+      .prepare(
+        `INSERT INTO inventory (id, sku, barcode, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, cost_price, selling_price, updated_at)
+         VALUES
+           ('inv-match', 'SKU_AVAIL_MATCH', 'SKU_AVAIL_MATCH', 'Avail Match', 'A-01', 100, 20, 10, 30000, 60000, ?),
+           ('inv-shrink', 'SKU_AVAIL_SHRINK', 'SKU_AVAIL_SHRINK', 'Avail Shrink', 'A-01', 100, 20, 10, 30000, 60000, ?),
+           ('inv-zero', 'SKU_AVAIL_ZERO', 'SKU_AVAIL_ZERO', 'Avail Zero', 'A-01', 25, 20, 10, 30000, 60000, ?),
+           ('inv-multi', 'SKU_MULTI_ALLOC', 'SKU_MULTI_ALLOC', 'Multi Alloc', 'A-01', 90, 10, 10, 30000, 60000, ?)`
+      )
+      .run(now - 60_000, now - 60_000, now - 60_000, now - 60_000);
+
+    seedCatalogState(sqlite, {
+      channel: 'shopee',
+      shopId: '1001',
+      itemId: 'item_m1',
+      variantId: 'var_m1',
+      externalSku: 'SKU_AVAIL_MATCH',
+      title: 'Avail Match',
+      stockQuantity: 80,
+      stockSource: 'SHOPEE_AVAILABLE',
+      changedAt: now,
+      observedAt: now,
+    });
+    seedCatalogState(sqlite, {
+      channel: 'shopee',
+      shopId: '1001',
+      itemId: 'item_s1',
+      variantId: 'var_s1',
+      externalSku: 'SKU_AVAIL_SHRINK',
+      title: 'Avail Shrink',
+      stockQuantity: 60,
+      stockSource: 'SHOPEE_AVAILABLE',
+      changedAt: now,
+      observedAt: now,
+    });
+    seedCatalogState(sqlite, {
+      channel: 'shopee',
+      shopId: '1001',
+      itemId: 'item_z1',
+      variantId: 'var_z1',
+      externalSku: 'SKU_AVAIL_ZERO',
+      title: 'Avail Zero',
+      stockQuantity: 0,
+      stockSource: 'SHOPEE_AVAILABLE',
+      changedAt: now,
+      observedAt: now,
+    });
+    // Multi-pool SKU & combo variant must never auto-mutate physical stock
+    seedCatalogState(sqlite, {
+      channel: 'shopee',
+      shopId: '1001',
+      itemId: 'item_mp1',
+      variantId: 'var_mp1',
+      externalSku: 'SKU_MULTI_ALLOC',
+      title: 'Multi Alloc P1',
+      stockQuantity: 50,
+      stockSource: 'SHOPEE_AVAILABLE',
+      changedAt: now,
+      observedAt: now,
+    });
+    seedCatalogState(sqlite, {
+      channel: 'tiktok',
+      shopId: '3001',
+      itemId: 'item_mp2',
+      variantId: 'var_mp2',
+      externalSku: 'SKU_MULTI_ALLOC',
+      title: 'Multi Alloc P2',
+      stockQuantity: 70,
+      stockSource: 'TIKTOK_SELLER_CENTER_REPORTED',
+      changedAt: now,
+      observedAt: now,
+    });
+    seedCatalogState(sqlite, {
+      channel: 'shopee',
+      shopId: '1001',
+      itemId: 'item_cmb1',
+      variantId: 'var_cmb1',
+      externalSku: 'COMBO_BOX_X2',
+      title: 'Combo X2',
+      stockQuantity: 15,
+      stockSource: 'SHOPEE_AVAILABLE',
+      changedAt: now,
+      observedAt: now,
+    });
+    sqlite
+      .prepare(
+        `INSERT INTO inventory_variant_recipe_versions (id, channel, shop_id, item_id, variant_id, version, operation_id, created_by, created_at)
+         VALUES ('rec_cmb', 'shopee', '1001', 'item_cmb1', 'var_cmb1', 1, 'op_cmb_1', 'op1', ?)`
+      )
+      .run(now);
+    sqlite
+      .prepare(
+        `INSERT INTO inventory_active_recipe_versions (channel, shop_id, item_id, variant_id, recipe_version_id)
+         VALUES ('shopee', '1001', 'item_cmb1', 'var_cmb1', 'rec_cmb')`
+      )
+      .run();
+    sqlite
+      .prepare(
+        `INSERT INTO inventory_variant_recipe_components (recipe_version_id, master_sku, quantity)
+         VALUES ('rec_cmb', 'SKU_AVAIL_MATCH', 2)`
+      )
+      .run();
+
+    const svc = new MarketplaceStockSyncService();
+    const pv = await svc.previewMarketplaceStockSync(db, { createMissingSkus: false, nowMs: now });
+
+    // SKU_AVAIL_MATCH: physical 100, reserved 20 -> available 80 == SHOPEE_AVAILABLE 80 -> unchanged (0 physical delta!)
+    assert.equal(pv.unchangedCount, 1);
+    assert.equal(pv.skippedComboVariantsCount, 1);
+    assert.equal(pv.skippedMultiPoolConflictsCount, 1);
+    assert.equal(pv.updates.find((u) => u.sku === 'SKU_AVAIL_MATCH'), undefined);
+
+    const shrink = pv.updates.find((u) => u.sku === 'SKU_AVAIL_SHRINK');
+    assert.ok(shrink);
+    assert.equal(shrink.targetStock, 80); // 60 available + 20 reserved
+    assert.equal(shrink.delta, -20);
+
+    const zeroAvail = pv.updates.find((u) => u.sku === 'SKU_AVAIL_ZERO');
+    assert.ok(zeroAvail);
+    assert.equal(zeroAvail.targetStock, 20); // 0 available + 20 reserved floor
+    assert.equal(zeroAvail.delta, -5);
+
+    const applyRes = await svc.applyMarketplaceStockSync(db, {
+      confirmed: true,
+      previewToken: pv.previewToken,
+      createMissingSkus: false,
+      nowMs: now,
+      operatorId: 'op_p01',
+    });
+    assert.equal(applyRes.updatedCount, 2);
+
+    const matchAfter = sqlite
+      .prepare(`SELECT stock_quantity, reserved_quantity FROM inventory WHERE sku = 'SKU_AVAIL_MATCH'`)
+      .get() as { stock_quantity: number; reserved_quantity: number };
+    assert.equal(matchAfter.stock_quantity, 100);
+    assert.equal(matchAfter.reserved_quantity, 20);
+
+    const shrinkAfter = sqlite
+      .prepare(`SELECT stock_quantity, reserved_quantity FROM inventory WHERE sku = 'SKU_AVAIL_SHRINK'`)
+      .get() as { stock_quantity: number; reserved_quantity: number };
+    assert.equal(shrinkAfter.stock_quantity, 80);
+    assert.equal(shrinkAfter.stock_quantity - shrinkAfter.reserved_quantity, 60);
+  });
+
+  it('TC-SSOT-GPT-P0-2: canonical maxObservationAgeMs/freshWindowMs policy is strict upper bound and future observedAt is rejected fail-closed', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyMigrations(sqlite);
+    const db = createD1(sqlite);
+    const now = Date.now();
+
+    seedShopAndPool(sqlite, { id: 's-p0-2', channel: 'shopee', shopId: '1001', shopName: 'Shopee P0-2', now });
+    sqlite
+      .prepare(
+        `INSERT INTO inventory (id, sku, barcode, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, cost_price, selling_price, updated_at)
+         VALUES ('inv-age', 'SKU_AGE', 'SKU_AGE', 'Aged', 'A-01', 50, 0, 10, 10000, 20000, ?)`
+      )
+      .run(now - 25 * 3600_000);
+
+    // 24h old checkpoint -> beyond default 6h policy
+    seedCatalogState(sqlite, {
+      channel: 'shopee',
+      shopId: '1001',
+      itemId: 'item_a1',
+      variantId: 'var_a1',
+      externalSku: 'SKU_AGE',
+      title: 'Aged SKU',
+      stockQuantity: 30,
+      stockSource: 'SHOPEE_AVAILABLE',
+      changedAt: now - 24 * 3600_000,
+      observedAt: now - 24 * 3600_000,
+    });
+
+    const svc = new MarketplaceStockSyncService();
+    const pvDefault = await svc.previewMarketplaceStockSync(db, { nowMs: now });
+    assert.equal(pvDefault.updatedCount, 0);
+    assert.equal(pvDefault.skippedStaleSnapshotVariantsCount, 1);
+
+    // Client override exceeding canonical 6h upper bound MUST fail closed with 400 INVALID_FRESHNESS_OVERRIDE
+    await assert.rejects(
+      () => svc.previewMarketplaceStockSync(db, { nowMs: now, maxObservationAgeMs: 48 * 3600_000 }),
+      (err: unknown) => err instanceof InventoryLedgerError && err.code === 'INVALID_FRESHNESS_OVERRIDE' && err.httpStatus === 400
+    );
+    await assert.rejects(
+      () => svc.previewMarketplaceStockSync(db, { nowMs: now, freshWindowMs: 2 * 3600_000 }),
+      (err: unknown) => err instanceof InventoryLedgerError && err.code === 'INVALID_FRESHNESS_OVERRIDE' && err.httpStatus === 400
+    );
+
+    // Tightening override IS allowed and excludes 2h-old data
+    sqlite.prepare(`UPDATE inventory_catalog_checkpoints SET updated_at = ? WHERE shop_id = '1001'`).run(now - 2 * 3600_000);
+    const pvTight = await svc.previewMarketplaceStockSync(db, { nowMs: now, maxObservationAgeMs: 3600_000 });
+    assert.equal(pvTight.updatedCount, 0);
+    assert.equal(pvTight.skippedStaleSnapshotVariantsCount, 1);
+
+    // Future checkpoint timestamp (> now + 5m) MUST be excluded fail-closed
+    sqlite.prepare(`UPDATE inventory_catalog_checkpoints SET updated_at = ? WHERE shop_id = '1001'`).run(now + 20 * 60_000);
+    const pvFuture = await svc.previewMarketplaceStockSync(db, { nowMs: now });
+    assert.equal(pvFuture.updatedCount, 0);
+    assert.equal(pvFuture.skippedStaleSnapshotVariantsCount, 1);
+  });
+
+  it('TC-SSOT-GPT-P0-3: missing checkpoint or NULL last_seen_revision is excluded fail-closed, and >500 page receipts do not starve later shops', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyMigrations(sqlite);
+    const db = createD1(sqlite);
+    const now = Date.now();
+
+    seedShopAndPool(sqlite, { id: 's-1', channel: 'shopee', shopId: '1001', shopName: 'Shop 1001', poolId: 'P1', now });
+    seedShopAndPool(sqlite, { id: 's-2', channel: 'lazada', shopId: '2001', shopName: 'Shop 2001', poolId: 'P2', now });
+
+    sqlite
+      .prepare(
+        `INSERT INTO inventory (id, sku, barcode, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, cost_price, selling_price, updated_at)
+         VALUES
+           ('inv-nocp', 'SKU_NO_CP', 'SKU_NO_CP', 'No CP', 'A-01', 100, 0, 10, 10000, 20000, ?),
+           ('inv-nullrev', 'SKU_NULL_REV', 'SKU_NULL_REV', 'Null Rev', 'A-01', 100, 0, 10, 10000, 20000, ?),
+           ('inv-lzd', 'SKU_LZD_501', 'SKU_LZD_501', 'Lazada >500', 'A-01', 100, 0, 10, 10000, 20000, ?)`
+      )
+      .run(now - 60_000, now - 60_000, now - 60_000);
+
+    // 1. Orphaned variant WITHOUT inventory_catalog_checkpoints row for shop 1001
+    sqlite
+      .prepare(
+        `INSERT INTO inventory_catalog_variants (channel, shop_id, item_id, variant_id, content_json, changed_at, last_seen_revision, retired_at)
+         VALUES ('shopee', '1001', 'i_ncp', 'v_ncp', ?, ?, 1, NULL)`
+      )
+      .run(
+        JSON.stringify({
+          externalItemId: 'i_ncp',
+          externalVariantId: 'v_ncp',
+          externalSku: 'SKU_NO_CP',
+          title: 'No CP',
+          stockQuantity: 40,
+          stockSource: 'SHOPEE_AVAILABLE',
+          status: 'NORMAL',
+        }),
+        now
+      );
+
+    // 2. Shop 2001 completed scan revision 3 (after >520 receipts in shop 1001) + NULL last_seen_revision variant
+    const insRec = sqlite.prepare(
+      `INSERT INTO inventory_catalog_page_receipts
+         (channel, shop_id, operation_id, revision, payload_sha256, next_cursor, completed, variant_count, created_at)
+       VALUES (?, ?, ?, ?, ?, NULL, 1, 10, ?)`
+    );
+    const sha64 = 'a'.repeat(64);
+    for (let rev = 1; rev <= 520; rev++) {
+      insRec.run('shopee', '1001', `op_1001_${rev}`, rev, sha64, now - (600 - rev) * 1000);
+    }
+    insRec.run('lazada', '2001', 'op_2001_1', 1, sha64, now - 10_000);
+    insRec.run('lazada', '2001', 'op_2001_2', 2, sha64, now - 5_000);
+    insRec.run('lazada', '2001', 'op_2001_3', 3, sha64, now - 1_000);
+
+    sqlite
+      .prepare(
+        `INSERT INTO inventory_catalog_checkpoints (channel, shop_id, revision, next_cursor, completed, updated_at)
+         VALUES ('lazada', '2001', 3, NULL, 1, ?)`
+      )
+      .run(now - 1_000);
+
+    // Fresh variant from rev=3 on 2001 -> must be included
+    sqlite
+      .prepare(
+        `INSERT INTO inventory_catalog_variants (channel, shop_id, item_id, variant_id, content_json, changed_at, last_seen_revision, retired_at)
+         VALUES ('lazada', '2001', 'i_lzd_ok', 'v_lzd_ok', ?, ?, 3, NULL)`
+      )
+      .run(
+        JSON.stringify({
+          externalItemId: 'i_lzd_ok',
+          externalVariantId: 'v_lzd_ok',
+          externalSku: 'SKU_LZD_501',
+          title: 'LZD Fresh',
+          stockQuantity: 55,
+          stockSource: 'LAZADA_REPORTED',
+          status: 'active',
+        }),
+        now
+      );
+
+    // Legacy NULL last_seen_revision variant on 2001 -> must NOT pass through!
+    sqlite
+      .prepare(
+        `INSERT INTO inventory_catalog_variants (channel, shop_id, item_id, variant_id, content_json, changed_at, last_seen_revision, retired_at)
+         VALUES ('lazada', '2001', 'i_lzd_null', 'v_lzd_null', ?, ?, NULL, NULL)`
+      )
+      .run(
+        JSON.stringify({
+          externalItemId: 'i_lzd_null',
+          externalVariantId: 'v_lzd_null',
+          externalSku: 'SKU_NULL_REV',
+          title: 'Null Rev',
+          stockQuantity: 10,
+          stockSource: 'LAZADA_REPORTED',
+          status: 'active',
+        }),
+        now
+      );
+
+    const skuMapping = new SkuMappingService();
+    const windows = await skuMapping.getLatestCompletedCatalogScanWindows(db);
+    assert.equal(windows.get('lazada\u00002001')?.scanStartRevision, 3, 'Shop 2001 must not be starved by >500 receipts on shop 1001');
+
+    const svc = new MarketplaceStockSyncService({ skuMappingService: skuMapping });
+    const pv = await svc.previewMarketplaceStockSync(db, { nowMs: now });
+    assert.equal(pv.skippedIncompleteSnapshotVariantsCount, 1); // SKU_NO_CP missing checkpoint
+    assert.equal(pv.skippedStaleVariantsCount, 1); // SKU_NULL_REV NULL revision
+    assert.equal(pv.updatedCount, 1);
+    assert.equal(pv.updates[0].sku, 'SKU_LZD_501');
+    assert.equal(pv.updates[0].targetStock, 55);
+  });
+
+  it('TC-SSOT-GPT-P1-2/3/4: malformed persisted policy blocks apply, post-commit recipe activation failure surfaces explicitly, and verified zero cost is distinct from unknown across preview & finance', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyMigrations(sqlite);
+    const db = createD1(sqlite);
+    const now = Date.now();
+
+    seedShopAndPool(sqlite, { id: 's-p1', channel: 'shopee', shopId: '1001', shopName: 'Shop P1', now });
+    sqlite
+      .prepare(
+        `INSERT INTO inventory (id, sku, barcode, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, cost_price, selling_price, updated_at)
+         VALUES ('inv-v0', 'SKU_VERIFIED_ZERO', 'SKU_VERIFIED_ZERO', 'Verified 0', 'A-01', 10, 0, 5, 1000, 20000, ?)`
+      )
+      .run(now - 60_000);
+    sqlite
+      .prepare(
+        `INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at)
+         VALUES ('ord_v0', '1001', 'ORD_V0_1', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 20000, 'VND', ?, ?)`
+      )
+      .run(now, now);
+    sqlite
+      .prepare(
+        `INSERT INTO order_items (id, order_id, order_sn, sku, item_name, quantity, price, created_at)
+         VALUES ('oi_v0', 'ord_v0', 'ORD_V0_1', 'SKU_VERIFIED_ZERO', 'Verified 0', 1, 20000, ?)`
+      )
+      .run(now);
+
+    // Verify P1-4: explicit 0 cost update marks VERIFIED_ZERO, whereas uninitialized 0 cost SKU stays UNKNOWN
+    const ledger = new InventoryLedgerService();
+    const analyticsSvc = new AnalyticsService(undefined, ledger);
+    await analyticsSvc.batchUpdateSkuCostPrices(
+      db,
+      [{ sku: 'SKU_VERIFIED_ZERO', costPrice: 0 }],
+      'admin_p1_4'
+    );
+
+    const missingAfterVerifiedZero = await analyticsSvc.getMissingCogsSkus(db, { scopeShopIds: null, preset: '30d', now });
+    assert.equal(missingAfterVerifiedZero.summary.missingCostSkusCount, 0);
+
+    seedCatalogState(sqlite, {
+      channel: 'shopee',
+      shopId: '1001',
+      itemId: 'i_v0',
+      variantId: 'v_v0',
+      externalSku: 'SKU_VERIFIED_ZERO',
+      title: 'Verified 0',
+      stockQuantity: 15,
+      stockSource: 'SHOPEE_AVAILABLE',
+      changedAt: now,
+      observedAt: now,
+    });
+    seedCatalogState(sqlite, {
+      channel: 'shopee',
+      shopId: '1001',
+      itemId: 'i_newu',
+      variantId: 'v_newu',
+      externalSku: 'SKU_NEW_UNK',
+      title: 'New Unknown Cost',
+      stockQuantity: 12,
+      stockSource: 'SHOPEE_AVAILABLE',
+      changedAt: now,
+      observedAt: now,
+    });
+
+    // Malformed persisted policy -> preview exposes defaultsPolicyInvalid + warning; apply rejects 409 fail-closed
+    sqlite
+      .prepare(`INSERT INTO system_auth_settings (key, value, updated_at) VALUES (?, '{invalid-json', ?)`)
+      .run(INVENTORY_DEFAULTS_POLICY_SETTINGS_KEY, now);
+
+    const syncSvc = new MarketplaceStockSyncService({ ledgerService: ledger });
+    const badPv = await syncSvc.previewMarketplaceStockSync(db, { nowMs: now });
+    assert.equal((badPv as any).defaultsPolicyInvalid, true);
+    assert.ok((badPv as any).defaultsPolicyWarning);
+    assert.equal(badPv.updates.find((u) => u.sku === 'SKU_VERIFIED_ZERO')?.costStatus, 'VERIFIED_ZERO');
+    assert.equal(badPv.creates.find((c) => c.sku === 'SKU_NEW_UNK')?.costStatus, 'UNKNOWN');
+
+    await assert.rejects(
+      () =>
+        syncSvc.applyMarketplaceStockSync(db, {
+          confirmed: true,
+          previewToken: badPv.previewToken,
+          nowMs: now,
+          operatorId: 'op_p1',
+        }),
+      (err: unknown) => err instanceof InventoryLedgerError && err.code === 'INVALID_INVENTORY_POLICY' && err.httpStatus === 409
+    );
+
+    // Clear bad policy -> test P1-3 partial recipe activation failure surfacing
+    sqlite.prepare(`DELETE FROM system_auth_settings WHERE key = ?`).run(INVENTORY_DEFAULTS_POLICY_SETTINGS_KEY);
+    const cleanPv = await syncSvc.previewMarketplaceStockSync(db, { nowMs: now });
+    const failingMappingSvc = {
+      async getLatestCompletedCatalogScanWindows(d: any) {
+        return new SkuMappingService().getLatestCompletedCatalogScanWindows(d);
+      },
+      async autoActivateExactCatalogMappings() {
+        throw new Error('RECIPE_ACTIVATION_IO_FAIL');
+      },
+    } as any;
+
+    const partialRes = (await syncSvc.applyMarketplaceStockSync(db, {
+      confirmed: true,
+      previewToken: cleanPv.previewToken,
+      nowMs: now,
+      operatorId: 'op_p1',
+      skuMappingService: failingMappingSvc,
+    })) as any;
+
+    assert.equal(partialRes.createdCount, 1);
+    assert.equal(partialRes.partialFailure, true);
+    assert.equal(partialRes.partialStatus, 'COMMITTED_RECIPE_ACTIVATION_PARTIAL_FAILURE');
+    assert.equal(partialRes.recipeActivationFailures.length, 1);
+  });
 });
