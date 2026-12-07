@@ -2206,7 +2206,7 @@ export class InventoryLedgerService {
       }
 
       const createInvStmt = db.prepare(`
-        INSERT OR IGNORE INTO inventory (
+        INSERT INTO inventory (
           id, sku, barcode, product_name, shelf_location,
           stock_quantity, reserved_quantity, min_stock_alert,
           cost_price, selling_price, updated_at
@@ -2233,7 +2233,7 @@ export class InventoryLedgerService {
         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         WHERE EXISTS (
           SELECT 1 FROM inventory i
-          WHERE i.sku = ? AND i.id = ? AND i.updated_at = ?
+          WHERE i.sku = ? AND i.id = ? AND i.cost_price = ? AND i.updated_at = ?
         )
       `).bind(
         prodId,
@@ -2250,6 +2250,7 @@ export class InventoryLedgerService {
         now,
         cleanSku,
         invId,
+        input.costPrice ?? 0,
         now
       );
 
@@ -2261,7 +2262,8 @@ export class InventoryLedgerService {
           upsertCostStatus,
           now,
           invId,
-          now
+          now,
+          input.costPrice ?? 0
         );
         if (provStmt) createStmts.push(provStmt);
       }
@@ -2274,6 +2276,10 @@ export class InventoryLedgerService {
         }
       } catch (err: unknown) {
         if (err instanceof InventoryLedgerError) throw err;
+        const errMsg = `${(err as any)?.message ?? ''} ${(err as any)?.cause?.message ?? ''}`;
+        if (/UNIQUE constraint failed|SQLITE_CONSTRAINT/i.test(errMsg)) {
+          throw new InventoryLedgerError('SKU_ALREADY_EXISTS', 409, `SKU ${cleanSku} already exists in physical inventory.`);
+        }
         if (isMissingTableError(err)) {
           throw new InventoryLedgerError(
             'MIGRATION_0009_REQUIRED',

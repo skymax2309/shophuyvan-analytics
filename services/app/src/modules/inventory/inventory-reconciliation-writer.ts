@@ -385,7 +385,13 @@ export async function executeBatchSkuCostUpdate(
   >();
   let pendingItems = [...normalized];
   let firstPass = true;
-  const MAX_CAS_ATTEMPTS = 5;
+  const MAX_CAS_ATTEMPTS = 8;
+  let lastCasStamp = 0;
+  const nextCasStamp = (prevUpdatedAt: number): number => {
+    const next = Math.max(Date.now(), prevUpdatedAt + 1, lastCasStamp + 1);
+    lastCasStamp = next;
+    return next;
+  };
 
   for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS && pendingItems.length > 0; attempt++) {
     const existingRows =
@@ -427,7 +433,7 @@ export async function executeBatchSkuCostUpdate(
         if (firstPass) skippedNotInInventory.push(item.rawSku);
         continue;
       }
-      const nextUpdatedAt = Math.max(baseNow, match.previousUpdatedAt + 1);
+      const nextUpdatedAt = nextCasStamp(match.previousUpdatedAt);
       attemptUpdates.push({
         normSku: item.normSku,
         id: match.id,
@@ -462,9 +468,9 @@ export async function executeBatchSkuCostUpdate(
             .prepare(
               `UPDATE inventory_products SET cost_price = ?, updated_at = ?
                WHERE UPPER(TRIM(sku)) = ?
-                 AND EXISTS (SELECT 1 FROM inventory i WHERE i.id = ? AND i.updated_at = ?)`
+                 AND EXISTS (SELECT 1 FROM inventory i WHERE i.id = ? AND i.cost_price = ? AND i.updated_at = ?)`
             )
-            .bind(u.costPrice, u.updatedAt, u.sku.toUpperCase(), u.id, u.updatedAt)
+            .bind(u.costPrice, u.updatedAt, u.sku.toUpperCase(), u.id, u.costPrice, u.updatedAt)
         );
       }
       if (hasSettings) {
@@ -474,7 +480,8 @@ export async function executeBatchSkuCostUpdate(
           u.costPrice === 0 ? 'VERIFIED_ZERO' : 'CONFIGURED',
           u.updatedAt,
           u.id,
-          u.updatedAt
+          u.updatedAt,
+          u.costPrice
         );
         if (provStmt) stmts.push(provStmt);
       }

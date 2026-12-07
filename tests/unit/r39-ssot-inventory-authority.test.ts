@@ -1740,4 +1740,117 @@ describe('R39 SSOT P0: Inventory Authority, Catalog Observation Semantics & Poli
     assert.equal((uLzdGrs as any)?.observationBasis, 'MARKETPLACE_REPORTED_OBSERVATION');
     assert.equal(uTtkFlr?.targetStock, 5, 'TIKTOK GROSS (3 < reserved 5) clamps to reserved floor 5 without adding +5');
   });
+
+  it('TC-SSOT-GPT2-05: same-millisecond multi-way concurrent batchUpdateSkuCostPrices leaves zero torn state across inventory, inventory_products, and provenance', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyMigrations(sqlite);
+    const rawDb = createD1(sqlite);
+    let batchChain: Promise<unknown> = Promise.resolve();
+    const db = {
+      prepare: (sql: string) => rawDb.prepare(sql),
+      batch: (stmts: any[]) => {
+        const next = batchChain.then(() => rawDb.batch(stmts));
+        batchChain = next.catch(() => {});
+        return next;
+      },
+    } as any;
+    const ledger = new InventoryLedgerService();
+    const analyticsSvc = new AnalyticsService(undefined, ledger);
+    const pinnedNow = 1_765_100_000_000;
+
+    sqlite
+      .prepare(
+        `INSERT INTO inventory (id, sku, barcode, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, cost_price, selling_price, updated_at)
+         VALUES ('inv-same-ms', 'SKU_SAME_MS', 'SKU_SAME_MS', 'Same MS Race', 'A-01', 10, 0, 5, 10000, 50000, ?)`
+      )
+      .run(pinnedNow - 1000);
+    sqlite
+      .prepare(
+        `INSERT INTO inventory_products (id, sku, status, unit_price, cost_price, lead_time_days, safety_buffer, updated_at)
+         VALUES ('prod-same-ms', 'SKU_SAME_MS', 'ACTIVE', 50000, 10000, 7, 5, ?)`
+      )
+      .run(pinnedNow - 1000);
+
+    const origDateNow = Date.now;
+    Date.now = () => pinnedNow;
+    let settled: PromiseSettledResult<any>[] = [];
+    try {
+      const prices = [25000, 35000, 45000, 55000, 65000, 0];
+      settled = await Promise.allSettled(
+        prices.map((cp, idx) => analyticsSvc.batchUpdateSkuCostPrices(db, [{ sku: 'SKU_SAME_MS', costPrice: cp }], `op_${idx}`))
+      );
+    } finally {
+      Date.now = origDateNow;
+    }
+
+    assert.equal(
+      settled.some((s) => s.status === 'fulfilled'),
+      true,
+      'At least one concurrent same-ms cost update must succeed'
+    );
+    const finalInv = sqlite
+      .prepare(`SELECT cost_price FROM inventory WHERE sku = 'SKU_SAME_MS'`)
+      .get() as { cost_price: number };
+    const finalProd = sqlite
+      .prepare(`SELECT cost_price FROM inventory_products WHERE sku = 'SKU_SAME_MS'`)
+      .get() as { cost_price: number };
+    const verifiedSet = await loadVerifiedZeroCostSkus(db);
+    const finalStatus = resolveSkuCostStatus(finalInv.cost_price, 'SKU_SAME_MS', verifiedSet);
+
+    assert.equal(finalInv.cost_price, finalProd.cost_price, 'inventory and inventory_products cost_price must never diverge');
+    assert.equal(
+      finalStatus,
+      finalInv.cost_price === 0 ? 'VERIFIED_ZERO' : 'CONFIGURED',
+      'Cost provenance must match winning inventory.cost_price without torn overwrite'
+    );
+  });
+
+  it('TC-SSOT-GPT2-06: same-millisecond concurrent upsertProduct(createOnly: true) duplicate 409 never clobbers winner cost provenance', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyMigrations(sqlite);
+    const rawDb = createD1(sqlite);
+    let batchChain: Promise<unknown> = Promise.resolve();
+    const db = {
+      prepare: (sql: string) => rawDb.prepare(sql),
+      batch: (stmts: any[]) => {
+        const next = batchChain.then(() => rawDb.batch(stmts));
+        batchChain = next.catch(() => {});
+        return next;
+      },
+    } as any;
+    const ledger = new InventoryLedgerService();
+    const pinnedNow = 1_765_100_005_000;
+
+    const origDateNow = Date.now;
+    Date.now = () => pinnedNow;
+    let res: PromiseSettledResult<any>[] = [];
+    try {
+      res = await Promise.allSettled([
+        ledger.upsertProduct(db, {
+          sku: 'RACE_CREATE',
+          productName: 'Zero Cost Winner',
+          costPrice: 0,
+          sellingPrice: 20000,
+          stockQuantity: 5,
+          createOnly: true,
+        }),
+        ledger.upsertProduct(db, {
+          sku: 'RACE_CREATE',
+          productName: 'Omitted Cost Loser',
+          sellingPrice: 20000,
+          stockQuantity: 5,
+          createOnly: true,
+        }),
+      ]);
+    } finally {
+      Date.now = origDateNow;
+    }
+
+    assert.equal(res[0].status, 'fulfilled', 'First createOnly with costPrice=0 must win');
+    assert.equal(res[1].status, 'rejected', 'Concurrent duplicate createOnly must reject 409');
+    assert.equal((res[1] as PromiseRejectedResult).reason?.httpStatus, 409);
+
+    const verifiedSet = await loadVerifiedZeroCostSkus(db);
+    assert.equal(verifiedSet.has('RACE_CREATE'), true, 'Losing 409 createOnly must NEVER overwrite winner VERIFIED_ZERO provenance');
+  });
 });

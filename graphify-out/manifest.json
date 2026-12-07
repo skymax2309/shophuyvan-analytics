@@ -1584,10 +1584,10 @@
     "semantic_hash": "65b4858a6434f4fc34a40a2bb43270e4"
   },
   "services/app/src/modules/inventory/inventory-ledger.service.ts": {
-    "mtime": 1796647044.213788,
-    "seen": 1796647490.5311646,
-    "ast_hash": "da02a29c58ae587af0392ef08a2d3b13",
-    "semantic_hash": "da02a29c58ae587af0392ef08a2d3b13"
+    "mtime": 1796648445.3076737,
+    "seen": 1796648617.8113072,
+    "ast_hash": "0e7d9427a3e05fa774f42acff7e90127",
+    "semantic_hash": "0e7d9427a3e05fa774f42acff7e90127"
   },
   "services/app/src/modules/inventory/inventory-pool.service.ts": {
     "mtime": 1796221465.3724442,
@@ -2502,22 +2502,22 @@
     "semantic_hash": "210e34ff19d3b11035d17cfc63436ebf"
   },
   "services/app/src/modules/inventory/inventory-defaults.config.ts": {
-    "mtime": 1796646946.8091607,
-    "seen": 1796647490.5311596,
-    "ast_hash": "86ba9f707a5352b6d5774baf9827d8b4",
-    "semantic_hash": "86ba9f707a5352b6d5774baf9827d8b4"
+    "mtime": 1796648443.480778,
+    "seen": 1796648617.8113012,
+    "ast_hash": "aba4d520a591ed1a22eb0653209ca94c",
+    "semantic_hash": "aba4d520a591ed1a22eb0653209ca94c"
   },
   "services/app/src/modules/inventory/inventory-reconciliation-writer.ts": {
-    "mtime": 1796646981.739382,
-    "seen": 1796647490.5317693,
-    "ast_hash": "5c34203ce4e982ca3ccbb1532d3fdc7e",
-    "semantic_hash": "5c34203ce4e982ca3ccbb1532d3fdc7e"
+    "mtime": 1796648444.8674464,
+    "seen": 1796648617.8118942,
+    "ast_hash": "a309d073b5b7921808c2a3186b28dd6d",
+    "semantic_hash": "a309d073b5b7921808c2a3186b28dd6d"
   },
   "tests/unit/r39-ssot-inventory-authority.test.ts": {
-    "mtime": 1796647304.9189606,
-    "seen": 1796647490.6080153,
-    "ast_hash": "76ba3cdf093404a1ca1c186bfdefe92d",
-    "semantic_hash": "76ba3cdf093404a1ca1c186bfdefe92d"
+    "mtime": 1796648424.7052114,
+    "seen": 1796648617.891801,
+    "ast_hash": "8711f591050e14dae4dcd018f39106be",
+    "semantic_hash": "8711f591050e14dae4dcd018f39106be"
   },
   "governance/work-scopes/SHV-R39-SSOT-P1-CROSS-DOMAIN-BRIDGE-20261207.json": {
     "mtime": 1796624585.9381058,
@@ -2560,5 +2560,11 @@
     "seen": 1796647490.4852216,
     "ast_hash": "ab2fee41a504486f6a263c7fa6280105",
     "semantic_hash": "ab2fee41a504486f6a263c7fa6280105"
+  },
+  "governance/work-scopes/SHV-R39-SSOT-CAS-REVIEW-FIX-20261207.json": {
+    "mtime": 1796648376.0415676,
+    "seen": 1796648617.7633305,
+    "ast_hash": "c8f323119ee0ab110c8f34966106754e",
+    "semantic_hash": "c8f323119ee0ab110c8f34966106754e"
   }
 }

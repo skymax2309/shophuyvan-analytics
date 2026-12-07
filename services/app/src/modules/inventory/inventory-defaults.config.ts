@@ -382,12 +382,14 @@ export function buildConditionalCostProvenanceUpsertStatement(
   costStatus: 'VERIFIED_ZERO' | 'CONFIGURED' | 'UNKNOWN',
   nowMs: number,
   invId: string,
-  invUpdatedAt: number
+  invUpdatedAt: number,
+  expectedCostPrice: number
 ): D1PreparedStatement | null {
   const key = costProvenanceKey(sku);
   const cleanSku = String(sku || '').trim();
   if (!key || !cleanSku || !db || typeof db.prepare !== 'function') return null;
   const stamp = Math.max(0, Math.round(nowMs));
+  const cleanCost = Math.max(0, Math.round(expectedCostPrice));
   return db
     .prepare(
       `INSERT INTO system_auth_settings (key, value, updated_at)
@@ -395,7 +397,7 @@ export function buildConditionalCostProvenanceUpsertStatement(
        FROM (SELECT 1)
        WHERE EXISTS (
          SELECT 1 FROM inventory i
-         WHERE i.sku = ? AND i.id = ? AND i.updated_at = ?
+         WHERE i.sku = ? AND i.id = ? AND i.cost_price = ? AND i.updated_at = ?
        )
        ON CONFLICT(key) DO UPDATE SET
          value = json_object(
@@ -411,7 +413,7 @@ export function buildConditionalCostProvenanceUpsertStatement(
          ),
          updated_at = excluded.updated_at`
     )
-    .bind(key, costStatus, stamp, stamp, cleanSku, invId, invUpdatedAt, costStatus);
+    .bind(key, costStatus, stamp, stamp, cleanSku, invId, cleanCost, invUpdatedAt, costStatus);
 }
 
 /** Persists canonical per-SKU cost provenance with bounded CAS retries so concurrent updates never clobber sibling SKUs. */
