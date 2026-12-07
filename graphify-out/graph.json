@@ -18888,7 +18888,7 @@
       "file_type": "code",
       "norm_label": "executesummarizeobservedperiod()",
       "source_file": "services/app/src/modules/inventory/inventory-reconciliation-writer.ts",
-      "source_location": "L564"
+      "source_location": "L563"
     },
     {
       "id": "services_app_src_modules_inventory_inventory_reconciliation_writer_hasinventoryproductstable",
@@ -99058,7 +99058,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/inventory/inventory-reconciliation-writer.ts",
-      "source_location": "L477",
+      "source_location": "L476",
       "weight": 1.0
     },
     {
@@ -179591,7 +179591,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-reconciliation-writer.ts",
-      "source_location": "L564",
+      "source_location": "L563",
       "weight": 1.0
     },
     {
@@ -202979,5 +202979,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "d66507682eb2dc373bcc06e73aab529cb2e4611a"
+  "built_at_commit": "d168bda285287287360ca1f11538d460b156821a"
 }

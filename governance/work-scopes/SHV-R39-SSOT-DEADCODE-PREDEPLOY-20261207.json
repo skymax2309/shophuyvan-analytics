@@ -1,0 +1,18 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-R39-SSOT-DEADCODE-PREDEPLOY-20261207",
+  "repo": "analytics",
+  "owner": "AGY",
+  "lane": "r39-ssot-deadcode-predeploy",
+  "status": "ACTIVE",
+  "baseCommit": "d168bda285287287360ca1f11538d460b156821a",
+  "paths": [
+    "governance/work-scopes/SHV-R39-SSOT-DEADCODE-PREDEPLOY-20261207.json",
+    "services/app/src/modules/inventory/inventory-reconciliation-writer.ts",
+    "graphify-out/graph.json",
+    "graphify-out/manifest.json"
+  ],
+  "graphTargets": [
+    "services/app/src/modules/inventory/inventory-reconciliation-writer.ts"
+  ]
+}

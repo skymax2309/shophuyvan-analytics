@@ -2508,10 +2508,10 @@
     "semantic_hash": "aba4d520a591ed1a22eb0653209ca94c"
   },
   "services/app/src/modules/inventory/inventory-reconciliation-writer.ts": {
-    "mtime": 1796648444.8674464,
-    "seen": 1796648617.8118942,
-    "ast_hash": "a309d073b5b7921808c2a3186b28dd6d",
-    "semantic_hash": "a309d073b5b7921808c2a3186b28dd6d"
+    "mtime": 1796660606.2473083,
+    "seen": 1796660760.0595038,
+    "ast_hash": "d57d01b58039285b2f27eefea4a36886",
+    "semantic_hash": "d57d01b58039285b2f27eefea4a36886"
   },
   "tests/unit/r39-ssot-inventory-authority.test.ts": {
     "mtime": 1796648424.7052114,
@@ -2566,5 +2566,11 @@
     "seen": 1796648617.7633305,
     "ast_hash": "c8f323119ee0ab110c8f34966106754e",
     "semantic_hash": "c8f323119ee0ab110c8f34966106754e"
+  },
+  "governance/work-scopes/SHV-R39-SSOT-DEADCODE-PREDEPLOY-20261207.json": {
+    "mtime": 1796660541.5005062,
+    "seen": 1796660760.0231643,
+    "ast_hash": "2763590a14a09805e9b6e19752f8994c",
+    "semantic_hash": "2763590a14a09805e9b6e19752f8994c"
   }
 }

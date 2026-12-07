@@ -417,7 +417,6 @@ export async function executeBatchSkuCostUpdate(
       }
     }
 
-    const baseNow = Date.now();
     const attemptUpdates: Array<{
       normSku: string;
       id: string;
