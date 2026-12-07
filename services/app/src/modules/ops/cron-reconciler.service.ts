@@ -22,6 +22,8 @@ import type { OrderLogisticsTimelineService } from '../orders/order-logistics-ti
 import { sanitizeTrackingNumber } from '../orders/order-metadata.util.ts';
 import { OrderReturnsService, classifyReturnType } from '../orders/order-returns.service.ts';
 import { TikTokRemoteQueueService } from '../channels/tiktok/tiktok-remote-queue.service.ts';
+import { SkuMappingService } from '../inventory/sku-mapping.service.ts';
+import { MarketplaceStockSyncService } from '../inventory/marketplace-stock-sync.service.ts';
 
 export interface ShopReconcileOutcome {
   readonly channel: string;
@@ -72,6 +74,7 @@ const DEFAULT_TIMELINE_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_TIMELINE_LIMIT_PER_SHOP = 3;
 const DEFAULT_MAX_TIMELINES_PER_CYCLE = 8;
 const MAX_CRON_ESTIMATED_SUBREQUESTS = 36;
+const DEFAULT_CATALOG_STALE_MS = 6 * 60 * 60 * 1000; // 6 hours catalog refresh cadence
 
 export type MappedReturnLedgerStatus =
   | 'RETURN_REQUESTED'
@@ -125,12 +128,16 @@ export function mapReturnStatusToLedgerStatus(
 export class CronReconcilerService {
   private readonly webhookService: WebhookIngestionService;
   private readonly returnsService: OrderReturnsService;
+  private readonly skuMappingService: SkuMappingService;
+  private readonly marketplaceStockSyncService: MarketplaceStockSyncService;
   private static readonly SINGLE_FLIGHT_MAX_AGE_MS = 15_000;
   private activeCyclePromise: { readonly promise: Promise<CronReconciliationReport>; readonly createdAt: number } | null = null;
 
   constructor(webhookService?: WebhookIngestionService, returnsService?: OrderReturnsService) {
     this.webhookService = webhookService ?? new WebhookIngestionService();
     this.returnsService = returnsService ?? new OrderReturnsService();
+    this.skuMappingService = new SkuMappingService();
+    this.marketplaceStockSyncService = new MarketplaceStockSyncService();
   }
 
   /**
@@ -257,6 +264,7 @@ export class CronReconcilerService {
     let totalReturnsEventsEmitted = 0;
     let estimatedSubrequests = 0;
     let subrequestBudgetExhausted = false;
+    let anyCatalogChanged = false;
     let errorCount = 0;
     const timelineLimitPerShop = Math.min(
       25,
@@ -346,6 +354,29 @@ export class CronReconcilerService {
                     });
                   } catch (qErr: any) {
                     if (String(qErr?.code || '') !== 'COMMAND_ALREADY_ACTIVE') throw qErr;
+                  }
+                  const catCp = await this.skuMappingService
+                    .getCatalogCheckpoint(params.db, { channel: 'tiktok', shopId: shop.shop_id })
+                    .catch(() => null);
+                  const catStale =
+                    Boolean(catCp && (catCp.revision > 0 || catCp.updatedAt !== null)) &&
+                    (!catCp!.completed || !catCp!.updatedAt || Date.now() - catCp!.updatedAt >= DEFAULT_CATALOG_STALE_MS);
+                  if (catStale) {
+                    try {
+                      await tiktokQueue.enqueueCommand(params.db, {
+                        shopId: shop.shop_id,
+                        type: 'SYNC_CATALOG',
+                        restart: Boolean(catCp!.completed),
+                        maxPages: 10,
+                        requestedBy: 'cron-reconciler',
+                        requestedFrom: 'cron-reconciler',
+                        now: Date.now(),
+                      });
+                    } catch (catErr: any) {
+                      if (String(catErr?.code || '') !== 'COMMAND_ALREADY_ACTIVE') {
+                        // Non-fatal: catalog enqueue failure must not block return sync
+                      }
+                    }
                   }
                 }
               } catch {
@@ -865,6 +896,74 @@ export class CronReconcilerService {
           }
         }
 
+        // 5. Bounded marketplace catalog & stock refresh (only when stale >= 6h or mid-scan, within subrequest budget)
+        if (
+          !cronDeferral.skipAll &&
+          cronDeferral.deferred.length === 0 &&
+          !subrequestBudgetExhausted &&
+          shop.sync_orders === 1 &&
+          (financeChannel === 'shopee' || financeChannel === 'lazada') &&
+          (shop.environment || 'live').toLowerCase() !== 'test'
+        ) {
+          try {
+            const catConnector = params.registry.resolve(shop.channel);
+            if (catConnector && typeof catConnector.fetchProducts === 'function') {
+              const catCost = financeChannel === 'shopee' ? 12 : 2;
+              const maxPagesThisCycle = financeChannel === 'lazada' ? 2 : 1;
+              if (estimatedSubrequests + catCost <= MAX_CRON_ESTIMATED_SUBREQUESTS) {
+                let cp = await this.skuMappingService.getCatalogCheckpoint(params.db, {
+                  channel: financeChannel,
+                  shopId: shop.shop_id,
+                });
+                const needsRefresh =
+                  !cp.completed || !cp.updatedAt || Date.now() - cp.updatedAt >= DEFAULT_CATALOG_STALE_MS;
+                if (needsRefresh) {
+                  for (let catPageIdx = 0; catPageIdx < maxPagesThisCycle; catPageIdx++) {
+                    if (estimatedSubrequests + catCost > MAX_CRON_ESTIMATED_SUBREQUESTS) break;
+                    const cursor = cp.completed ? null : cp.nextCursor;
+                    const catPage = await catConnector.fetchProducts(authCtx, cursor ?? undefined);
+                    estimatedSubrequests += catCost;
+                    const saved = await this.skuMappingService.saveCatalogPage(params.db, catPage, {
+                      operationId: `catalog-page:${cp.revision + 1}`,
+                      expectedRevision: cp.revision,
+                      cursor,
+                    });
+                    if (saved.changedCount > 0) anyCatalogChanged = true;
+                    if (catPage.products.length > 0) {
+                      try {
+                        await this.skuMappingService.autoActivateCatalogPageMappings(
+                          params.db,
+                          financeChannel,
+                          shop.shop_id,
+                          catPage.products,
+                          'cron-reconciler'
+                        );
+                      } catch {
+                        // Non-fatal
+                      }
+                    }
+                    cp = {
+                      channel: financeChannel,
+                      shopId: shop.shop_id,
+                      revision: saved.revision,
+                      nextCursor: saved.nextCursor,
+                      completed: saved.completed,
+                      updatedAt: Date.now(),
+                    };
+                    if (saved.completed) break;
+                  }
+                }
+              }
+            }
+          } catch (catErr: any) {
+            const catErrMsg = String(catErr?.message || '');
+            if (/too many subrequests/i.test(catErrMsg)) {
+              subrequestBudgetExhausted = true;
+            }
+            // Non-fatal: catalog refresh failure must not fail primary order/return cycle
+          }
+        }
+
         outcomes.push({
           channel: shop.channel,
           shopId: shop.shop_id,
@@ -916,6 +1015,14 @@ export class CronReconcilerService {
           status: 'ERROR',
           error: errMsg,
         });
+      }
+    }
+
+    if (!cronDeferral.skipAll && cronDeferral.deferred.length === 0 && anyCatalogChanged) {
+      try {
+        await this.marketplaceStockSyncService.syncExistingMatchedSkusQuietly(params.db, 'cron-reconciler');
+      } catch {
+        // Non-fatal: order cycle audit continues regardless of stock mirror outcome
       }
     }
 

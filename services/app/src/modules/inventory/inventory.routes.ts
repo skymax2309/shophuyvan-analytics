@@ -29,6 +29,8 @@ import type { InventoryLedgerService, ProductStatusTab } from './inventory-ledge
 import { InventoryService } from './inventory.service.ts';
 import { InventoryPoolService, type PoolActivationPolicy } from './inventory-pool.service.ts';
 import { RecipeValidationError, SkuMappingService } from './sku-mapping.service.ts';
+import { MarketplaceStockSyncService } from './marketplace-stock-sync.service.ts';
+import { TikTokRemoteQueueService } from '../channels/tiktok/tiktok-remote-queue.service.ts';
 
 export type InventoryRouteVariables = { staffClaims?: StaffJwtClaims };
 type InventoryContext = Context<{ Bindings: CloudflareEnv; Variables: InventoryRouteVariables }>;
@@ -106,6 +108,7 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
   const routes = new Hono<{ Bindings: CloudflareEnv; Variables: InventoryRouteVariables }>();
   const skuMappingService = deps.skuMappingService ?? new SkuMappingService();
   const inventoryService = deps.inventoryService ?? new InventoryService(skuMappingService);
+  const marketplaceStockSyncService = new MarketplaceStockSyncService();
 
   // ==============================================================================
   // Products Endpoints
@@ -918,6 +921,368 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
       const registry = deps.connectorRegistry ?? ({} as any);
       const result = await inventoryService.syncChannels(db, registry, body);
 
+      return c.json(createSuccessResponse(result));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // ==============================================================================
+  // Slice R7: Marketplace Catalog -> Core Physical Stock Baseline Sync
+  // ==============================================================================
+
+  routes.post('/marketplace-stock/refresh-catalog', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      deps.enforceRbac(c, { allowedRoles: ADMIN_ROLES });
+      const db = getDb(c);
+      await marketplaceStockSyncService.assertMarketplacePullAllowed(db);
+
+      const body = ((await c.req.json().catch(() => ({}))) || {}) as Record<string, unknown>;
+      const filterChannel = typeof body.channel === 'string' && body.channel.trim() ? body.channel.trim().toLowerCase() : null;
+      const filterShopId = typeof body.shopId === 'string' && body.shopId.trim() ? body.shopId.trim() : null;
+      const serverNow = Date.now();
+      const parsedMin = Number(body.minUpdatedAt);
+      const minUpdatedAt = Number.isFinite(parsedMin) && parsedMin > 0 ? Math.min(Math.trunc(parsedMin), serverNow) : serverNow;
+      const parsedBudget = Number(body.maxSubrequests);
+      const maxSubrequests = Number.isFinite(parsedBudget) ? Math.min(30, Math.max(8, Math.trunc(parsedBudget))) : 24;
+
+      const shops =
+        (
+          await db
+            .prepare(
+              `SELECT shop_id, shop_name, channel, auth_status, environment, access_token, refresh_token
+               FROM shops
+               WHERE COALESCE(auth_status, 'ACTIVE') = 'ACTIVE'
+                 AND LOWER(COALESCE(environment, 'live')) <> 'test'
+               ORDER BY channel, shop_id`
+            )
+            .all<{
+              shop_id: string;
+              shop_name: string | null;
+              channel: string;
+              auth_status: string | null;
+              environment: string | null;
+              access_token: string | null;
+              refresh_token: string | null;
+            }>()
+        ).results ?? [];
+
+      const shopOutcomes: Array<{
+        channel: string;
+        shopId: string;
+        shopName: string;
+        status: 'FRESH' | 'PARTIAL' | 'COMPLETED' | 'QUEUED_BRIDGE' | 'BRIDGE_OFFLINE' | 'UNSUPPORTED' | 'ERROR';
+        completed: boolean;
+        pagesFetched: number;
+        variantsSaved: number;
+        updatedAt: number | null;
+        error?: string;
+      }> = [];
+
+      let subrequestsUsed = 0;
+      let hasMore = false;
+      let totalPagesFetched = 0;
+      let totalVariantsSaved = 0;
+      const tiktokQueue = new TikTokRemoteQueueService();
+
+      for (const shop of shops) {
+        const ch = String(shop.channel || '').trim().toLowerCase();
+        const sid = String(shop.shop_id || '').trim();
+        const shopName = String(shop.shop_name || sid);
+        if (!ch || !sid) continue;
+        if (filterChannel && ch !== filterChannel) continue;
+        if (filterShopId && sid !== filterShopId) continue;
+
+        if (ch === 'tiktok') {
+          let bridgeSess: { status?: string; last_heartbeat_at?: number | null } | null = null;
+          try {
+            bridgeSess = await db
+              .prepare('SELECT status, last_heartbeat_at FROM tiktok_bridge_sessions WHERE shop_id = ? LIMIT 1;')
+              .bind(sid)
+              .first<{ status?: string; last_heartbeat_at?: number | null }>();
+          } catch {
+            bridgeSess = null;
+          }
+          const isOnline =
+            bridgeSess?.status === 'CONNECTED_VERIFIED' &&
+            Number(bridgeSess?.last_heartbeat_at || 0) > 0 &&
+            Date.now() - Number(bridgeSess?.last_heartbeat_at || 0) <= 5 * 60_000;
+          let cp = await skuMappingService.getCatalogCheckpoint(db, { channel: ch, shopId: sid }).catch(() => ({
+            channel: ch,
+            shopId: sid,
+            revision: 0,
+            nextCursor: null,
+            completed: false,
+            updatedAt: null,
+          }));
+          if (cp.completed && cp.updatedAt && cp.updatedAt >= minUpdatedAt) {
+            shopOutcomes.push({
+              channel: ch,
+              shopId: sid,
+              shopName,
+              status: 'FRESH',
+              completed: true,
+              pagesFetched: 0,
+              variantsSaved: 0,
+              updatedAt: cp.updatedAt,
+            });
+            continue;
+          }
+          if (!isOnline) {
+            shopOutcomes.push({
+              channel: ch,
+              shopId: sid,
+              shopName,
+              status: 'BRIDGE_OFFLINE',
+              completed: Boolean(cp.completed),
+              pagesFetched: 0,
+              variantsSaved: 0,
+              updatedAt: cp.updatedAt,
+            });
+            continue;
+          }
+          try {
+            await tiktokQueue.enqueueCommand(db, {
+              shopId: sid,
+              type: 'SYNC_CATALOG',
+              restart: Boolean(cp.completed),
+              maxPages: 10,
+              requestedBy: claims.sub,
+              requestedFrom: 'marketplace-stock-refresh',
+              now: Date.now(),
+            });
+          } catch (qErr: any) {
+            if (String(qErr?.code || '') !== 'COMMAND_ALREADY_ACTIVE') {
+              shopOutcomes.push({
+                channel: ch,
+                shopId: sid,
+                shopName,
+                status: 'ERROR',
+                completed: Boolean(cp.completed),
+                pagesFetched: 0,
+                variantsSaved: 0,
+                updatedAt: cp.updatedAt,
+                error: String(qErr?.code || 'TIKTOK_QUEUE_FAILED'),
+              });
+              continue;
+            }
+          }
+          shopOutcomes.push({
+            channel: ch,
+            shopId: sid,
+            shopName,
+            status: 'QUEUED_BRIDGE',
+            completed: false,
+            pagesFetched: 0,
+            variantsSaved: 0,
+            updatedAt: cp.updatedAt,
+          });
+          continue;
+        }
+
+        if (ch !== 'shopee' && ch !== 'lazada') continue;
+        if (!deps.connectorRegistry || !deps.resolveCatalogAuth || !deps.connectorRegistry.has(ch)) {
+          shopOutcomes.push({
+            channel: ch,
+            shopId: sid,
+            shopName,
+            status: 'UNSUPPORTED',
+            completed: false,
+            pagesFetched: 0,
+            variantsSaved: 0,
+            updatedAt: null,
+          });
+          continue;
+        }
+        const connector = deps.connectorRegistry.resolve(ch);
+        if (!connector.fetchProducts) {
+          shopOutcomes.push({
+            channel: ch,
+            shopId: sid,
+            shopName,
+            status: 'UNSUPPORTED',
+            completed: false,
+            pagesFetched: 0,
+            variantsSaved: 0,
+            updatedAt: null,
+          });
+          continue;
+        }
+
+        let cp = await skuMappingService.getCatalogCheckpoint(db, { channel: ch, shopId: sid });
+        if (cp.completed && cp.updatedAt && cp.updatedAt >= minUpdatedAt) {
+          shopOutcomes.push({
+            channel: ch,
+            shopId: sid,
+            shopName,
+            status: 'FRESH',
+            completed: true,
+            pagesFetched: 0,
+            variantsSaved: 0,
+            updatedAt: cp.updatedAt,
+          });
+          continue;
+        }
+
+        const pageCost = ch === 'shopee' ? 12 : 2;
+        if (subrequestsUsed > 0 && subrequestsUsed + pageCost > maxSubrequests) {
+          hasMore = true;
+          shopOutcomes.push({
+            channel: ch,
+            shopId: sid,
+            shopName,
+            status: 'PARTIAL',
+            completed: false,
+            pagesFetched: 0,
+            variantsSaved: 0,
+            updatedAt: cp.updatedAt,
+          });
+          continue;
+        }
+
+        let pagesFetched = 0;
+        let variantsSaved = 0;
+        let errored = false;
+        let safeErr = '';
+
+        try {
+          const auth = await deps.resolveCatalogAuth(c, { channel: ch, shopId: sid });
+          if (
+            auth.channelId !== ch ||
+            auth.shopId !== sid ||
+            auth.credentials.channelId !== ch ||
+            auth.credentials.shopId !== sid
+          ) {
+            throw new Error('CATALOG_AUTH_IDENTITY_MISMATCH');
+          }
+          for (let pageGuard = 0; pageGuard < 8; pageGuard++) {
+            if (subrequestsUsed > 0 && subrequestsUsed + pageCost > maxSubrequests) {
+              break;
+            }
+            const cursor = cp.completed ? null : cp.nextCursor;
+            const page = await connector.fetchProducts(auth, cursor ?? undefined);
+            if (page?.channelId !== ch || page?.shopId !== sid) {
+              throw new Error('CATALOG_PROVIDER_IDENTITY_MISMATCH');
+            }
+            subrequestsUsed += pageCost;
+            const saved = await skuMappingService.saveCatalogPage(db, page, {
+              operationId: `catalog-page:${cp.revision + 1}`,
+              expectedRevision: cp.revision,
+              cursor,
+            });
+            pagesFetched++;
+            totalPagesFetched++;
+            variantsSaved += page.products.length;
+            totalVariantsSaved += page.products.length;
+            if (page.products.length > 0) {
+              try {
+                await skuMappingService.autoActivateCatalogPageMappings(db, ch, sid, page.products, claims.sub);
+              } catch {
+                // Non-fatal
+              }
+            }
+            cp = {
+              channel: ch,
+              shopId: sid,
+              revision: saved.revision,
+              nextCursor: saved.nextCursor,
+              completed: saved.completed,
+              updatedAt: Date.now(),
+            };
+            if (saved.completed) break;
+          }
+        } catch (err: any) {
+          errored = true;
+          const msg = String(err?.message || err || 'CATALOG_REFRESH_FAILED');
+          if (/401|auth|token|unauthorized/i.test(msg)) safeErr = 'AUTH_EXPIRED_OR_INVALID';
+          else if (/429|rate_limit|too_many/i.test(msg)) safeErr = 'RATE_LIMITED';
+          else if (/subrequest/i.test(msg)) safeErr = 'SUBREQUEST_LIMIT';
+          else safeErr = String(err?.code || 'CATALOG_PROVIDER_READ_FAILED');
+        }
+
+        if (errored) {
+          shopOutcomes.push({
+            channel: ch,
+            shopId: sid,
+            shopName,
+            status: 'ERROR',
+            completed: Boolean(cp.completed),
+            pagesFetched,
+            variantsSaved,
+            updatedAt: cp.updatedAt,
+            error: safeErr,
+          });
+        } else {
+          const doneNow = Boolean(cp.completed && cp.updatedAt && cp.updatedAt >= minUpdatedAt);
+          if (!doneNow) hasMore = true;
+          shopOutcomes.push({
+            channel: ch,
+            shopId: sid,
+            shopName,
+            status: doneNow ? 'COMPLETED' : 'PARTIAL',
+            completed: doneNow,
+            pagesFetched,
+            variantsSaved,
+            updatedAt: cp.updatedAt,
+          });
+        }
+      }
+
+      c.header('Cache-Control', 'no-store');
+      return c.json(
+        createSuccessResponse({
+          minUpdatedAt,
+          anchorUpdatedAt: minUpdatedAt,
+          hasMore,
+          totalPagesFetched,
+          totalVariantsSaved,
+          subrequestsUsed,
+          shops: shopOutcomes,
+        })
+      );
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  routes.post('/marketplace-stock/preview', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      deps.enforceRbac(c, { allowedRoles: ADMIN_ROLES });
+      const db = getDb(c);
+      const body = ((await c.req.json().catch(() => ({}))) || {}) as Record<string, unknown>;
+      const result = await marketplaceStockSyncService.previewMarketplaceStockSync(db, {
+        createMissingSkus: body.createMissingSkus !== false,
+        freshWindowMs: typeof body.freshWindowMs === 'number' ? body.freshWindowMs : undefined,
+      });
+      c.header('Cache-Control', 'no-store');
+      return c.json(createSuccessResponse(result));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  routes.post('/marketplace-stock/apply', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      deps.enforceRbac(c, { allowedRoles: ADMIN_ROLES });
+      const db = getDb(c);
+      const body = ((await c.req.json().catch(() => null)) || null) as Record<string, unknown> | null;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'Apply payload must be a JSON object.');
+      }
+      const result = await marketplaceStockSyncService.applyMarketplaceStockSync(db, {
+        confirmed: body.confirmed === true,
+        previewToken: typeof body.previewToken === 'string' ? body.previewToken : '',
+        createMissingSkus: body.createMissingSkus !== false,
+        freshWindowMs: typeof body.freshWindowMs === 'number' ? body.freshWindowMs : undefined,
+        operatorId: claims.sub,
+        skuMappingService,
+      });
       return c.json(createSuccessResponse(result));
     } catch (err) {
       return fail(c, deps, err);

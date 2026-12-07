@@ -1577,6 +1577,301 @@ ${hasActiveOrDraftLink ? `<button type="button" id="r35-btn-recipe-unlink" class
     }
   }
 
+  function mktSyncState(state) {
+    if (!state.marketplaceSync) {
+      state.marketplaceSync = {
+        open: false,
+        refreshing: false,
+        loading: false,
+        applying: false,
+        rollingBack: false,
+        createMissingSkus: true,
+        progressText: '',
+        error: null,
+        appliedResult: null,
+        rollbackNotice: null,
+        preview: null,
+        shopStatuses: [],
+      };
+    }
+    return state.marketplaceSync;
+  }
+
+  function formatShopBadgeStatus(st) {
+    if (st === 'FRESH' || st === 'COMPLETED') return { label: 'Đã mới', cls: 'r35-badge-verified' };
+    if (st === 'QUEUED_BRIDGE') return { label: 'Đã gửi TikTok Bridge', cls: 'r35-badge-verified' };
+    if (st === 'BRIDGE_OFFLINE') return { label: 'Bridge tắt (dùng bản gần nhất)', cls: 'r35-badge-low' };
+    if (st === 'PARTIAL') return { label: 'Đang quét...', cls: 'r35-badge-low' };
+    if (st === 'ERROR') return { label: 'Lỗi kết nối', cls: 'r35-badge-out' };
+    return { label: st || 'Chờ', cls: '' };
+  }
+
+  function renderMarketplaceStockSyncPanel(state, isMob) {
+    const ms = mktSyncState(state);
+    if (!ms.open) return '';
+
+    const pv = ms.preview;
+    const shopChipsHtml = (ms.shopStatuses || []).length > 0
+      ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">${ms.shopStatuses.map(s => {
+          const b = formatShopBadgeStatus(s.status);
+          return `<span class="r35-badge ${b.cls}" style="font-size:11px;">${esc(String(s.channel || '').toUpperCase())} · ${esc(s.shopName || s.shopId)}: ${esc(b.label)}${s.error ? ` (${esc(s.error)})` : ''}</span>`;
+        }).join('')}</div>`
+      : '';
+
+    const kpiHtml = pv
+      ? `<div style="display:grid;grid-template-columns:repeat(${isMob ? 2 : 4},minmax(0,1fr));gap:8px;margin-top:10px;">
+          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;"><div class="r35-muted" style="font-size:11px;">SKU cập nhật tồn</div><div style="font-size:16px;font-weight:700;color:#0f172a;">${fNum(pv.updatedCount)}</div></div>
+          <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:8px 10px;"><div class="r35-muted" style="font-size:11px;">SKU mới từ Sàn</div><div style="font-size:16px;font-weight:700;color:#1d4ed8;">${fNum(pv.createdCount)}</div></div>
+          <div style="background:#fefce8;border:1px solid #fde68a;border-radius:8px;padding:8px 10px;"><div class="r35-muted" style="font-size:11px;">Combo bỏ qua</div><div style="font-size:16px;font-weight:700;color:#a16207;">${fNum(pv.skippedComboVariantsCount)}</div></div>
+          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;"><div class="r35-muted" style="font-size:11px;">SKU riêng OmiHub (giữ nguyên)</div><div style="font-size:16px;font-weight:700;color:#475569;">${fNum(pv.unmatchedMasterSkusCount)}</div></div>
+        </div>
+        <div style="margin-top:8px;font-size:12px;color:#334155;">Tổng tồn vật lý kho: <strong>${fNum(pv.totalPhysicalBefore)}</strong> → <strong>${fNum(pv.totalPhysicalAfter)}</strong> · Đang khớp sẵn: <strong>${fNum(pv.unchangedCount)}</strong> SKU</div>`
+      : '';
+
+    let listHtml = '';
+    if (pv && !ms.loading) {
+      const combined = [];
+      for (const u of (pv.updates || [])) {
+        combined.push({ kind: 'UPDATE', sku: u.sku, name: u.productName, cur: u.currentStock, next: u.targetStock, delta: u.delta, div: u.hasCrossShopDivergence, sources: u.sources || [] });
+      }
+      for (const c of (pv.creates || [])) {
+        combined.push({ kind: 'CREATE', sku: c.sku, name: c.productName, cur: 0, next: c.targetStock, delta: c.targetStock, div: c.hasCrossShopDivergence, sources: c.sources || [] });
+      }
+      if (combined.length === 0) {
+        listHtml = '<div style="margin-top:10px;padding:12px;border:1px dashed #cbd5e1;border-radius:8px;text-align:center;font-size:12.5px;color:#475569;">Tồn kho OmiHub đã khớp 100% với các biến thể đơn từ API Sàn.</div>';
+      } else if (isMob) {
+        listHtml = `<div id="r35-mkt-sync-mobile-list" style="margin-top:10px;display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;">${combined.slice(0, 40).map(item => {
+          const deltaStr = item.delta > 0 ? `+${fNum(item.delta)}` : fNum(item.delta);
+          const srcLabel = item.sources.slice(0, 2).map(s => `${String(s.channel || '').toUpperCase()}:${fNum(s.stockQuantity)}`).join(' · ');
+          return `<div class="r35-card" style="padding:10px;border:1px solid #e2e8f0;">
+            <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
+              <div><span class="r35-badge ${item.kind === 'CREATE' ? 'r35-badge-verified' : 'r35-badge-low'}" style="font-size:10px;">${item.kind === 'CREATE' ? 'Tạo mới' : 'Cập nhật'}</span> <strong style="font-size:12.5px;">${esc(item.sku)}</strong></div>
+              <div style="font-size:12.5px;font-weight:700;color:${item.delta < 0 ? '#b91c1c' : '#15803d'};">${fNum(item.cur)} → ${fNum(item.next)} (${deltaStr})</div>
+            </div>
+            <div class="r35-muted" style="font-size:11.5px;margin-top:4px;">${esc(item.name || '')}</div>
+            ${srcLabel ? `<div class="r35-muted" style="font-size:11px;margin-top:2px;">Nguồn: ${esc(srcLabel)}${item.div ? ' (chọn MIN)' : ''}</div>` : ''}
+          </div>`;
+        }).join('')}${combined.length > 40 ? `<div class="r35-muted" style="text-align:center;font-size:11.5px;">Hiển thị 40/${fNum(combined.length)} thay đổi đầu tiên.</div>` : ''}</div>`;
+      } else {
+        listHtml = `<div class="r35-scroll-x" style="margin-top:10px;max-height:340px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:8px;">
+          <table class="r35-table" id="r35-mkt-sync-table">
+            <thead><tr><th>Loại</th><th>Mã SKU</th><th>Sản phẩm</th><th class="r35-tc">Tồn OmiHub</th><th class="r35-tc">Tồn API Sàn</th><th class="r35-tc">Chênh lệch</th><th>Nguồn Sàn</th></tr></thead>
+            <tbody>${combined.slice(0, 60).map(item => {
+              const deltaStr = item.delta > 0 ? `+${fNum(item.delta)}` : fNum(item.delta);
+              const srcLabel = item.sources.slice(0, 3).map(s => `${String(s.channel || '').toUpperCase()}:${fNum(s.stockQuantity)}`).join(' · ');
+              return `<tr>
+                <td><span class="r35-badge ${item.kind === 'CREATE' ? 'r35-badge-verified' : 'r35-badge-low'}">${item.kind === 'CREATE' ? 'Tạo mới' : 'Cập nhật'}</span></td>
+                <td><strong>${esc(item.sku)}</strong></td>
+                <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(item.name || '')}</td>
+                <td class="r35-tc r35-num">${fNum(item.cur)}</td>
+                <td class="r35-tc r35-num" style="font-weight:700;">${fNum(item.next)}</td>
+                <td class="r35-tc r35-num" style="font-weight:700;color:${item.delta < 0 ? '#b91c1c' : '#15803d'};">${deltaStr}</td>
+                <td style="font-size:11.5px;color:#475569;">${esc(srcLabel)}${item.div ? ' · <span style="color:#b45309;">chọn MIN</span>' : ''}</td>
+              </tr>`;
+            }).join('')}</tbody>
+          </table>
+        </div>${combined.length > 60 ? `<div class="r35-muted" style="margin-top:6px;font-size:11.5px;">Hiển thị 60/${fNum(combined.length)} thay đổi đầu tiên; khi bấm xác nhận sẽ đồng bộ toàn bộ.</div>` : ''}`;
+      }
+    }
+
+    const totalPending = pv ? Number(pv.updatedCount || 0) + Number(pv.createdCount || 0) : 0;
+    const applyDisabled = ms.loading || ms.refreshing || ms.applying || !pv || totalPending === 0;
+
+    return `<div id="r35-mkt-sync-panel" class="r35-card" style="margin-top:10px;border:1px solid #fdba74;background:#fff;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+        <div>
+          <h3 style="margin:0;font-size:15px;color:#0f172a;">Đối soát &amp; Đồng bộ tồn chuẩn từ API Sàn</h3>
+          <div class="r35-sub" style="margin-top:2px;font-size:12px;">Shopee / Lazada Open API &amp; TikTok Seller Center Bridge · Chỉ lấy biến thể đơn (bỏ qua combo) · Hỗ trợ hoàn tác 1 chạm</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" id="r35-btn-mkt-refresh-preview" class="r35-btn r35-btn-sm" ${ms.refreshing || ms.loading || ms.applying ? 'disabled' : ''} onclick="OmiHubInventory.refreshCatalogAndPreview()">${ms.refreshing ? 'Đang lấy từ Sàn...' : 'Quét lại từ Sàn'}</button>
+          <button type="button" id="r35-btn-mkt-close" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.closeMarketplaceStockSyncPanel()">Đóng</button>
+        </div>
+      </div>
+      <div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#334155;cursor:pointer;">
+          <input type="checkbox" id="r35-mkt-create-missing" ${ms.createMissingSkus ? 'checked' : ''} ${ms.loading || ms.applying ? 'disabled' : ''} onchange="OmiHubInventory.toggleMarketplaceCreateMissing(this.checked)" />
+          <span>Tạo mới SKU đơn chưa có trong kho (tự nối Recipe 1:1)</span>
+        </label>
+        <button type="button" id="r35-btn-mkt-apply" class="r35-btn r35-btn-sm r35-btn-primary" ${applyDisabled ? 'disabled style="opacity:0.5;cursor:not-allowed;"' : ''} onclick="OmiHubInventory.applyMarketplaceStockSync()">${ms.applying ? 'Đang đồng bộ...' : `Xác nhận đồng bộ (${fNum(totalPending)} SKU)`}</button>
+      </div>
+      ${ms.progressText ? `<div id="r35-mkt-sync-progress" style="margin-top:8px;font-size:12px;color:#1d4ed8;font-weight:600;">${esc(ms.progressText)}</div>` : ''}
+      ${shopChipsHtml}
+      ${ms.error ? `<div id="r35-mkt-sync-error" class="r35-banner r35-banner-err" style="margin-top:8px;">${esc(ms.error)}</div>` : ''}
+      ${ms.rollbackNotice ? `<div id="r35-mkt-sync-rollback-msg" class="r35-banner r35-banner-ok" style="margin-top:8px;">${esc(ms.rollbackNotice)}</div>` : ''}
+      ${ms.appliedResult ? `<div id="r35-mkt-sync-applied" class="r35-banner r35-banner-ok" style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span>✓ Đã đồng bộ xong (${esc(ms.appliedResult.batchId)}): cập nhật ${fNum(ms.appliedResult.updatedCount)} SKU, tạo mới ${fNum(ms.appliedResult.createdCount)} SKU, tổng tồn ${fNum(ms.appliedResult.totalPhysicalBefore)} → ${fNum(ms.appliedResult.totalPhysicalAfter)}.</span>
+        <button type="button" id="r35-btn-mkt-rollback" class="r35-btn r35-btn-sm" data-batch-id="${esc(ms.appliedResult.batchId)}" ${ms.rollingBack ? 'disabled' : ''} onclick="OmiHubInventory.rollbackMarketplaceStockBatch(this.getAttribute('data-batch-id'))">${ms.rollingBack ? 'Đang hoàn tác...' : 'Hoàn tác lô này'}</button>
+      </div>` : ''}
+      ${kpiHtml}
+      ${listHtml}
+    </div>`;
+  }
+
+  async function loadMarketplaceStockPreview(ctx, opts) {
+    const core = getCore();
+    const ms = mktSyncState(ctx.state);
+    const preservedError = opts && opts.preserveError ? ms.error : null;
+    ms.loading = true;
+    if (!preservedError) ms.error = null;
+    if (!ms.refreshing) ms.progressText = 'Đang tính toán đối soát tồn kho 1:1...';
+    ctx.renderView();
+    try {
+      const res = await core.apiRequest('POST', '/api/v1/inventory/marketplace-stock/preview', {
+        body: { createMissingSkus: Boolean(ms.createMissingSkus) },
+      });
+      if (!res || !res.ok || !res.json || !res.json.data) {
+        throw new Error(core.extractErrorInfo(res, 'Không tạo được bản xem trước tồn kho từ Sàn.').message);
+      }
+      ms.preview = res.json.data;
+      if (preservedError) ms.error = preservedError;
+      ms.progressText = '';
+    } catch (err) {
+      ms.error = preservedError || String((err && err.message) || err || 'Lỗi đối soát tồn kho.');
+      ms.progressText = '';
+    } finally {
+      ms.loading = false;
+      ctx.renderView();
+    }
+    return ms.preview;
+  }
+
+  async function refreshCatalogAndPreview(ctx) {
+    const core = getCore();
+    const ms = mktSyncState(ctx.state);
+    ms.open = true;
+    ms.refreshing = true;
+    ms.error = null;
+    ms.appliedResult = null;
+    ms.rollbackNotice = null;
+    ms.shopStatuses = [];
+    ms.progressText = 'Đang kết nối API Shopee / Lazada / TikTok để lấy tồn mới nhất...';
+    ctx.renderView();
+    let roundAnchorAt = null;
+    let roundPages = 0;
+    let roundVariants = 0;
+    let refreshFailed = false;
+    try {
+      for (let loop = 0; loop < 60; loop++) {
+        const res = await core.apiRequest('POST', '/api/v1/inventory/marketplace-stock/refresh-catalog', {
+          body: roundAnchorAt ? { minUpdatedAt: roundAnchorAt } : {},
+        });
+        if (!res || !res.ok || !res.json || !res.json.data) {
+          throw new Error(core.extractErrorInfo(res, 'Không làm mới được dữ liệu catalog từ Sàn.').message);
+        }
+        const d = res.json.data;
+        if (!roundAnchorAt && Number.isFinite(Number(d.anchorUpdatedAt || d.minUpdatedAt))) {
+          roundAnchorAt = Number(d.anchorUpdatedAt || d.minUpdatedAt);
+        }
+        roundPages += Number(d.totalPagesFetched || 0);
+        roundVariants += Number(d.totalVariantsSaved || 0);
+        ms.shopStatuses = Array.isArray(d.shops) ? d.shops : ms.shopStatuses;
+        ms.progressText = d.hasMore
+          ? `Đang lấy tiếp dữ liệu từ Sàn (đã quét ${fNum(roundPages)} trang · ${fNum(roundVariants)} biến thể)...`
+          : `Đã quét xong ${fNum(roundPages)} trang (${fNum(roundVariants)} biến thể). Đang lập bảng đối soát...`;
+        ctx.renderView();
+        if (!d.hasMore) break;
+      }
+    } catch (err) {
+      refreshFailed = true;
+      ms.error = String((err && err.message) || err || 'Không thể làm mới catalog từ Sàn.');
+    } finally {
+      ms.refreshing = false;
+    }
+    return loadMarketplaceStockPreview(ctx, { preserveError: refreshFailed });
+  }
+
+  async function openMarketplaceStockSyncPanel(ctx) {
+    const ms = mktSyncState(ctx.state);
+    if (ms.open && !ms.loading && !ms.refreshing && !ms.applying) {
+      ms.open = false;
+      ctx.renderView();
+      return;
+    }
+    ms.open = true;
+    ms.error = null;
+    ms.rollbackNotice = null;
+    ctx.renderView();
+    if (!ms.preview && !ms.loading && !ms.refreshing) {
+      return refreshCatalogAndPreview(ctx);
+    }
+  }
+
+  function closeMarketplaceStockSyncPanel(ctx) {
+    const ms = mktSyncState(ctx.state);
+    ms.open = false;
+    ctx.renderView();
+  }
+
+  function toggleMarketplaceCreateMissing(ctx, checked) {
+    const ms = mktSyncState(ctx.state);
+    ms.createMissingSkus = Boolean(checked);
+    return loadMarketplaceStockPreview(ctx);
+  }
+
+  async function applyMarketplaceStockSync(ctx) {
+    const core = getCore();
+    const ms = mktSyncState(ctx.state);
+    if (!ms.preview || !ms.preview.previewToken) {
+      ms.error = 'Vui lòng tải lại bản xem trước trước khi áp dụng.';
+      ctx.renderView();
+      return null;
+    }
+    ms.applying = true;
+    ms.error = null;
+    ms.rollbackNotice = null;
+    ctx.renderView();
+    try {
+      const res = await core.apiRequest('POST', '/api/v1/inventory/marketplace-stock/apply', {
+        body: {
+          confirmed: true,
+          previewToken: ms.preview.previewToken,
+          createMissingSkus: Boolean(ms.createMissingSkus),
+        },
+      });
+      if (!res || !res.ok || !res.json || !res.json.data) {
+        throw new Error(core.extractErrorInfo(res, 'Không thể áp dụng đồng bộ tồn kho.').message);
+      }
+      ms.appliedResult = res.json.data;
+      await loadMarketplaceStockPreview(ctx);
+      await ctx.loadData();
+      return ms.appliedResult;
+    } catch (err) {
+      ms.error = String((err && err.message) || err || 'Lỗi áp dụng đồng bộ tồn kho.');
+      return null;
+    } finally {
+      ms.applying = false;
+      ctx.renderView();
+    }
+  }
+
+  async function rollbackMarketplaceStockBatch(ctx, batchId) {
+    const cleanId = String(batchId || '').trim();
+    if (!cleanId) return;
+    const core = getCore();
+    const ms = mktSyncState(ctx.state);
+    ms.rollingBack = true;
+    ms.error = null;
+    ctx.renderView();
+    try {
+      const res = await core.apiRequest('POST', '/api/v1/inventory/bulk-adjust/rollback', {
+        body: { batchId: cleanId },
+      });
+      if (!res || !res.ok) {
+        throw new Error(core.extractErrorInfo(res, 'Không thể hoàn tác lô đồng bộ.').message);
+      }
+      ms.appliedResult = null;
+      ms.rollbackNotice = `Đã hoàn tác thành công lô ${cleanId}.`;
+      await loadMarketplaceStockPreview(ctx);
+      await ctx.loadData();
+    } catch (err) {
+      ms.error = String((err && err.message) || err || 'Lỗi hoàn tác lô đồng bộ.');
+    } finally {
+      ms.rollingBack = false;
+      ctx.renderView();
+    }
+  }
+
   window.OmiHubInventorySubtabsMobile = {
     resolveCatalogMappingState,
     describeCatalogMappingBadge,
@@ -1622,5 +1917,13 @@ ${hasActiveOrDraftLink ? `<button type="button" id="r35-btn-recipe-unlink" class
     confirmDeleteProduct,
     hideProduct,
     runBulkDeleteOrHide,
+    renderMarketplaceStockSyncPanel,
+    openMarketplaceStockSyncPanel,
+    closeMarketplaceStockSyncPanel,
+    toggleMarketplaceCreateMissing,
+    loadMarketplaceStockPreview,
+    refreshCatalogAndPreview,
+    applyMarketplaceStockSync,
+    rollbackMarketplaceStockBatch,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

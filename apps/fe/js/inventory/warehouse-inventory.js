@@ -442,6 +442,15 @@ ${renderSkuCaseWarnBadge(p.sku, collisionMap)}
     return m && typeof m.getDeleteBannersHtml === 'function' ? m.getDeleteBannersHtml(delCtx()) : '';
   }
 
+  function renderMarketplaceStockSyncPanel(isMob) {
+    const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
+    return m && typeof m.renderMarketplaceStockSyncPanel === 'function' ? m.renderMarketplaceStockSyncPanel(state, isMob) : '';
+  }
+
+  function mktCtx() {
+    return { state, renderView, loadData };
+  }
+
   function renderProductsWorkspace() {
     const m = typeof window !== 'undefined' ? window.OmiHubInventorySubtabsMobile : null;
     const isMob = isMobileSurface();
@@ -472,10 +481,11 @@ ${renderSkuCaseWarnBadge(p.sku, collisionMap)}
 <div class="feature-tabs-bar shv-sx-status-tabs" style="margin-top:12px;">${tabs.map(t => `<button type="button" data-tab="${t[0]}" class="feature-tab-btn ${state.tab === t[0] ? 'active' : ''}" onclick="OmiHubInventory.setTab('${t[0]}')">${t[1]} <span class="tab-counter" ${t[3] ? `style="${t[3]}"` : ''}>${formatNum(t[2])}</span></button>`).join('')}</div>
 <div class="r35-toolbar" style="margin-top:10px;">
 <div class="shv-inv-search-row"><input type="text" id="r35-product-search" class="r35-input" style="flex:1;min-width:200px;" placeholder="Tìm tên, mã SKU, barcode..." value="${escapeHtml(state.searchInputDraft !== undefined ? state.searchInputDraft : state.search)}" oninput="OmiHubInventory.onSearchInput(this.value)" onkeyup="if(event.key==='Enter')OmiHubInventory.onSearch(this.value)" /><button type="button" class="r35-btn" onclick="OmiHubInventory.onSearch(document.getElementById('r35-product-search').value)">Tìm kiếm</button></div>
-<div class="shv-inv-filter-row"><select id="r35-category-filter" class="r35-select" onchange="OmiHubInventory.setCategory(this.value)">${renderCategoryOptions()}</select><button type="button" id="r35-btn-stocktake-csv" class="r35-btn" ${state.stocktakeExporting ? 'disabled' : ''} onclick="OmiHubInventory.exportStocktakeCsv()">${state.stocktakeExporting ? 'Đang xuất...' : 'Phiếu kiểm kê'}</button></div>
+<div class="shv-inv-filter-row"><select id="r35-category-filter" class="r35-select" onchange="OmiHubInventory.setCategory(this.value)">${renderCategoryOptions()}</select><button type="button" id="r35-btn-stocktake-csv" class="r35-btn" ${state.stocktakeExporting ? 'disabled' : ''} onclick="OmiHubInventory.exportStocktakeCsv()">${state.stocktakeExporting ? 'Đang xuất...' : 'Phiếu kiểm kê'}</button><button type="button" id="r35-btn-mkt-stock-sync" class="r35-btn" onclick="OmiHubInventory.openMarketplaceStockSyncPanel()">${state.marketplaceSync && state.marketplaceSync.open ? 'Ẩn đối soát Sàn' : 'Đồng bộ tồn từ Sàn'}</button></div>
 ${viewToggleHtml}
 </div>
 ${state.stocktakeMsg ? msgBox('r35-stocktake-csv-msg', state.stocktakeMsg.cls, state.stocktakeMsg.icon, state.stocktakeMsg.text) : ''}
+${renderMarketplaceStockSyncPanel(isMob)}
 ${renderInlineAlertEditor()}${renderInlineImageEditor()}${selBarHtml}${getDeleteBannersHtml('products')}
 ${listHtml}
 ${renderPagination()}</div>`;
@@ -2285,6 +2295,13 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       }
       return res;
     },
+    openMarketplaceStockSyncPanel: () => window.OmiHubInventorySubtabsMobile?.openMarketplaceStockSyncPanel(mktCtx()),
+    closeMarketplaceStockSyncPanel: () => window.OmiHubInventorySubtabsMobile?.closeMarketplaceStockSyncPanel(mktCtx()),
+    toggleMarketplaceCreateMissing: (c) => window.OmiHubInventorySubtabsMobile?.toggleMarketplaceCreateMissing(mktCtx(), c),
+    loadMarketplaceStockPreview: () => window.OmiHubInventorySubtabsMobile?.loadMarketplaceStockPreview(mktCtx()),
+    refreshCatalogAndPreview: () => window.OmiHubInventorySubtabsMobile?.refreshCatalogAndPreview(mktCtx()),
+    applyMarketplaceStockSync: () => window.OmiHubInventorySubtabsMobile?.applyMarketplaceStockSync(mktCtx()),
+    rollbackMarketplaceStockBatch: (id) => window.OmiHubInventorySubtabsMobile?.rollbackMarketplaceStockBatch(mktCtx(), id),
     getState: function () {
       return Object.assign({}, state);
     },
