@@ -4,6 +4,8 @@
  * + Single-Flight Stampede Protection with 60-second TTL to eliminate 98%+ of D1 reads.
  */
 
+import { InventoryLedgerError, InventoryLedgerService } from '../inventory/inventory-ledger.service.ts';
+
 export interface DashboardStatsSnapshot {
   readonly todayOrders: number;
   readonly todayGmv: number;
@@ -938,13 +940,15 @@ function resolveOrderItemRecipeComponents(
 
 export class AnalyticsService {
   private readonly defaultCacheTtlSeconds: number;
+  private readonly ledgerService: InventoryLedgerService;
   private readonly memoryCache = new Map<string, MemoryCacheEntry>();
   private readonly inFlight = new Map<string, { readonly promise: Promise<DashboardStatsSnapshot>; readonly createdAt: number }>();
   private readonly reportCache = new Map<string, ReportCacheEntry>();
   private readonly reportInFlight = new Map<string, { readonly promise: Promise<unknown>; readonly createdAt: number }>();
 
-  constructor(cacheTtlSeconds = 120) {
+  constructor(cacheTtlSeconds = 120, ledgerService?: InventoryLedgerService) {
     this.defaultCacheTtlSeconds = cacheTtlSeconds;
+    this.ledgerService = ledgerService ?? new InventoryLedgerService();
   }
 
   /**
@@ -1476,134 +1480,24 @@ export class AnalyticsService {
     };
   }
 
-  /** Updates cost_price on existing inventory rows only (never creates phantom SKUs or mutates stock). */
+  /** Delegates SKU cost updates strictly to canonical Warehouse owner `InventoryLedgerService`. */
   async batchUpdateSkuCostPrices(
     db: any,
     rawItems: unknown,
     actorId: string
   ): Promise<SkuCostUpdateResult> {
-    if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 50) {
-      throw new AnalyticsError('INVALID_SKU_COST_PAYLOAD', 400, 'items must contain between 1 and 50 SKU entries.');
+    try {
+      const res = await this.ledgerService.batchUpdateSkuCostPrices(db, rawItems, actorId);
+      if (res.updatedCount > 0) {
+        this.invalidateCache();
+      }
+      return res;
+    } catch (err) {
+      if (err instanceof InventoryLedgerError) {
+        throw new AnalyticsError(err.code, err.httpStatus as any, err.message);
+      }
+      throw err;
     }
-    const seen = new Set<string>();
-    const normalized: Array<{ normSku: string; rawSku: string; costPrice: number }> = [];
-    for (const entry of rawItems) {
-      if (!entry || typeof entry !== 'object') {
-        throw new AnalyticsError('INVALID_SKU_COST_PAYLOAD', 400, 'Each SKU cost item must be an object.');
-      }
-      const rawSku = typeof (entry as any).sku === 'string' ? (entry as any).sku.trim() : '';
-      if (!rawSku || rawSku.length > 128 || /[\x00-\x1f]/.test(rawSku)) {
-        throw new AnalyticsError('INVALID_SKU_COST_PAYLOAD', 400, 'Invalid SKU string.');
-      }
-      const normSku = rawSku.toUpperCase();
-      if (seen.has(normSku)) {
-        throw new AnalyticsError('INVALID_SKU_COST_PAYLOAD', 400, `Duplicate SKU in request: ${rawSku}`);
-      }
-      const cp = Number((entry as any).costPrice);
-      if (!Number.isSafeInteger(cp) || cp < 0 || cp > MAX_SKU_COST_VND) {
-        throw new AnalyticsError(
-          'INVALID_SKU_COST_PAYLOAD',
-          400,
-          `costPrice for ${rawSku} must be an integer between 0 and ${MAX_SKU_COST_VND}.`
-        );
-      }
-      seen.add(normSku);
-      normalized.push({ normSku, rawSku, costPrice: cp });
-    }
-
-    const existingRows =
-      (
-        await db
-          .prepare('SELECT id, sku, cost_price FROM inventory WHERE UPPER(TRIM(sku)) IN (SELECT value FROM json_each(?))')
-          .bind(JSON.stringify(normalized.map((n) => n.normSku)))
-          .all()
-      )?.results ?? [];
-    const byNorm = new Map<string, { id: string; sku: string; previousCostPrice: number }>();
-    for (const r of existingRows) {
-      const sku = String(r?.sku || '').trim();
-      const norm = sku.toUpperCase();
-      if (norm && r?.id) {
-        byNorm.set(norm, {
-          id: String(r.id),
-          sku,
-          previousCostPrice: Math.max(0, Math.round(Number(r?.cost_price ?? 0))),
-        });
-      }
-    }
-
-    const now = Date.now();
-    const actor = typeof actorId === 'string' && actorId.trim() ? actorId.trim().slice(0, 128) : 'admin';
-    const skippedNotInInventory: string[] = [];
-    const updates: Array<{ id: string; sku: string; previousCostPrice: number; costPrice: number; updatedAt: number }> = [];
-
-    for (const item of normalized) {
-      const match = byNorm.get(item.normSku);
-      if (!match) {
-        skippedNotInInventory.push(item.rawSku);
-        continue;
-      }
-      updates.push({
-        id: match.id,
-        sku: match.sku,
-        previousCostPrice: match.previousCostPrice,
-        costPrice: item.costPrice,
-        updatedAt: now,
-      });
-    }
-
-    if (updates.length > 0) {
-      const stmts = updates.map((u) =>
-        db.prepare('UPDATE inventory SET cost_price = ?, updated_at = ? WHERE id = ?').bind(u.costPrice, u.updatedAt, u.id)
-      );
-      if (typeof db.batch === 'function') {
-        await db.batch(stmts);
-      } else {
-        for (const s of stmts) await s.run();
-      }
-      try {
-        const prodStmts = updates.map((u) =>
-          db
-            .prepare('UPDATE inventory_products SET cost_price = ?, updated_at = ? WHERE UPPER(TRIM(sku)) = ?')
-            .bind(u.costPrice, u.updatedAt, u.sku.toUpperCase())
-        );
-        if (typeof db.batch === 'function') {
-          await db.batch(prodStmts);
-        } else {
-          for (const ps of prodStmts) await ps.run();
-        }
-      } catch {
-        // Optional companion table in minimal test DBs
-      }
-      try {
-        await db
-          .prepare(
-            `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
-             VALUES (?, ?, 'FINANCE_SKU_COST_UPDATED', 'INVENTORY', ?, ?, ?)`
-          )
-          .bind(
-            `fin_cogs_${now}_${Math.random().toString(36).slice(2, 8)}`,
-            actor,
-            updates.map((u) => u.sku).slice(0, 5).join(','),
-            JSON.stringify(updates.map((u) => ({ sku: u.sku, costPrice: u.costPrice }))),
-            now
-          )
-          .run();
-      } catch {
-        // Audit table may be absent in minimal fixtures
-      }
-      this.invalidateCache();
-    }
-
-    return {
-      updatedCount: updates.length,
-      skippedNotInInventory,
-      items: updates.map((u) => ({
-        sku: u.sku,
-        previousCostPrice: u.previousCostPrice,
-        costPrice: u.costPrice,
-        updatedAt: u.updatedAt,
-      })),
-    };
   }
 
   private async computeCatalogCogsSummary(

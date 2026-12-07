@@ -18,6 +18,20 @@ import {
 } from './sku-mapping.service.ts';
 import { catalogImageUrl } from '../../../../../packages/contracts/channel-connector.contract.ts';
 import type { InventoryEntity } from './inventory.service.ts';
+import {
+  DEFAULT_INVENTORY_POLICY,
+  loadInventoryDefaultsPolicy,
+  type InventoryDefaultsPolicy,
+} from './inventory-defaults.config.ts';
+import {
+  executeBatchSkuCostUpdate,
+  executeMarketplaceReconciliationBatch,
+  executeSummarizeObservedPeriod,
+  type CanonicalSkuCostUpdateResult,
+  type MarketplaceReconciliationWriteResult,
+  type ReconciliationCreateItem,
+  type ReconciliationUpdateItem,
+} from './inventory-reconciliation-writer.ts';
 
 export type StockMovementType =
   | 'RESERVE'
@@ -1676,6 +1690,9 @@ export class InventoryLedgerService {
       productOwnerImageColumnCache
     );
 
+    const loadedPolicy = await loadInventoryDefaultsPolicy(db);
+    const defaultPolicy = loadedPolicy.policy;
+
     const listQuery = `
       SELECT
         i.id,
@@ -1698,8 +1715,8 @@ export class InventoryLedgerService {
         COALESCE(p.status, 'ACTIVE') as status,
         COALESCE(p.unit_price, i.selling_price) as unit_price,
         COALESCE(p.weight_g, 0) as weight_g,
-        COALESCE(p.lead_time_days, 7) as lead_time_days,
-        COALESCE(p.safety_buffer, 5) as safety_buffer
+        COALESCE(p.lead_time_days, ?) as lead_time_days,
+        COALESCE(p.safety_buffer, ?) as safety_buffer
       FROM inventory i
       LEFT JOIN inventory_products p ON p.sku = i.sku
       ${whereSql}
@@ -1739,7 +1756,7 @@ export class InventoryLedgerService {
     const canReuseTotalFromTabCounts = tab === 'ALL' && !isSearchFiltered;
 
     const [itemsRes, countResRaw, tabCountsResRaw] = await Promise.all([
-      db.prepare(listQuery).bind(...tabBinds, limit, offset).all<any>(),
+      db.prepare(listQuery).bind(defaultPolicy.leadTimeDays, defaultPolicy.safetyBuffer, ...tabBinds, limit, offset).all<any>(),
       canReuseTotalFromTabCounts
         ? Promise.resolve(null)
         : db.prepare(countQuery).bind(...tabBinds).first<{ total: number }>(),
@@ -2012,11 +2029,11 @@ export class InventoryLedgerService {
       pool_balances: poolBalancesBySku.get(r.sku) ?? [],
       barcode: r.barcode ?? null,
       product_name: r.product_name,
-      shelf_location: r.shelf_location || 'A-01',
+      shelf_location: r.shelf_location || defaultPolicy.marketplaceUnassignedShelfLocation,
       stock_quantity: Number(r.stock_quantity || 0),
       reserved_quantity: Number(r.reserved_quantity || 0),
       available_stock: Number(r.available_stock || 0),
-      min_stock_alert: Number(r.min_stock_alert ?? 10),
+      min_stock_alert: Number(r.min_stock_alert ?? defaultPolicy.minStockAlert),
       cost_price: Number(r.cost_price || 0),
       selling_price: Number(r.selling_price || 0),
       daily_sales_velocity: Number(r.daily_sales_velocity || 0),
@@ -2027,8 +2044,8 @@ export class InventoryLedgerService {
       status: (r.status as 'ACTIVE' | 'HIDDEN') || 'ACTIVE',
       unit_price: Number(r.unit_price || 0),
       weight_g: Number(r.weight_g || 0),
-      lead_time_days: Number(r.lead_time_days || 7),
-      safety_buffer: Number(r.safety_buffer || 5),
+      lead_time_days: Number(r.lead_time_days || defaultPolicy.leadTimeDays),
+      safety_buffer: Number(r.safety_buffer || defaultPolicy.safetyBuffer),
     }));
 
     return {
@@ -2163,6 +2180,7 @@ export class InventoryLedgerService {
     }
 
     await this.assertMigration0009Ready(db);
+    const { policy: defaultPolicy } = await loadInventoryDefaultsPolicy(db);
 
     const now = Date.now();
     const invId = `inv_${cleanSku}`;
@@ -2188,9 +2206,9 @@ export class InventoryLedgerService {
         cleanSku,
         input.barcode ?? null,
         cleanName,
-        input.shelfLocation || 'A-01',
+        input.shelfLocation?.trim() || defaultPolicy.manualProductShelfLocation,
         input.stockQuantity ?? 0,
-        input.minStockAlert ?? 10,
+        input.minStockAlert ?? defaultPolicy.minStockAlert,
         input.costPrice ?? 0,
         input.sellingPrice ?? 0,
         now
@@ -2217,8 +2235,8 @@ export class InventoryLedgerService {
         input.sellingPrice ?? 0,
         input.costPrice ?? 0,
         input.weightG ?? 0,
-        input.leadTimeDays ?? 7,
-        input.safetyBuffer ?? 5,
+        input.leadTimeDays ?? defaultPolicy.leadTimeDays,
+        input.safetyBuffer ?? defaultPolicy.safetyBuffer,
         now,
         cleanSku,
         invId,
@@ -2288,9 +2306,9 @@ export class InventoryLedgerService {
       cleanSku,
       input.barcode ?? null,
       cleanName,
-      input.shelfLocation || 'A-01',
+      input.shelfLocation?.trim() || defaultPolicy.manualProductShelfLocation,
       input.stockQuantity ?? 0,
-      input.minStockAlert ?? 10,
+      input.minStockAlert ?? defaultPolicy.minStockAlert,
       input.costPrice ?? 0,
       input.sellingPrice ?? 0,
       now,
@@ -2307,8 +2325,8 @@ export class InventoryLedgerService {
       input.sellingPrice ?? 0,
       input.costPrice ?? 0,
       input.weightG ?? 0,
-      input.leadTimeDays ?? 7,
-      input.safetyBuffer ?? 5,
+      input.leadTimeDays ?? defaultPolicy.leadTimeDays,
+      input.safetyBuffer ?? defaultPolicy.safetyBuffer,
       now
     );
 
@@ -2699,8 +2717,12 @@ export class InventoryLedgerService {
       });
     }
 
+    const { policy: editPolicy } = await loadInventoryDefaultsPolicy(db);
     const newName = params.productName !== undefined ? params.productName.trim() : current.product_name;
-    const newShelf = params.shelfLocation !== undefined ? (params.shelfLocation.trim() || 'A-01') : current.shelf_location;
+    const newShelf =
+      params.shelfLocation !== undefined
+        ? params.shelfLocation.trim() || editPolicy.manualProductShelfLocation
+        : current.shelf_location;
     const newAlert = params.minStockAlert !== undefined ? (parseFiniteInteger(params.minStockAlert) ?? current.min_stock_alert) : current.min_stock_alert;
 
     const metaStamp = Date.now();
@@ -4153,6 +4175,7 @@ export class InventoryLedgerService {
 
 
   async getRopWarnings(db: D1Database): Promise<ReadonlyArray<RopWarningItem>> {
+    const { policy: defaultPolicy } = await loadInventoryDefaultsPolicy(db);
     const query = `
       SELECT
         i.sku,
@@ -4160,31 +4183,43 @@ export class InventoryLedgerService {
         (i.stock_quantity - i.reserved_quantity) as available_stock,
         i.min_stock_alert,
         COALESCE(i.daily_sales_velocity, 0) as daily_sales_velocity,
-        COALESCE(p.lead_time_days, 7) as lead_time_days,
-        COALESCE(p.safety_buffer, 5) as safety_buffer
+        COALESCE(p.lead_time_days, ?) as lead_time_days,
+        COALESCE(p.safety_buffer, ?) as safety_buffer
       FROM inventory i
       LEFT JOIN inventory_products p ON p.sku = i.sku
       WHERE (i.stock_quantity - i.reserved_quantity) <= i.min_stock_alert
-         OR (i.stock_quantity - i.reserved_quantity) <= (COALESCE(i.daily_sales_velocity, 0) * COALESCE(p.lead_time_days, 7) + COALESCE(p.safety_buffer, 5))
+         OR (i.stock_quantity - i.reserved_quantity) <= (COALESCE(i.daily_sales_velocity, 0) * COALESCE(p.lead_time_days, ?) + COALESCE(p.safety_buffer, ?))
       ORDER BY available_stock ASC;
     `;
 
-    const rows = (await db.prepare(query).all<any>())?.results || [];
+    const rows =
+      (
+        await db
+          .prepare(query)
+          .bind(
+            defaultPolicy.leadTimeDays,
+            defaultPolicy.safetyBuffer,
+            defaultPolicy.leadTimeDays,
+            defaultPolicy.safetyBuffer
+          )
+          .all<any>()
+      )?.results || [];
 
     return rows.map((r) => {
       const available = Number(r.available_stock || 0);
       const velocity = Number(r.daily_sales_velocity || 0);
-      const leadTime = Number(r.lead_time_days || 7);
-      const safety = Number(r.safety_buffer || 5);
+      const leadTime = Number(r.lead_time_days || defaultPolicy.leadTimeDays);
+      const safety = Number(r.safety_buffer ?? defaultPolicy.safetyBuffer);
       const ropThreshold = Math.round(velocity * leadTime + safety);
-      const targetBuffer = Math.max(30 * velocity, Number(r.min_stock_alert ?? 10) * 2);
+      const minAlertVal = Number(r.min_stock_alert ?? defaultPolicy.minStockAlert);
+      const targetBuffer = Math.max(30 * velocity, minAlertVal * 2);
       const suggestedPoQuantity = Math.max(0, Math.round(targetBuffer - available));
 
       return {
         sku: r.sku,
         productName: r.product_name,
         availableStock: available,
-        minStockAlert: Number(r.min_stock_alert ?? 10),
+        minStockAlert: minAlertVal,
         ropThreshold,
         dailySalesVelocity: velocity,
         leadTimeDays: leadTime,
@@ -4498,6 +4533,62 @@ export class InventoryLedgerService {
     return { success: true, code: location.code };
   }
 
+  private getWriterSupport() {
+    return {
+      createError: (code: string, httpStatus: 400 | 403 | 404 | 409 | 500 | 503, message: string) =>
+        new InventoryLedgerError(code, httpStatus, message),
+      invalidateCaches: (db: D1Database, sku?: string) => invalidateInventoryProductReadCaches(db, sku),
+      isMissingTable: (err: unknown) => isMissingTableError(err),
+    };
+  }
+
+  /**
+   * Canonical reconciliation write path for Marketplace Catalog -> Physical Inventory baseline sync.
+   * Refuses execution if `inventory_pool_runtime.enabled = 1`.
+   */
+  async applyMarketplaceReconciliationBatch(
+    db: D1Database,
+    params: {
+      readonly batchId: string;
+      readonly operatorId: string;
+      readonly updates: ReadonlyArray<ReconciliationUpdateItem>;
+      readonly creates: ReadonlyArray<ReconciliationCreateItem>;
+      readonly policy?: InventoryDefaultsPolicy;
+      readonly note?: string;
+    }
+  ): Promise<MarketplaceReconciliationWriteResult> {
+    await this.assertMigration0009Ready(db);
+    if (await isPoolRuntimeEnabled(db)) {
+      throw new InventoryLedgerError(
+        'POOL_RUNTIME_ACTIVE',
+        409,
+        'Kho OmiHub đang bật làm nguồn chuẩn đẩy tồn lên sàn; không thể kéo tồn ngược từ Sàn.'
+      );
+    }
+    const policy = params.policy ?? (await loadInventoryDefaultsPolicy(db)).policy;
+    return executeMarketplaceReconciliationBatch(
+      db,
+      {
+        batchId: params.batchId,
+        operatorId: params.operatorId,
+        updates: params.updates,
+        creates: params.creates,
+        policy,
+        note: params.note,
+      },
+      this.getWriterSupport()
+    );
+  }
+
+  /** Canonical Warehouse Core owner for batch-updating `inventory.cost_price` and `inventory_products.cost_price`. */
+  async batchUpdateSkuCostPrices(
+    db: D1Database,
+    rawItems: unknown,
+    actorId: string
+  ): Promise<CanonicalSkuCostUpdateResult> {
+    return executeBatchSkuCostUpdate(db, rawItems, actorId, this.getWriterSupport());
+  }
+
   /**
    * Bounded company-wide observed movement totals for one exact master SKU.
    * Ledger coverage before/within the period is not certified by this read.
@@ -4507,94 +4598,11 @@ export class InventoryLedgerService {
     db: D1Database,
     params: { sku: string; fromEpochMs: number; toEpochMs: number }
   ) {
-    const { sku, fromEpochMs: from, toEpochMs: to } = params;
-    const day = 86_400_000;
-    if (typeof sku !== 'string' || !sku.trim() || sku !== sku.trim() || sku.length > 256 ||
-        /[\u0000-\u001f\u007f]/.test(sku) ||
-        !Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 ||
-        to <= from || to - from > 31 * day) {
-      throw new InventoryLedgerError('INVALID_REPORT_PERIOD', 400, 'Exact SKU and a period of at most 31 days are required.');
-    }
-    const maxRows = 2000;
-    let rows: any[];
-    try {
-      const result = await db.prepare(
-        'SELECT id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, created_at FROM stock_movements_ledger WHERE sku = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC LIMIT ?'
-      ).bind(sku, from, to, maxRows + 1).all<any>();
-      if (result?.success === false || !Array.isArray(result?.results)) throw new Error('Unconfirmed ledger read');
-      rows = result.results;
-    } catch {
-      throw new InventoryLedgerError('LEDGER_READ_UNAVAILABLE', 503, 'Period movements could not be read.');
-    }
-    if (rows.length > maxRows) {
-      throw new InventoryLedgerError('REPORT_PERIOD_TOO_DENSE', 409, 'Reduce the period; no partial totals are returned.');
-    }
-    const totals = { receipts: 0, fulfilled: 0, returns: 0, adjustmentIn: 0, adjustmentOut: 0,
-      reservedAdded: 0, reservedReleased: 0, physicalDelta: 0, reservedDelta: 0 };
-    const ids = new Set<string>();
-    const invalid = () => new InventoryLedgerError('REPORT_MOVEMENT_UNRECONCILED', 409, 'Unrecognized or inconsistent stock movement.');
-    for (const r of rows) {
-      const p = r.delta_physical, q = r.delta_reserved;
-      if (typeof r.id !== 'string' || !r.id || ids.has(r.id) || !Number.isSafeInteger(p) || !Number.isSafeInteger(q)) throw invalid();
-      ids.add(r.id);
-      switch (r.movement_type) {
-        case 'IMPORT_RECEIPT': if (p <= 0 || q !== 0) throw invalid(); totals.receipts += p; break;
-        case 'FULFILL_DEDUCT': if (p >= 0 || (q !== p && q !== 0)) throw invalid(); totals.fulfilled -= p; break;
-        case 'RETURN_RESTOCK': if (p <= 0 || q !== 0) throw invalid(); totals.returns += p; break;
-        case 'RESERVE': if (p !== 0 || q <= 0) throw invalid(); break;
-        case 'CANCEL_RELEASE': if (p !== 0 || q >= 0) throw invalid(); break;
-        case 'MANUAL_EDIT': case 'BULK_ADJUST': case 'BULK_ROLLBACK':
-          if (q !== 0) throw invalid();
-          if (p > 0) totals.adjustmentIn += p;
-          else totals.adjustmentOut -= p;
-          break;
-        default: throw invalid();
-      }
-      totals.physicalDelta += p;
-      totals.reservedDelta += q;
-      if (q > 0) totals.reservedAdded += q;
-      else totals.reservedReleased -= q;
-      if (Object.values(totals).some(v => !Number.isSafeInteger(v))) throw invalid();
-    }
-    // These are recorded movement boundaries, NOT certified period balances.
-    // Disabled runtime permits legacy stock writes outside this ledger.
-    const boundary = { state: 'NO_MOVEMENTS', beforeFirstPhysical: null as number | null,
-      beforeFirstReserved: null as number | null, afterLastPhysical: null as number | null,
-      afterLastReserved: null as number | null, discontinuities: 0 };
-    if (rows.length) {
-      let previous: any = null;
-      let ambiguous = false;
-      for (const row of rows) {
-        if (!Number.isSafeInteger(row.created_at) || row.created_at < from || row.created_at >= to ||
-            !Number.isSafeInteger(row.physical_after) || !Number.isSafeInteger(row.reserved_after) ||
-            row.reserved_after < 0 || !Number.isSafeInteger(row.physical_after - row.delta_physical) ||
-            !Number.isSafeInteger(row.reserved_after - row.delta_reserved) ||
-            row.reserved_after - row.delta_reserved < 0) throw invalid();
-        if (previous) {
-          if (row.created_at < previous.created_at) throw invalid();
-          if (row.created_at === previous.created_at) ambiguous = true;
-          else if (row.physical_after - row.delta_physical !== previous.physical_after ||
-                   row.reserved_after - row.delta_reserved !== previous.reserved_after) boundary.discontinuities++;
-        }
-        previous = row;
-      }
-      if (ambiguous) {
-        boundary.state = 'AMBIGUOUS_EVENT_ORDER';
-        boundary.discontinuities = 0; // order is not proven, so no gap count is asserted
-      } else if (boundary.discontinuities) boundary.state = 'LEDGER_GAP';
-      else {
-        boundary.state = 'RECORDED_CHAIN_CONSISTENT';
-        const first = rows[0], last = rows[rows.length - 1];
-        boundary.beforeFirstPhysical = first.physical_after - first.delta_physical;
-        boundary.beforeFirstReserved = first.reserved_after - first.delta_reserved;
-        boundary.afterLastPhysical = last.physical_after;
-        boundary.afterLastReserved = last.reserved_after;
-      }
-    }
-    return { sku, fromEpochMs: from, toEpochMs: to, scope: 'GLOBAL_SKU' as const,
-      status: 'OBSERVED_MOVEMENTS_ONLY' as const, ledgerRows: rows.length,
-      openingPhysical: null, closingPhysical: null, openingReserved: null, closingReserved: null,
-      closingAvailable: null, coverageVerified: false, observedBoundary: boundary, totals };
+    return executeSummarizeObservedPeriod(
+      db,
+      params,
+      this.getWriterSupport().createError
+    );
   }
 
   /**

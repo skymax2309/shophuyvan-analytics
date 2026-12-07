@@ -1,23 +1,39 @@
 /**
- * Marketplace Catalog -> Core Physical Stock Baseline Sync Service (Rule 21.9 & Rule 28)
+ * Marketplace Catalog -> Core Physical Stock Reconciliation Service (Rule 21, Rule 28)
  *
- * Syncs authoritative 1:1 marketplace stock quantities stored in `inventory_catalog_variants`
- * (from Shopee/Lazada Open API & TikTok Seller Center Bridge) into OmiHub Core `inventory` +
- * `stock_movements_ledger` when `inventory_pool_runtime.enabled = 0`.
+ * Reads marketplace catalog observations (`inventory_catalog_variants`: `SHOPEE_AVAILABLE`,
+ * `LAZADA_REPORTED`, `TIKTOK_SELLER_CENTER_REPORTED`) alongside completed catalog scan
+ * checkpoints and shop pool assignments, computes an explicit reconciliation preview, and
+ * delegates ALL physical stock / ledger / SKU mutations strictly to the canonical Core writer
+ * `InventoryLedgerService.applyMarketplaceReconciliationBatch`.
  *
  * Invariants:
- * 1. NEVER sums stock across multiple shops selling the same Master SKU; consolidates within the
- *    freshest sync window using conservative `MIN(stockQuantity)`.
- * 2. NEVER overwrites physical Master SKU stock from combo/multi-component/ratio>1 variants.
- * 3. Fail-closed `409 POOL_RUNTIME_ACTIVE` once OmiHub Pool Runtime is activated to push stock out.
- * 4. Fails closed on case-colliding unmapped SKUs and stale/retired marketplace statuses.
- * 5. Preserves existing `cost_price`, `reserved_quantity`, `shelf_location`, and OmiHub-only SKUs,
- *    recording `BULK_ADJUST` ledger rows compatible with `rollbackBulkAdjust`.
+ * 1. Observations are NEVER confused with physical stock; cron NEVER auto-overwrites physical stock.
+ * 2. NEVER sums stock across multiple shops; consolidates within a single pool using freshest-window
+ *    `MIN(stockQuantity)` by `observedAt` (scan completion), NEVER by relative content `changedAt`.
+ * 3. Rejects incomplete snapshots (`completed = 0`), retired/missing scan items (`last_seen_revision`),
+ *    unknown `stockSource`, unknown `stockQuantity` (`null` != `0`), and expired snapshots (`now - observedAt > maxObservationAgeMs`).
+ * 4. Fails closed on multi-pool conflicts (`>= 2` independent pools for the same SKU) instead of guessing min/sum.
+ * 5. Fail-closed `409 POOL_RUNTIME_ACTIVE` once OmiHub Pool Runtime is activated to push stock outbound.
  */
 
 import { createHash } from 'node:crypto';
-import { InventoryLedgerError, isMissingTableError } from './inventory-ledger.service.ts';
-import { bumpInventoryReadRevision, type SkuMappingService } from './sku-mapping.service.ts';
+import {
+  InventoryLedgerError,
+  InventoryLedgerService,
+  isMissingTableError,
+} from './inventory-ledger.service.ts';
+import {
+  loadInventoryDefaultsPolicy,
+  VALID_MARKETPLACE_STOCK_SOURCES,
+  type InventoryDefaultsPolicy,
+  type MarketplaceStockSource,
+  type ValueProvenance,
+} from './inventory-defaults.config.ts';
+import {
+  SkuMappingService,
+  type CatalogScanWindow,
+} from './sku-mapping.service.ts';
 
 const STALE_MARKETPLACE_STATUSES = new Set([
   'DELETED',
@@ -35,29 +51,39 @@ const STALE_MARKETPLACE_STATUSES = new Set([
   'STALE',
 ]);
 
-const DEFAULT_FRESH_WINDOW_MS = 60 * 60 * 1000; // 1 hour fresh sync window
-const MAX_D1_CHUNK_SKUS = 20;
-
 export interface MarketplaceStockSourceRef {
   readonly channel: string;
   readonly shopId: string;
+  readonly poolId: string | null;
+  readonly poolName: string | null;
   readonly itemId: string;
   readonly variantId: string;
   readonly externalSku: string;
   readonly stockQuantity: number;
+  readonly stockSource: MarketplaceStockSource;
   readonly price: number | null;
+  readonly observedAt: number;
   readonly changedAt: number;
+  readonly lastSeenRevision: number | null;
   readonly matchedVia: 'ACTIVE_RECIPE' | 'EXACT_SKU' | 'CASE_INSENSITIVE_SKU' | 'NEW_SKU';
 }
 
 export interface MarketplaceStockUpdateCandidate {
   readonly sku: string;
   readonly productName: string;
+  readonly poolId: string | null;
   readonly currentStock: number;
+  readonly reservedQuantity: number;
+  readonly currentAvailable: number;
   readonly targetStock: number;
   readonly delta: number;
+  readonly expectedUpdatedAt: number;
   readonly costPrice: number;
-  readonly reservedQuantity: number;
+  readonly costStatus: ValueProvenance;
+  readonly observedMin: number;
+  readonly observedMax: number;
+  readonly observationBasis: 'MARKETPLACE_AVAILABLE_OBSERVATION';
+  readonly stockSources: ReadonlyArray<MarketplaceStockSource>;
   readonly hasCrossShopDivergence: boolean;
   readonly sources: ReadonlyArray<MarketplaceStockSourceRef>;
 }
@@ -65,16 +91,40 @@ export interface MarketplaceStockUpdateCandidate {
 export interface MarketplaceStockCreateCandidate {
   readonly sku: string;
   readonly productName: string;
+  readonly poolId: string | null;
   readonly targetStock: number;
-  readonly sellingPrice: number;
+  readonly costPrice: null;
+  readonly costStatus: 'UNKNOWN';
+  readonly sellingPrice: number | null;
+  readonly sellingPriceStatus: 'MARKETPLACE_OBSERVED' | 'UNKNOWN';
+  readonly weightG: null;
+  readonly shelfLocation: string;
+  readonly observedMin: number;
+  readonly observedMax: number;
+  readonly observationBasis: 'MARKETPLACE_AVAILABLE_OBSERVATION';
+  readonly stockSources: ReadonlyArray<MarketplaceStockSource>;
   readonly hasCrossShopDivergence: boolean;
   readonly sources: ReadonlyArray<MarketplaceStockSourceRef>;
+}
+
+export interface MultiPoolConflictCandidate {
+  readonly sku: string;
+  readonly pools: ReadonlyArray<{
+    readonly poolId: string | null;
+    readonly poolName: string | null;
+    readonly minStock: number;
+    readonly maxStock: number;
+    readonly sources: ReadonlyArray<MarketplaceStockSourceRef>;
+  }>;
 }
 
 export interface MarketplaceStockPreviewResult {
   readonly poolRuntimeEnabled: boolean;
   readonly createMissingSkus: boolean;
   readonly freshWindowMs: number;
+  readonly maxObservationAgeMs: number;
+  readonly defaultsPolicy: InventoryDefaultsPolicy;
+  readonly defaultsPolicyProvenance: 'SYSTEM_SETTINGS' | 'POLICY_FALLBACK';
   readonly totalMasterSkusBefore: number;
   readonly totalPhysicalBefore: number;
   readonly totalPhysicalAfter: number;
@@ -83,8 +133,14 @@ export interface MarketplaceStockPreviewResult {
   readonly unchangedCount: number;
   readonly skippedComboVariantsCount: number;
   readonly skippedStaleVariantsCount: number;
+  readonly skippedIncompleteSnapshotVariantsCount: number;
+  readonly skippedStaleSnapshotVariantsCount: number;
+  readonly skippedUnknownStockCount: number;
+  readonly skippedUnknownStockSourceCount: number;
   readonly skippedCaseCollisionVariantsCount: number;
-  readonly unmappedMasterSkusCount: number;
+  readonly skippedMultiPoolConflictsCount: number;
+  readonly multiPoolConflicts: ReadonlyArray<MultiPoolConflictCandidate>;
+  readonly unmatchedMasterSkusCount: number;
   readonly unmatchedMasterSkusSample: ReadonlyArray<{ readonly sku: string; readonly stock: number }>;
   readonly updates: ReadonlyArray<MarketplaceStockUpdateCandidate>;
   readonly creates: ReadonlyArray<MarketplaceStockCreateCandidate>;
@@ -96,6 +152,8 @@ export interface ApplyMarketplaceStockSyncParams {
   readonly previewToken: string;
   readonly createMissingSkus?: boolean;
   readonly freshWindowMs?: number;
+  readonly maxObservationAgeMs?: number;
+  readonly nowMs?: number;
   readonly operatorId: string;
   readonly batchId?: string;
   readonly skuMappingService?: SkuMappingService;
@@ -105,10 +163,12 @@ export interface ApplyMarketplaceStockSyncResult {
   readonly batchId: string;
   readonly updatedCount: number;
   readonly createdCount: number;
+  readonly replayedCount: number;
   readonly recipesActivatedCount: number;
   readonly unchangedCount: number;
   readonly skippedComboVariantsCount: number;
   readonly skippedCaseCollisionVariantsCount: number;
+  readonly skippedMultiPoolConflictsCount: number;
   readonly unmatchedMasterSkusCount: number;
   readonly totalPhysicalBefore: number;
   readonly totalPhysicalAfter: number;
@@ -122,6 +182,7 @@ interface InventoryMasterRow {
   readonly reserved_quantity: number;
   readonly cost_price: number;
   readonly selling_price: number;
+  readonly updated_at: number;
 }
 
 interface JoinedCatalogRow {
@@ -131,6 +192,7 @@ interface JoinedCatalogRow {
   readonly variant_id: string;
   readonly content_json: string;
   readonly changed_at: number;
+  readonly last_seen_revision: number | null;
   readonly recipe_version_id: string | null;
   readonly comp_master_sku: string | null;
   readonly comp_qty: number | null;
@@ -139,14 +201,19 @@ interface JoinedCatalogRow {
 interface ParsedObservation {
   readonly channel: string;
   readonly shopId: string;
+  readonly poolId: string | null;
+  readonly poolName: string | null;
   readonly itemId: string;
   readonly variantId: string;
   readonly externalSku: string;
   readonly title: string;
   readonly variantName: string | null;
   readonly stockQuantity: number;
+  readonly stockSource: MarketplaceStockSource;
   readonly price: number | null;
+  readonly observedAt: number;
   readonly changedAt: number;
+  readonly lastSeenRevision: number | null;
   readonly matchedVia: 'ACTIVE_RECIPE' | 'EXACT_SKU' | 'CASE_INSENSITIVE_SKU' | 'NEW_SKU';
 }
 
@@ -164,7 +231,7 @@ function computePreviewToken(payload: {
     createMissingSkus: payload.createMissingSkus,
     updates: [...payload.updates]
       .sort((a, b) => (a.sku < b.sku ? -1 : a.sku > b.sku ? 1 : 0))
-      .map((u) => [u.sku, u.currentStock, u.targetStock]),
+      .map((u) => [u.sku, u.currentStock, u.targetStock, u.expectedUpdatedAt]),
     creates: [...payload.creates]
       .sort((a, b) => (a.sku < b.sku ? -1 : a.sku > b.sku ? 1 : 0))
       .map((c) => [c.sku, c.targetStock]),
@@ -177,40 +244,77 @@ function consolidateFreshObservations(
   freshWindowMs: number
 ): {
   readonly targetStock: number;
+  readonly observedMin: number;
+  readonly observedMax: number;
   readonly hasCrossShopDivergence: boolean;
+  readonly stockSources: ReadonlyArray<MarketplaceStockSource>;
   readonly freshSources: ReadonlyArray<ParsedObservation>;
 } {
-  const sorted = [...observations].sort((a, b) => b.changedAt - a.changedAt);
-  const maxChangedAt = sorted[0].changedAt;
-  const freshSources = sorted.filter((o) => maxChangedAt - o.changedAt <= freshWindowMs);
+  const sorted = [...observations].sort(
+    (a, b) => b.observedAt - a.observedAt || b.changedAt - a.changedAt
+  );
+  const maxObservedAt = sorted[0].observedAt;
+  const freshSources = sorted.filter((o) => maxObservedAt - o.observedAt <= freshWindowMs);
   let minStock = freshSources[0].stockQuantity;
   let maxStock = freshSources[0].stockQuantity;
+  const sourceSet = new Set<MarketplaceStockSource>();
   for (const s of freshSources) {
     if (s.stockQuantity < minStock) minStock = s.stockQuantity;
     if (s.stockQuantity > maxStock) maxStock = s.stockQuantity;
+    sourceSet.add(s.stockSource);
   }
   return {
     targetStock: minStock,
+    observedMin: minStock,
+    observedMax: maxStock,
     hasCrossShopDivergence: minStock !== maxStock,
+    stockSources: Array.from(sourceSet).sort(),
     freshSources,
   };
+}
+
+function groupObservationsByPool(observations: ReadonlyArray<ParsedObservation>): Map<string, ParsedObservation[]> {
+  const byPool = new Map<string, ParsedObservation[]>();
+  for (const obs of observations) {
+    const poolKey = obs.poolId ?? '__SHARED_UNALLOCATED__';
+    const arr = byPool.get(poolKey) ?? [];
+    arr.push(obs);
+    byPool.set(poolKey, arr);
+  }
+  return byPool;
 }
 
 function toSourceRef(obs: ParsedObservation): MarketplaceStockSourceRef {
   return {
     channel: obs.channel,
     shopId: obs.shopId,
+    poolId: obs.poolId,
+    poolName: obs.poolName,
     itemId: obs.itemId,
     variantId: obs.variantId,
     externalSku: obs.externalSku,
     stockQuantity: obs.stockQuantity,
+    stockSource: obs.stockSource,
     price: obs.price,
+    observedAt: obs.observedAt,
     changedAt: obs.changedAt,
+    lastSeenRevision: obs.lastSeenRevision,
     matchedVia: obs.matchedVia,
   };
 }
 
 export class MarketplaceStockSyncService {
+  private readonly ledgerService: InventoryLedgerService;
+  private readonly skuMappingService: SkuMappingService;
+
+  constructor(deps?: {
+    readonly ledgerService?: InventoryLedgerService;
+    readonly skuMappingService?: SkuMappingService;
+  }) {
+    this.skuMappingService = deps?.skuMappingService ?? new SkuMappingService();
+    this.ledgerService = deps?.ledgerService ?? new InventoryLedgerService(this.skuMappingService);
+  }
+
   /** Safe read of inventory_pool_runtime.enabled (returns false when migration 0016 is absent in minimal fixtures). */
   async isPoolRuntimeEnabledSafe(db: D1Database): Promise<boolean> {
     try {
@@ -236,22 +340,65 @@ export class MarketplaceStockSyncService {
     }
   }
 
-  /** Build deterministic, read-only preview of marketplace 1:1 stock changes vs current `inventory`. */
+  private async loadShopPoolAssignmentsSafe(
+    db: D1Database
+  ): Promise<Map<string, { readonly poolId: string | null; readonly poolName: string | null }>> {
+    const map = new Map<string, { readonly poolId: string | null; readonly poolName: string | null }>();
+    try {
+      const rows = (
+        await db
+          .prepare(
+            `SELECT a.channel, a.shop_id, a.pool_id, p.name AS pool_name
+             FROM inventory_shop_pool_drafts a
+             LEFT JOIN inventory_pools p ON p.id = a.pool_id AND p.archived_at IS NULL`
+          )
+          .all<{ channel: string; shop_id: string; pool_id: string | null; pool_name: string | null }>()
+      ).results ?? [];
+      for (const r of rows) {
+        if (!r?.channel || !r?.shop_id) continue;
+        const activePoolId = r.pool_id && r.pool_name ? String(r.pool_id) : null;
+        map.set(`${r.channel}\u0000${r.shop_id}`, {
+          poolId: activePoolId,
+          poolName: activePoolId ? String(r.pool_name) : null,
+        });
+      }
+    } catch (err) {
+      if (!isMissingTableError(err) && !/no such column:\s*archived_at/i.test(String(err))) {
+        throw err;
+      }
+    }
+    return map;
+  }
+
+  /** Build deterministic, read-only reconciliation preview of marketplace 1:1 observations vs physical `inventory`. */
   async previewMarketplaceStockSync(
     db: D1Database,
-    options: { readonly createMissingSkus?: boolean; readonly freshWindowMs?: number } = {}
+    options: {
+      readonly createMissingSkus?: boolean;
+      readonly freshWindowMs?: number;
+      readonly maxObservationAgeMs?: number;
+      readonly nowMs?: number;
+    } = {}
   ): Promise<MarketplaceStockPreviewResult> {
     await this.assertMarketplacePullAllowed(db);
 
+    const loadedPolicy = await loadInventoryDefaultsPolicy(db);
+    const policy = loadedPolicy.policy;
+    const nowMs =
+      typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) ? Math.trunc(options.nowMs) : Date.now();
     const createMissingSkus = options.createMissingSkus !== false;
-    const rawFreshMs = Number(options.freshWindowMs ?? DEFAULT_FRESH_WINDOW_MS);
-    const freshWindowMs = Number.isFinite(rawFreshMs) && rawFreshMs >= 0 ? rawFreshMs : DEFAULT_FRESH_WINDOW_MS;
+    const rawFreshMs = Number(options.freshWindowMs ?? policy.freshWindowMs);
+    const freshWindowMs =
+      Number.isFinite(rawFreshMs) && rawFreshMs >= 0 ? Math.trunc(rawFreshMs) : policy.freshWindowMs;
+    const rawMaxAgeMs = Number(options.maxObservationAgeMs ?? policy.maxObservationAgeMs);
+    const maxObservationAgeMs =
+      Number.isFinite(rawMaxAgeMs) && rawMaxAgeMs > 0 ? Math.trunc(rawMaxAgeMs) : policy.maxObservationAgeMs;
 
     const invRows =
       (
         await db
           .prepare(
-            'SELECT sku, product_name, stock_quantity, reserved_quantity, cost_price, selling_price FROM inventory;'
+            'SELECT sku, product_name, stock_quantity, reserved_quantity, cost_price, selling_price, updated_at FROM inventory;'
           )
           .all<InventoryMasterRow>()
       ).results ?? [];
@@ -268,6 +415,7 @@ export class MarketplaceStockSyncService {
         reserved_quantity: Number(row.reserved_quantity || 0),
         cost_price: Number(row.cost_price || 0),
         selling_price: Number(row.selling_price || 0),
+        updated_at: Number(row.updated_at || 0),
       };
       exactMap.set(sku, normalizedRow);
       const lower = sku.toLowerCase();
@@ -276,13 +424,19 @@ export class MarketplaceStockSyncService {
       lowerGroups.set(lower, arr);
     }
 
+    const [scanWindows, shopPools] = await Promise.all([
+      this.skuMappingService.getLatestCompletedCatalogScanWindows(db),
+      this.loadShopPoolAssignmentsSafe(db),
+    ]);
+
     let catalogRows: JoinedCatalogRow[] = [];
     try {
       catalogRows =
         (
           await db
             .prepare(`
-              SELECT c.channel, c.shop_id, c.item_id, c.variant_id, c.content_json, c.changed_at,
+              SELECT c.channel, c.shop_id, c.item_id, c.variant_id, c.content_json,
+                     c.changed_at, c.last_seen_revision,
                      a.recipe_version_id, rc.master_sku AS comp_master_sku, rc.quantity AS comp_qty
               FROM inventory_catalog_variants c
               INNER JOIN shops s
@@ -302,7 +456,6 @@ export class MarketplaceStockSyncService {
       catalogRows = [];
     }
 
-    // Group joined recipe components per exact marketplace variant
     const variantsByKey = new Map<
       string,
       {
@@ -312,6 +465,7 @@ export class MarketplaceStockSyncService {
         variantId: string;
         contentJson: string;
         changedAt: number;
+        lastSeenRevision: number | null;
         recipeVersionId: string | null;
         components: Array<{ masterSku: string; quantity: number }>;
       }
@@ -328,6 +482,10 @@ export class MarketplaceStockSyncService {
           variantId: String(r.variant_id),
           contentJson: r.content_json,
           changedAt: Number(r.changed_at || 0),
+          lastSeenRevision:
+            r.last_seen_revision !== null && r.last_seen_revision !== undefined
+              ? Number(r.last_seen_revision)
+              : null,
           recipeVersionId: r.recipe_version_id ? String(r.recipe_version_id) : null,
           components: [],
         };
@@ -343,6 +501,10 @@ export class MarketplaceStockSyncService {
 
     let skippedComboVariantsCount = 0;
     let skippedStaleVariantsCount = 0;
+    let skippedIncompleteSnapshotVariantsCount = 0;
+    let skippedStaleSnapshotVariantsCount = 0;
+    let skippedUnknownStockCount = 0;
+    let skippedUnknownStockSourceCount = 0;
     let skippedCaseCollisionVariantsCount = 0;
 
     const existingObservations = new Map<string, ParsedObservation[]>();
@@ -362,65 +524,93 @@ export class MarketplaceStockSyncService {
         continue;
       }
 
+      const rawStockSource = typeof parsed.stockSource === 'string' ? parsed.stockSource.trim() : '';
+      if (!VALID_MARKETPLACE_STOCK_SOURCES.has(rawStockSource as MarketplaceStockSource)) {
+        skippedUnknownStockSourceCount++;
+        continue;
+      }
+      const stockSource = rawStockSource as MarketplaceStockSource;
+
       const stockQty = parsed.stockQuantity;
       if (typeof stockQty !== 'number' || !Number.isInteger(stockQty) || stockQty < 0) {
+        skippedUnknownStockCount++;
         continue;
       }
 
-      const rawPrice = Number(parsed.price);
+      const shopKey = `${v.channel}\u0000${v.shopId}`;
+      const scanWin: CatalogScanWindow | undefined = scanWindows.get(shopKey);
+      if (scanWin) {
+        if (!scanWin.completed) {
+          skippedIncompleteSnapshotVariantsCount++;
+          continue;
+        }
+        if (
+          v.lastSeenRevision !== null &&
+          scanWin.scanStartRevision !== null &&
+          v.lastSeenRevision < scanWin.scanStartRevision
+        ) {
+          skippedStaleVariantsCount++;
+          continue;
+        }
+      }
+      const observedAt = scanWin?.updatedAt ?? v.changedAt;
+      if (!Number.isFinite(observedAt) || nowMs - observedAt > maxObservationAgeMs) {
+        skippedStaleSnapshotVariantsCount++;
+        continue;
+      }
+
+      const poolAssignment = shopPools.get(shopKey);
+      const poolId = poolAssignment?.poolId ?? null;
+      const poolName = poolAssignment?.poolName ?? null;
+      const rawPrice = parsed.price === null || parsed.price === undefined ? NaN : Number(parsed.price);
       const price = Number.isFinite(rawPrice) && rawPrice > 0 ? Math.round(rawPrice) : null;
       const extSku = typeof parsed.externalSku === 'string' ? parsed.externalSku.trim() : '';
       const title = typeof parsed.title === 'string' ? parsed.title.trim() : '';
-      const variantName = typeof parsed.variantName === 'string' && parsed.variantName.trim() ? parsed.variantName.trim() : null;
+      const variantName =
+        typeof parsed.variantName === 'string' && parsed.variantName.trim() ? parsed.variantName.trim() : null;
+
+      const makeObs = (
+        resolvedSku: string,
+        matchedVia: ParsedObservation['matchedVia']
+      ): ParsedObservation => ({
+        channel: v.channel,
+        shopId: v.shopId,
+        poolId,
+        poolName,
+        itemId: v.itemId,
+        variantId: v.variantId,
+        externalSku: resolvedSku,
+        title,
+        variantName,
+        stockQuantity: stockQty,
+        stockSource,
+        price,
+        observedAt,
+        changedAt: v.changedAt,
+        lastSeenRevision: v.lastSeenRevision,
+        matchedVia,
+      });
 
       if (v.recipeVersionId) {
-        // Active recipe present: ONLY treat strict 1:1 recipes (1 component with quantity 1) as stock source
         if (v.components.length !== 1 || v.components[0].quantity !== 1) {
           skippedComboVariantsCount++;
           continue;
         }
         const targetSku = v.components[0].masterSku;
         if (!exactMap.has(targetSku)) continue;
-        const obs: ParsedObservation = {
-          channel: v.channel,
-          shopId: v.shopId,
-          itemId: v.itemId,
-          variantId: v.variantId,
-          externalSku: extSku || targetSku,
-          title,
-          variantName,
-          stockQuantity: stockQty,
-          price,
-          changedAt: v.changedAt,
-          matchedVia: 'ACTIVE_RECIPE',
-        };
         const arr = existingObservations.get(targetSku) ?? [];
-        arr.push(obs);
+        arr.push(makeObs(extSku || targetSku, 'ACTIVE_RECIPE'));
         existingObservations.set(targetSku, arr);
         continue;
       }
 
-      // No active recipe: respect manual unlink and skip auto-matching until re-linked
       if (parsed.manualUnlinkAt != null) continue;
       if (!extSku) continue;
 
       const exactTarget = exactMap.get(extSku);
       if (exactTarget) {
-        const obs: ParsedObservation = {
-          channel: v.channel,
-          shopId: v.shopId,
-          itemId: v.itemId,
-          variantId: v.variantId,
-          externalSku: extSku,
-          title,
-          variantName,
-          stockQuantity: stockQty,
-          price,
-          changedAt: v.changedAt,
-          matchedVia: 'EXACT_SKU',
-        };
         const arr = existingObservations.get(exactTarget.sku) ?? [];
-        arr.push(obs);
+        arr.push(makeObs(extSku, 'EXACT_SKU'));
         existingObservations.set(exactTarget.sku, arr);
         continue;
       }
@@ -432,51 +622,40 @@ export class MarketplaceStockSyncService {
       }
       if (ciGroup && ciGroup.length === 1) {
         const masterRow = ciGroup[0];
-        const obs: ParsedObservation = {
-          channel: v.channel,
-          shopId: v.shopId,
-          itemId: v.itemId,
-          variantId: v.variantId,
-          externalSku: extSku,
-          title,
-          variantName,
-          stockQuantity: stockQty,
-          price,
-          changedAt: v.changedAt,
-          matchedVia: 'CASE_INSENSITIVE_SKU',
-        };
         const arr = existingObservations.get(masterRow.sku) ?? [];
-        arr.push(obs);
+        arr.push(makeObs(extSku, 'CASE_INSENSITIVE_SKU'));
         existingObservations.set(masterRow.sku, arr);
         continue;
       }
 
       if (createMissingSkus) {
         const lowerKey = extSku.toLowerCase();
-        const obs: ParsedObservation = {
-          channel: v.channel,
-          shopId: v.shopId,
-          itemId: v.itemId,
-          variantId: v.variantId,
-          externalSku: extSku,
-          title,
-          variantName,
-          stockQuantity: stockQty,
-          price,
-          changedAt: v.changedAt,
-          matchedVia: 'NEW_SKU',
-        };
         const arr = createObservationsByLower.get(lowerKey) ?? [];
-        arr.push(obs);
+        arr.push(makeObs(extSku, 'NEW_SKU'));
         createObservationsByLower.set(lowerKey, arr);
       }
     }
 
     const updates: MarketplaceStockUpdateCandidate[] = [];
     const unmatchedMasterSkus: Array<{ sku: string; stock: number }> = [];
+    const multiPoolConflicts: MultiPoolConflictCandidate[] = [];
     let unchangedCount = 0;
     let totalPhysicalBefore = 0;
     let totalPhysicalAfter = 0;
+
+    const toPoolConflict = (sku: string, byPool: Map<string, ParsedObservation[]>): MultiPoolConflictCandidate => ({
+      sku,
+      pools: Array.from(byPool.values()).map((poolObs) => {
+        const cons = consolidateFreshObservations(poolObs, freshWindowMs);
+        return {
+          poolId: poolObs[0].poolId,
+          poolName: poolObs[0].poolName,
+          minStock: cons.observedMin,
+          maxStock: cons.observedMax,
+          sources: cons.freshSources.map(toSourceRef),
+        };
+      }),
+    });
 
     for (const row of exactMap.values()) {
       totalPhysicalBefore += row.stock_quantity;
@@ -486,8 +665,21 @@ export class MarketplaceStockSyncService {
         totalPhysicalAfter += row.stock_quantity;
         continue;
       }
-      const { targetStock: rawTargetStock, hasCrossShopDivergence, freshSources } = consolidateFreshObservations(obs, freshWindowMs);
-      // Preserve reserved stock invariant (physical stock must never drop below active reservations)
+      const byPool = groupObservationsByPool(obs);
+      if (byPool.size >= 2) {
+        multiPoolConflicts.push(toPoolConflict(row.sku, byPool));
+        totalPhysicalAfter += row.stock_quantity;
+        continue;
+      }
+      const singlePoolObs = Array.from(byPool.values())[0];
+      const {
+        targetStock: rawTargetStock,
+        observedMin,
+        observedMax,
+        hasCrossShopDivergence,
+        stockSources,
+        freshSources,
+      } = consolidateFreshObservations(singlePoolObs, freshWindowMs);
       const targetStock = Math.max(rawTargetStock, row.reserved_quantity);
       totalPhysicalAfter += targetStock;
       if (targetStock === row.stock_quantity) {
@@ -504,11 +696,19 @@ export class MarketplaceStockSyncService {
       updates.push({
         sku: row.sku,
         productName: displayName,
+        poolId: latestObs.poolId,
         currentStock: row.stock_quantity,
+        reservedQuantity: row.reserved_quantity,
+        currentAvailable: row.stock_quantity - row.reserved_quantity,
         targetStock,
         delta: targetStock - row.stock_quantity,
+        expectedUpdatedAt: row.updated_at,
         costPrice: row.cost_price,
-        reservedQuantity: row.reserved_quantity,
+        costStatus: row.cost_price > 0 ? 'CONFIGURED' : 'UNKNOWN',
+        observedMin,
+        observedMax,
+        observationBasis: 'MARKETPLACE_AVAILABLE_OBSERVATION',
+        stockSources,
         hasCrossShopDivergence,
         sources: freshSources.map(toSourceRef),
       });
@@ -517,18 +717,41 @@ export class MarketplaceStockSyncService {
     const creates: MarketplaceStockCreateCandidate[] = [];
     if (createMissingSkus) {
       for (const obsList of createObservationsByLower.values()) {
-        const { targetStock, hasCrossShopDivergence, freshSources } = consolidateFreshObservations(obsList, freshWindowMs);
+        const byPool = groupObservationsByPool(obsList);
+        if (byPool.size >= 2) {
+          multiPoolConflicts.push(toPoolConflict(obsList[0].externalSku, byPool));
+          continue;
+        }
+        const singlePoolObs = Array.from(byPool.values())[0];
+        const {
+          targetStock,
+          observedMin,
+          observedMax,
+          hasCrossShopDivergence,
+          stockSources,
+          freshSources,
+        } = consolidateFreshObservations(singlePoolObs, freshWindowMs);
         const canonical = freshSources[0];
         const productName = canonical.variantName
           ? `${canonical.title} (${canonical.variantName})`.slice(0, 200)
           : (canonical.title || canonical.externalSku).slice(0, 200);
-        const sellingPrice = canonical.price ?? 0;
+        const sellingPrice = canonical.price;
         totalPhysicalAfter += targetStock;
         creates.push({
           sku: canonical.externalSku,
           productName,
+          poolId: canonical.poolId,
           targetStock,
+          costPrice: null,
+          costStatus: 'UNKNOWN',
           sellingPrice,
+          sellingPriceStatus: sellingPrice !== null ? 'MARKETPLACE_OBSERVED' : 'UNKNOWN',
+          weightG: null,
+          shelfLocation: policy.marketplaceUnassignedShelfLocation,
+          observedMin,
+          observedMax,
+          observationBasis: 'MARKETPLACE_AVAILABLE_OBSERVATION',
+          stockSources,
           hasCrossShopDivergence,
           sources: freshSources.map(toSourceRef),
         });
@@ -538,6 +761,7 @@ export class MarketplaceStockSyncService {
     updates.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta) || (a.sku < b.sku ? -1 : 1));
     creates.sort((a, b) => b.targetStock - a.targetStock || (a.sku < b.sku ? -1 : 1));
     unmatchedMasterSkus.sort((a, b) => b.stock - a.stock || (a.sku < b.sku ? -1 : 1));
+    multiPoolConflicts.sort((a, b) => (a.sku < b.sku ? -1 : a.sku > b.sku ? 1 : 0));
 
     const previewToken = computePreviewToken({ createMissingSkus, updates, creates });
 
@@ -545,6 +769,9 @@ export class MarketplaceStockSyncService {
       poolRuntimeEnabled: false,
       createMissingSkus,
       freshWindowMs,
+      maxObservationAgeMs,
+      defaultsPolicy: policy,
+      defaultsPolicyProvenance: loadedPolicy.provenance,
       totalMasterSkusBefore: exactMap.size,
       totalPhysicalBefore,
       totalPhysicalAfter,
@@ -553,7 +780,13 @@ export class MarketplaceStockSyncService {
       unchangedCount,
       skippedComboVariantsCount,
       skippedStaleVariantsCount,
+      skippedIncompleteSnapshotVariantsCount,
+      skippedStaleSnapshotVariantsCount,
+      skippedUnknownStockCount,
+      skippedUnknownStockSourceCount,
       skippedCaseCollisionVariantsCount,
+      skippedMultiPoolConflictsCount: multiPoolConflicts.length,
+      multiPoolConflicts,
       unmatchedMasterSkusCount: unmatchedMasterSkus.length,
       unmatchedMasterSkusSample: unmatchedMasterSkus.slice(0, 20),
       updates,
@@ -562,7 +795,10 @@ export class MarketplaceStockSyncService {
     };
   }
 
-  /** Apply a previewed marketplace stock baseline atomically in bounded batches with rollbackable BULK_ADJUST ledger rows. */
+  /**
+   * Applies a confirmed preview via canonical `InventoryLedgerService.applyMarketplaceReconciliationBatch`.
+   * Zero direct SQL writes to `inventory` or `stock_movements_ledger` occur outside `InventoryLedgerService`.
+   */
   async applyMarketplaceStockSync(
     db: D1Database,
     params: ApplyMarketplaceStockSyncParams
@@ -583,6 +819,8 @@ export class MarketplaceStockSyncService {
     const preview = await this.previewMarketplaceStockSync(db, {
       createMissingSkus,
       freshWindowMs: params.freshWindowMs,
+      maxObservationAgeMs: params.maxObservationAgeMs,
+      nowMs: params.nowMs,
     });
 
     if (preview.previewToken !== token) {
@@ -603,10 +841,12 @@ export class MarketplaceStockSyncService {
         batchId,
         updatedCount: 0,
         createdCount: 0,
+        replayedCount: 0,
         recipesActivatedCount: 0,
         unchangedCount: preview.unchangedCount,
         skippedComboVariantsCount: preview.skippedComboVariantsCount,
         skippedCaseCollisionVariantsCount: preview.skippedCaseCollisionVariantsCount,
+        skippedMultiPoolConflictsCount: preview.skippedMultiPoolConflictsCount,
         unmatchedMasterSkusCount: preview.unmatchedMasterSkusCount,
         totalPhysicalBefore: preview.totalPhysicalBefore,
         totalPhysicalAfter: preview.totalPhysicalAfter,
@@ -614,148 +854,39 @@ export class MarketplaceStockSyncService {
       };
     }
 
-    const runSyncChunkWithConflictGuard = async (stmts: D1PreparedStatement[], appliedBeforeCount: number) => {
-      try {
-        await db.batch(stmts);
-      } catch (err) {
-        const msg = String(err instanceof Error ? err.message : err);
-        if (/NOT NULL constraint failed:\s*stock_movements_ledger\.sku|UNIQUE constraint failed/i.test(msg)) {
-          const partialNote =
-            appliedBeforeCount > 0
-              ? ` (batchId=${batchId} đã ghi ${appliedBeforeCount} SKU trước đó; vui lòng tải lại xem trước hoặc hoàn tác lô)`
-              : '';
-          throw new InventoryLedgerError(
-            'INVENTORY_CONFLICT',
-            409,
-            `Dữ liệu tồn kho đã thay đổi đồng thời trong lúc áp dụng. Vui lòng xem trước lại.${partialNote}`
-          );
-        }
-        throw err;
-      }
-    };
-
-    const now = Date.now();
     const operatorId = (params.operatorId || 'system').trim() || 'system';
-    const note = `Đồng bộ tồn chuẩn từ API Sàn (${batchId})`;
-    let committedChunksSkus = 0;
+    const writeRes = await this.ledgerService.applyMarketplaceReconciliationBatch(db, {
+      batchId,
+      operatorId,
+      policy: preview.defaultsPolicy,
+      updates: preview.updates.map((u) => ({
+        sku: u.sku,
+        currentStock: u.currentStock,
+        reservedQuantity: u.reservedQuantity,
+        targetStock: u.targetStock,
+        delta: u.delta,
+        expectedUpdatedAt: u.expectedUpdatedAt,
+      })),
+      creates: preview.creates.map((c) => ({
+        sku: c.sku,
+        productName: c.productName,
+        targetStock: c.targetStock,
+        sellingPrice: c.sellingPrice,
+      })),
+    });
 
-    // 1. Update existing Master SKUs in bounded batches
-    for (let i = 0; i < preview.updates.length; i += MAX_D1_CHUNK_SKUS) {
-      const chunk = preview.updates.slice(i, i + MAX_D1_CHUNK_SKUS);
-      const stmts: D1PreparedStatement[] = [];
-      for (let j = 0; j < chunk.length; j++) {
-        const u = chunk[j];
-        const movId = `mov_${now}_u_${i + j}_${crypto.randomUUID().slice(0, 6)}`;
-        const idemKey = `mkt_sync:${batchId}:upd:${u.sku}`;
-        stmts.push(
-          db
-            .prepare(
-              `INSERT INTO stock_movements_ledger (
-                id, idempotency_key, sku, shop_id, order_sn, batch_id,
-                movement_type, delta_physical, delta_reserved,
-                physical_after, reserved_after, operator_id, note, created_at
-              ) VALUES (
-                ?, ?,
-                CASE WHEN EXISTS(
-                  SELECT 1 FROM inventory
-                  WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND ? >= reserved_quantity
-                ) THEN ? ELSE NULL END,
-                NULL, NULL, ?, 'BULK_ADJUST', ?, 0, ?, ?, ?, ?, ?
-              )`
-            )
-            .bind(
-              movId,
-              idemKey,
-              u.sku,
-              u.currentStock,
-              u.reservedQuantity,
-              u.targetStock,
-              u.sku,
-              batchId,
-              u.delta,
-              u.targetStock,
-              u.reservedQuantity,
-              operatorId,
-              note,
-              now
-            )
-        );
-        stmts.push(
-          db
-            .prepare(
-              `UPDATE inventory
-               SET stock_quantity = ?, updated_at = ?
-               WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ?`
-            )
-            .bind(u.targetStock, now, u.sku, u.currentStock, u.reservedQuantity)
-        );
-      }
-      await runSyncChunkWithConflictGuard(stmts, committedChunksSkus);
-      committedChunksSkus += chunk.length;
-    }
-
-    // 2. Create missing 1:1 SKUs cleanly in bounded batches with atomic CAS against concurrent SKU creation
-    const affectedShops = new Map<string, { channel: string; shopId: string }>();
-    for (let i = 0; i < preview.creates.length; i += MAX_D1_CHUNK_SKUS) {
-      const chunk = preview.creates.slice(i, i + MAX_D1_CHUNK_SKUS);
-      const stmts: D1PreparedStatement[] = [];
-      for (let j = 0; j < chunk.length; j++) {
-        const c = chunk[j];
+    let recipesActivatedCount = 0;
+    const mappingSvc = params.skuMappingService ?? this.skuMappingService;
+    if (preview.creates.length > 0) {
+      const affectedShops = new Map<string, { channel: string; shopId: string }>();
+      for (const c of preview.creates) {
         for (const s of c.sources) {
           affectedShops.set(`${s.channel}\u0000${s.shopId}`, { channel: s.channel, shopId: s.shopId });
         }
-        const invId = `inv-${crypto.randomUUID().slice(0, 12)}`;
-        const prodId = `prod-${crypto.randomUUID().slice(0, 12)}`;
-        const movId = `mov_${now}_c_${i + j}_${crypto.randomUUID().slice(0, 6)}`;
-        const idemKey = `mkt_sync:${batchId}:crt:${c.sku}`;
-
-        stmts.push(
-          db
-            .prepare(
-              `INSERT INTO stock_movements_ledger (
-                id, idempotency_key, sku, shop_id, order_sn, batch_id,
-                movement_type, delta_physical, delta_reserved,
-                physical_after, reserved_after, operator_id, note, created_at
-              ) VALUES (
-                ?, ?,
-                CASE WHEN NOT EXISTS(SELECT 1 FROM inventory WHERE sku = ?) THEN ? ELSE NULL END,
-                NULL, NULL, ?, 'BULK_ADJUST', ?, 0, ?, 0, ?, ?, ?
-              )`
-            )
-            .bind(movId, idemKey, c.sku, c.sku, batchId, c.targetStock, c.targetStock, operatorId, note, now)
-        );
-        stmts.push(
-          db
-            .prepare(
-              `INSERT INTO inventory (
-                id, sku, barcode, product_name, shelf_location,
-                stock_quantity, reserved_quantity, min_stock_alert,
-                cost_price, selling_price, updated_at
-              ) VALUES (?, ?, ?, ?, 'A-01', ?, 0, 5, 0, ?, ?)`
-            )
-            .bind(invId, c.sku, c.sku, c.productName, c.targetStock, c.sellingPrice, now)
-        );
-        stmts.push(
-          db
-            .prepare(
-              `INSERT OR IGNORE INTO inventory_products (
-                id, sku, parent_sku, variant_name, category_tag, status,
-                unit_price, cost_price, weight_g, lead_time_days, safety_buffer, updated_at
-              ) VALUES (?, ?, NULL, NULL, NULL, 'ACTIVE', ?, 0, 0, 7, 5, ?)`
-            )
-            .bind(prodId, c.sku, c.sellingPrice, now)
-        );
       }
-      await runSyncChunkWithConflictGuard(stmts, committedChunksSkus);
-      committedChunksSkus += chunk.length;
-    }
-
-    // 3. Auto-activate exact 1:1 recipes for affected shops when new SKUs were created
-    let recipesActivatedCount = 0;
-    if (params.skuMappingService && preview.creates.length > 0) {
       for (const shop of affectedShops.values()) {
         try {
-          const res = await params.skuMappingService.autoActivateExactCatalogMappings(db, shop, operatorId);
+          const res = await mappingSvc.autoActivateExactCatalogMappings(db, shop, operatorId);
           recipesActivatedCount += Number(res?.activatedCount || 0);
         } catch {
           // Non-fatal: new inventory & ledger rows are already committed
@@ -763,54 +894,20 @@ export class MarketplaceStockSyncService {
       }
     }
 
-    try {
-      await db
-        .prepare(
-          `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
-           VALUES (?, ?, 'MARKETPLACE_STOCK_SYNC_APPLY', 'INVENTORY', ?, ?, ?)`
-        )
-        .bind(
-          `aud_mktsync_${now}_${crypto.randomUUID().slice(0, 6)}`,
-          operatorId,
-          batchId,
-          `Marketplace sync batch ${batchId}: updated=${preview.updates.length}, created=${preview.creates.length}, recipesActivated=${recipesActivatedCount}`,
-          now
-        )
-        .run();
-    } catch {
-      // Non-fatal in minimal fixtures without audit_logs
-    }
-
-    bumpInventoryReadRevision(db);
-
     return {
       batchId,
-      updatedCount: preview.updates.length,
-      createdCount: preview.creates.length,
+      updatedCount: writeRes.updatedAppliedCount,
+      createdCount: writeRes.createdAppliedCount,
+      replayedCount: writeRes.replayedCount,
       recipesActivatedCount,
       unchangedCount: preview.unchangedCount,
       skippedComboVariantsCount: preview.skippedComboVariantsCount,
       skippedCaseCollisionVariantsCount: preview.skippedCaseCollisionVariantsCount,
+      skippedMultiPoolConflictsCount: preview.skippedMultiPoolConflictsCount,
       unmatchedMasterSkusCount: preview.unmatchedMasterSkusCount,
       totalPhysicalBefore: preview.totalPhysicalBefore,
       totalPhysicalAfter: preview.totalPhysicalAfter,
       noChanges: false,
     };
-  }
-
-  /** Used by CronReconcilerService after fresh catalog updates while poolRuntimeEnabled === 0. */
-  async syncExistingMatchedSkusQuietly(
-    db: D1Database,
-    operatorId: string = 'cron-reconciler'
-  ): Promise<ApplyMarketplaceStockSyncResult | null> {
-    if (await this.isPoolRuntimeEnabledSafe(db)) return null;
-    const preview = await this.previewMarketplaceStockSync(db, { createMissingSkus: false });
-    if (preview.updates.length === 0) return null;
-    return this.applyMarketplaceStockSync(db, {
-      confirmed: true,
-      previewToken: preview.previewToken,
-      createMissingSkus: false,
-      operatorId,
-    });
   }
 }

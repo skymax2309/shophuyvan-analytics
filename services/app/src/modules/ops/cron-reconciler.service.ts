@@ -23,7 +23,7 @@ import { sanitizeTrackingNumber } from '../orders/order-metadata.util.ts';
 import { OrderReturnsService, classifyReturnType } from '../orders/order-returns.service.ts';
 import { TikTokRemoteQueueService } from '../channels/tiktok/tiktok-remote-queue.service.ts';
 import { SkuMappingService } from '../inventory/sku-mapping.service.ts';
-import { MarketplaceStockSyncService } from '../inventory/marketplace-stock-sync.service.ts';
+import { loadInventoryDefaultsPolicy } from '../inventory/inventory-defaults.config.ts';
 
 export interface ShopReconcileOutcome {
   readonly channel: string;
@@ -41,6 +41,9 @@ export interface ShopReconcileOutcome {
   readonly timelinesRefreshedCount?: number;
   readonly timelinesUpdatedCount?: number;
   readonly returnsEventsEmittedCount?: number;
+  readonly catalogPagesFetched?: number;
+  readonly catalogVariantsChanged?: number;
+  readonly catalogSyncError?: string;
   readonly status: 'OK' | 'SKIPPED' | 'ERROR';
   readonly error?: string;
 }
@@ -60,6 +63,9 @@ export interface CronReconciliationReport {
   readonly totalTimelinesRefreshed?: number;
   readonly totalTimelinesUpdated?: number;
   readonly totalReturnsEventsEmitted?: number;
+  readonly totalCatalogPagesFetched?: number;
+  readonly totalCatalogVariantsChanged?: number;
+  readonly catalogErrorCount?: number;
   readonly deduplicatedSingleFlight?: boolean;
   readonly skippedByQuotaGuard?: boolean;
   readonly quotaLevel?: D1QuotaLevel;
@@ -74,7 +80,6 @@ const DEFAULT_TIMELINE_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_TIMELINE_LIMIT_PER_SHOP = 3;
 const DEFAULT_MAX_TIMELINES_PER_CYCLE = 8;
 const MAX_CRON_ESTIMATED_SUBREQUESTS = 36;
-const DEFAULT_CATALOG_STALE_MS = 6 * 60 * 60 * 1000; // 6 hours catalog refresh cadence
 
 export type MappedReturnLedgerStatus =
   | 'RETURN_REQUESTED'
@@ -129,7 +134,6 @@ export class CronReconcilerService {
   private readonly webhookService: WebhookIngestionService;
   private readonly returnsService: OrderReturnsService;
   private readonly skuMappingService: SkuMappingService;
-  private readonly marketplaceStockSyncService: MarketplaceStockSyncService;
   private static readonly SINGLE_FLIGHT_MAX_AGE_MS = 15_000;
   private activeCyclePromise: { readonly promise: Promise<CronReconciliationReport>; readonly createdAt: number } | null = null;
 
@@ -137,7 +141,6 @@ export class CronReconcilerService {
     this.webhookService = webhookService ?? new WebhookIngestionService();
     this.returnsService = returnsService ?? new OrderReturnsService();
     this.skuMappingService = new SkuMappingService();
-    this.marketplaceStockSyncService = new MarketplaceStockSyncService();
   }
 
   /**
@@ -262,10 +265,14 @@ export class CronReconcilerService {
     let totalTimelinesRefreshed = 0;
     let totalTimelinesUpdated = 0;
     let totalReturnsEventsEmitted = 0;
+    let totalCatalogPagesFetched = 0;
+    let totalCatalogVariantsChanged = 0;
+    let catalogErrorCount = 0;
     let estimatedSubrequests = 0;
     let subrequestBudgetExhausted = false;
-    let anyCatalogChanged = false;
     let errorCount = 0;
+    const { policy: invPolicy } = await loadInventoryDefaultsPolicy(params.db);
+    const catalogStaleMs = invPolicy.catalogStaleMs;
     const timelineLimitPerShop = Math.min(
       25,
       Math.max(1, Math.trunc(params.timelineLimitPerShop ?? DEFAULT_TIMELINE_LIMIT_PER_SHOP))
@@ -325,6 +332,7 @@ export class CronReconcilerService {
           } catch {
             bridgeSess = null;
           }
+          let ttkCatalogSyncError: string | undefined;
           const isSellerCenterShop = Boolean(bridgeSess) || (!shop.access_token && !shop.refresh_token);
           if (isSellerCenterShop) {
             if (
@@ -360,7 +368,7 @@ export class CronReconcilerService {
                     .catch(() => null);
                   const catStale =
                     Boolean(catCp && (catCp.revision > 0 || catCp.updatedAt !== null)) &&
-                    (!catCp!.completed || !catCp!.updatedAt || Date.now() - catCp!.updatedAt >= DEFAULT_CATALOG_STALE_MS);
+                    (!catCp!.completed || !catCp!.updatedAt || Date.now() - catCp!.updatedAt >= catalogStaleMs);
                   if (catStale) {
                     try {
                       await tiktokQueue.enqueueCommand(params.db, {
@@ -374,7 +382,8 @@ export class CronReconcilerService {
                       });
                     } catch (catErr: any) {
                       if (String(catErr?.code || '') !== 'COMMAND_ALREADY_ACTIVE') {
-                        // Non-fatal: catalog enqueue failure must not block return sync
+                        catalogErrorCount++;
+                        ttkCatalogSyncError = String(catErr?.message || catErr?.code || 'TIKTOK_CATALOG_ENQUEUE_FAILED').slice(0, 160);
                       }
                     }
                   }
@@ -397,6 +406,7 @@ export class CronReconcilerService {
               shopName: shop.shop_name,
               tokenRefreshed: false,
               ordersSyncedCount: 0,
+              ...(ttkCatalogSyncError ? { catalogSyncError: ttkCatalogSyncError } : {}),
               status: 'OK',
             });
             continue;
@@ -896,7 +906,11 @@ export class CronReconcilerService {
           }
         }
 
-        // 5. Bounded marketplace catalog & stock refresh (only when stale >= 6h or mid-scan, within subrequest budget)
+        // 5. Bounded marketplace catalog observation refresh (only updates catalog variants & recipes;
+        //    cron MUST NEVER overwrite physical stock from unauthoritative marketplace observations).
+        let catalogPagesFetchedForShop = 0;
+        let catalogVariantsChangedForShop = 0;
+        let catalogSyncErrorForShop: string | undefined;
         if (
           !cronDeferral.skipAll &&
           cronDeferral.deferred.length === 0 &&
@@ -916,7 +930,7 @@ export class CronReconcilerService {
                   shopId: shop.shop_id,
                 });
                 const needsRefresh =
-                  !cp.completed || !cp.updatedAt || Date.now() - cp.updatedAt >= DEFAULT_CATALOG_STALE_MS;
+                  !cp.completed || !cp.updatedAt || Date.now() - cp.updatedAt >= catalogStaleMs;
                 if (needsRefresh) {
                   for (let catPageIdx = 0; catPageIdx < maxPagesThisCycle; catPageIdx++) {
                     if (estimatedSubrequests + catCost > MAX_CRON_ESTIMATED_SUBREQUESTS) break;
@@ -928,7 +942,10 @@ export class CronReconcilerService {
                       expectedRevision: cp.revision,
                       cursor,
                     });
-                    if (saved.changedCount > 0) anyCatalogChanged = true;
+                    catalogPagesFetchedForShop++;
+                    totalCatalogPagesFetched++;
+                    catalogVariantsChangedForShop += saved.changedCount;
+                    totalCatalogVariantsChanged += saved.changedCount;
                     if (catPage.products.length > 0) {
                       try {
                         await this.skuMappingService.autoActivateCatalogPageMappings(
@@ -938,8 +955,9 @@ export class CronReconcilerService {
                           catPage.products,
                           'cron-reconciler'
                         );
-                      } catch {
-                        // Non-fatal
+                      } catch (mapErr: any) {
+                        catalogErrorCount++;
+                        catalogSyncErrorForShop = String(mapErr?.message || mapErr?.code || 'AUTO_ACTIVATE_FAILED').slice(0, 160);
                       }
                     }
                     cp = {
@@ -956,11 +974,12 @@ export class CronReconcilerService {
               }
             }
           } catch (catErr: any) {
-            const catErrMsg = String(catErr?.message || '');
+            const catErrMsg = String(catErr?.message || 'CATALOG_REFRESH_FAILED');
             if (/too many subrequests/i.test(catErrMsg)) {
               subrequestBudgetExhausted = true;
             }
-            // Non-fatal: catalog refresh failure must not fail primary order/return cycle
+            catalogErrorCount++;
+            catalogSyncErrorForShop = catErrMsg.replace(/[\r\n\t]+/g, ' ').slice(0, 160);
           }
         }
 
@@ -990,6 +1009,13 @@ export class CronReconcilerService {
           ...(returnsEventsEmittedForShop > 0
             ? { returnsEventsEmittedCount: returnsEventsEmittedForShop }
             : {}),
+          ...(catalogPagesFetchedForShop > 0
+            ? {
+                catalogPagesFetched: catalogPagesFetchedForShop,
+                catalogVariantsChanged: catalogVariantsChangedForShop,
+              }
+            : {}),
+          ...(catalogSyncErrorForShop ? { catalogSyncError: catalogSyncErrorForShop } : {}),
           status: failedOrdersForShop > 0 ? 'ERROR' : 'OK',
           ...(failedOrdersForShop > 0
             ? { error: `${failedOrdersForShop} order(s) failed during reconciliation: ${firstOrderError}` }
@@ -1015,14 +1041,6 @@ export class CronReconcilerService {
           status: 'ERROR',
           error: errMsg,
         });
-      }
-    }
-
-    if (!cronDeferral.skipAll && cronDeferral.deferred.length === 0 && anyCatalogChanged) {
-      try {
-        await this.marketplaceStockSyncService.syncExistingMatchedSkusQuietly(params.db, 'cron-reconciler');
-      } catch {
-        // Non-fatal: order cycle audit continues regardless of stock mirror outcome
       }
     }
 
@@ -1063,6 +1081,16 @@ export class CronReconcilerService {
       .slice(0, 4);
     const failedSuffix = failedDetails.length > 0 ? ` | failed=[${failedDetails.join('; ')}]` : '';
 
+    const catErrDetails = outcomes
+      .filter((o) => o.catalogSyncError)
+      .map((o) => `${o.channel}:${o.shopId}:${String(o.catalogSyncError).slice(0, 48)}`)
+      .slice(0, 4);
+    const catSuffix =
+      totalCatalogPagesFetched > 0 || catalogErrorCount > 0
+        ? `, catalogPages=${totalCatalogPagesFetched}, catalogErrors=${catalogErrorCount}`
+        : '';
+    const catErrSuffix = catErrDetails.length > 0 ? ` | catalogErr=[${catErrDetails.join('; ')}]` : '';
+
     await params.db
       .prepare(
         `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
@@ -1071,7 +1099,7 @@ export class CronReconcilerService {
       .bind(
         `aud_cron_${finishedAt}_${crypto.randomUUID().slice(0, 8)}`,
         cronExpr,
-        `Processed ${activeShops.length} active shops, synced ${totalOrdersSynced} orders, skippedUnchanged=${totalOrdersSkippedUnchanged}, skippedStale=${totalOrdersSkippedStale}, skippedMissingTs=${totalOrdersSkippedMissingTimestamp}, conflicts=${totalOrdersConflictSkipped}, timelinesRefreshed=${totalTimelinesRefreshed}, timelinesUpdated=${totalTimelinesUpdated}, errors=${errorCount}${failedSuffix}`.slice(0, 480),
+        `Processed ${activeShops.length} active shops, synced ${totalOrdersSynced} orders, skippedUnchanged=${totalOrdersSkippedUnchanged}, skippedStale=${totalOrdersSkippedStale}, skippedMissingTs=${totalOrdersSkippedMissingTimestamp}, conflicts=${totalOrdersConflictSkipped}, timelinesRefreshed=${totalTimelinesRefreshed}, timelinesUpdated=${totalTimelinesUpdated}, errors=${errorCount}${catSuffix}${failedSuffix}${catErrSuffix}`.slice(0, 480),
         finishedAt
       )
       .run();
@@ -1089,6 +1117,8 @@ export class CronReconcilerService {
       ...(params.financeSyncService ? { totalFinanceSynced, totalFinanceEstimates } : {}),
       ...(params.orderLogisticsTimelineService ? { totalTimelinesRefreshed, totalTimelinesUpdated } : {}),
       ...(totalReturnsEventsEmitted > 0 ? { totalReturnsEventsEmitted } : {}),
+      ...(totalCatalogPagesFetched > 0 ? { totalCatalogPagesFetched, totalCatalogVariantsChanged } : {}),
+      ...(catalogErrorCount > 0 ? { catalogErrorCount } : {}),
       deduplicatedSingleFlight: false,
       errorCount,
       outcomes,

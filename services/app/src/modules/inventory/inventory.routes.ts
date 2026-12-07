@@ -108,7 +108,10 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
   const routes = new Hono<{ Bindings: CloudflareEnv; Variables: InventoryRouteVariables }>();
   const skuMappingService = deps.skuMappingService ?? new SkuMappingService();
   const inventoryService = deps.inventoryService ?? new InventoryService(skuMappingService);
-  const marketplaceStockSyncService = new MarketplaceStockSyncService();
+  const marketplaceStockSyncService = new MarketplaceStockSyncService({
+    ledgerService: deps.ledgerService,
+    skuMappingService,
+  });
 
   // ==============================================================================
   // Products Endpoints
@@ -1257,6 +1260,7 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
       const result = await marketplaceStockSyncService.previewMarketplaceStockSync(db, {
         createMissingSkus: body.createMissingSkus !== false,
         freshWindowMs: typeof body.freshWindowMs === 'number' ? body.freshWindowMs : undefined,
+        maxObservationAgeMs: typeof body.maxObservationAgeMs === 'number' ? body.maxObservationAgeMs : undefined,
       });
       c.header('Cache-Control', 'no-store');
       return c.json(createSuccessResponse(result));
@@ -1280,6 +1284,8 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
         previewToken: typeof body.previewToken === 'string' ? body.previewToken : '',
         createMissingSkus: body.createMissingSkus !== false,
         freshWindowMs: typeof body.freshWindowMs === 'number' ? body.freshWindowMs : undefined,
+        maxObservationAgeMs: typeof body.maxObservationAgeMs === 'number' ? body.maxObservationAgeMs : undefined,
+        batchId: typeof body.batchId === 'string' ? body.batchId : undefined,
         operatorId: claims.sub,
         skuMappingService,
       });

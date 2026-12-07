@@ -205,6 +205,15 @@ function catalogManualUnlinkSql(alias: string): string {
   return `json_extract(${alias}.content_json, '$.manualUnlinkAt') IS NOT NULL`;
 }
 
+export interface CatalogScanWindow {
+  readonly channel: string;
+  readonly shopId: string;
+  readonly revision: number;
+  readonly completed: boolean;
+  readonly updatedAt: number | null;
+  readonly scanStartRevision: number | null;
+}
+
 export class SkuMappingService {
   /** Internal trusted-adapter persistence. No public import endpoint; caller must authenticate source and shop. */
   async saveCatalogPage(db: D1Database, page: NormalizedProductPage,
@@ -277,10 +286,58 @@ export class SkuMappingService {
       if((current?.revision??0)!==revision||(current?.next_cursor??null)!==cursor)
         throw new RecipeValidationError('CATALOG_CHECKPOINT_CONFLICT','Reload the shop catalog checkpoint.',409);
       const now=Date.now(), done=page.hasMore?0:1;
-      let batchResults: any[] = [];
+      const existingByKey = new Map<string, { contentJson: string; retiredAt: number | null }>();
+      if (products.length > 0) {
+        const existingRows = (
+          await db
+            .prepare(`
+              SELECT c.item_id, c.variant_id, c.content_json, c.retired_at
+              FROM json_each(?) j
+              JOIN inventory_catalog_variants c
+                ON c.channel = ? AND c.shop_id = ?
+               AND c.item_id = json_extract(j.value, '$.externalItemId')
+               AND c.variant_id = json_extract(j.value, '$.externalVariantId')
+            `)
+            .bind(json, channel, shopId)
+            .all<{ item_id: string; variant_id: string; content_json: string; retired_at: number | null }>()
+        ).results ?? [];
+        for (const r of existingRows) {
+          existingByKey.set(`${r.item_id}:${r.variant_id}`, {
+            contentJson: r.content_json,
+            retiredAt: r.retired_at ?? null,
+          });
+        }
+      }
+      let computedChangedCount = 0;
+      for (const p of products) {
+        const prev = existingByKey.get(`${p.externalItemId}:${p.externalVariantId}`);
+        if (!prev || prev.retiredAt !== null) {
+          computedChangedCount++;
+          continue;
+        }
+        try {
+          const parsedPrev = JSON.parse(prev.contentJson) as Record<string, unknown>;
+          const sameContent =
+            parsedPrev &&
+            parsedPrev.externalSku === p.externalSku &&
+            parsedPrev.title === p.title &&
+            parsedPrev.variantName === p.variantName &&
+            parsedPrev.price === p.price &&
+            parsedPrev.stockQuantity === p.stockQuantity &&
+            parsedPrev.stockSource === p.stockSource &&
+            parsedPrev.status === p.status &&
+            (parsedPrev.imageUrl ?? null) === (p.imageUrl ?? null) &&
+            parsedPrev.itemImageUrl === p.itemImageUrl;
+          if (!sameContent) computedChangedCount++;
+        } catch {
+          computedChangedCount++;
+        }
+      }
       try{
         // CAS guard and upsert are in one D1 batch. NOT NULL forces rollback on a stale cursor.
-        batchResults = await db.batch([
+        // Always update last_seen_revision so unchanged variants stay fresh in completed snapshots,
+        // while keeping changed_at strictly tied to actual content or retirement mutations.
+        await db.batch([
           db.prepare(`INSERT INTO inventory_catalog_page_receipts(channel,shop_id,operation_id,revision,payload_sha256,next_cursor,completed,variant_count,created_at)
             VALUES(?,?,?,CASE WHEN EXISTS(SELECT 1 FROM shops WHERE channel=? AND shop_id=?)
               AND COALESCE((SELECT revision FROM inventory_catalog_checkpoints WHERE channel=? AND shop_id=?),0)=?
@@ -302,17 +359,12 @@ export class SkuMappingService {
                   THEN json_set(excluded.content_json, '$.manualUnlinkAt', json_extract(inventory_catalog_variants.content_json, '$.manualUnlinkAt'))
                   ELSE excluded.content_json
                 END
+                OR inventory_catalog_variants.retired_at IS NOT NULL
                 THEN excluded.changed_at
                 ELSE inventory_catalog_variants.changed_at
               END,
               last_seen_revision=excluded.last_seen_revision,
-              retired_at=NULL
-              WHERE inventory_catalog_variants.content_json <> CASE
-                WHEN json_extract(inventory_catalog_variants.content_json, '$.manualUnlinkAt') IS NOT NULL
-                THEN json_set(excluded.content_json, '$.manualUnlinkAt', json_extract(inventory_catalog_variants.content_json, '$.manualUnlinkAt'))
-                ELSE excluded.content_json
-              END
-              OR inventory_catalog_variants.retired_at IS NOT NULL`).bind(channel,shopId,now,revision+1,json),
+              retired_at=NULL`).bind(channel,shopId,now,revision+1,json),
           db.prepare(`INSERT INTO inventory_catalog_checkpoints(channel,shop_id,revision,next_cursor,completed,updated_at)
             VALUES(?,?,?,?,?,?) ON CONFLICT(channel,shop_id) DO UPDATE SET revision=excluded.revision,
             next_cursor=excluded.next_cursor,completed=excluded.completed,updated_at=excluded.updated_at`)
@@ -325,10 +377,7 @@ export class SkuMappingService {
           throw new RecipeValidationError('CATALOG_CHECKPOINT_CONFLICT','Reload the shop catalog checkpoint.',409);
         throw err;
       }
-      const rawChanges = (batchResults?.[1] as any)?.meta?.changes;
-      const changedCount = typeof rawChanges === 'number' && Number.isFinite(rawChanges)
-        ? Math.max(0, Math.min(products.length, Math.trunc(rawChanges)))
-        : products.length;
+      const changedCount = Math.max(0, Math.min(products.length, computedChangedCount));
       const skippedCount = Math.max(0, products.length - changedCount);
       const saved=await receipt();
       if(!saved)throw new RecipeValidationError('CATALOG_READBACK_FAILED','Catalog page commit could not be verified.',503);
@@ -336,6 +385,54 @@ export class SkuMappingService {
       return verify(saved,false,{changedCount,skippedCount});
     }catch(err){
       if(/no such table:.*inventory_catalog_/i.test(String(err)))throw new RecipeValidationError('MIGRATION_0016_REQUIRED','Catalog storage not ready.',503);
+      throw err;
+    }
+  }
+
+  /** Returns latest scan completion window & scanStartRevision per (channel, shopId). */
+  async getLatestCompletedCatalogScanWindows(db: D1Database): Promise<Map<string, CatalogScanWindow>> {
+    const out = new Map<string, CatalogScanWindow>();
+    try {
+      const cpRows = (
+        await db
+          .prepare('SELECT channel, shop_id, revision, completed, updated_at FROM inventory_catalog_checkpoints')
+          .all<{ channel: string; shop_id: string; revision: number; completed: number; updated_at: number | null }>()
+      ).results ?? [];
+      if (cpRows.length === 0) return out;
+
+      const receiptRows = (
+        await db
+          .prepare('SELECT channel, shop_id, revision FROM inventory_catalog_page_receipts WHERE completed = 1 ORDER BY channel, shop_id, revision DESC LIMIT 500')
+          .all<{ channel: string; shop_id: string; revision: number }>()
+      ).results ?? [];
+
+      const completedRevsByShop = new Map<string, number[]>();
+      for (const r of receiptRows) {
+        const key = `${r.channel}\u0000${r.shop_id}`;
+        const list = completedRevsByShop.get(key) ?? [];
+        list.push(Number(r.revision || 0));
+        completedRevsByShop.set(key, list);
+      }
+
+      for (const cp of cpRows) {
+        const key = `${cp.channel}\u0000${cp.shop_id}`;
+        const rev = Number(cp.revision || 0);
+        const completed = Number(cp.completed || 0) === 1;
+        const completedRevs = completedRevsByShop.get(key) ?? [];
+        const prevCompletedRev = completedRevs.find((r) => r < rev) ?? 0;
+        const scanStartRevision = completed && rev > 0 ? prevCompletedRev + 1 : null;
+        out.set(key, {
+          channel: String(cp.channel),
+          shopId: String(cp.shop_id),
+          revision: rev,
+          completed,
+          updatedAt: cp.updated_at !== null && cp.updated_at !== undefined ? Number(cp.updated_at) : null,
+          scanStartRevision,
+        });
+      }
+      return out;
+    } catch (err) {
+      if (/no such table:.*inventory_catalog_/i.test(String(err))) return out;
       throw err;
     }
   }
@@ -1555,6 +1652,7 @@ export class SkuMappingService {
     const variantsInput = raw.variants;
     const olderThanMsRaw = raw.olderThanMs ?? raw.beforeChangedAt;
     const includeInactiveStatus = raw.includeInactiveStatus === true;
+    const retireMissingFromCompletedScan = raw.retireMissingFromCompletedScan === true;
 
     let explicitVariants: Array<{ itemId: string; variantId: string }> | null = null;
     if (variantsInput !== undefined) {
@@ -1618,6 +1716,24 @@ export class SkuMappingService {
         `).bind(channel, shopId, olderThanMs).all<{ item_id: string; variant_id: string }>()).results ?? [];
         for (const r of oldRows) {
           toRetireMap.set(`${r.item_id}:${r.variant_id}`, { itemId: r.item_id, variantId: r.variant_id });
+        }
+      }
+
+      if (retireMissingFromCompletedScan) {
+        const windows = await this.getLatestCompletedCatalogScanWindows(db);
+        const win = windows.get(`${channel}\u0000${shopId}`);
+        if (win?.completed && win.scanStartRevision !== null) {
+          const missedRows = (await db.prepare(`
+            SELECT item_id, variant_id
+            FROM inventory_catalog_variants
+            WHERE channel = ? AND shop_id = ? AND retired_at IS NULL
+              AND (last_seen_revision IS NULL OR last_seen_revision < ?)
+            ORDER BY item_id, variant_id
+            LIMIT 500
+          `).bind(channel, shopId, win.scanStartRevision).all<{ item_id: string; variant_id: string }>()).results ?? [];
+          for (const r of missedRows) {
+            toRetireMap.set(`${r.item_id}:${r.variant_id}`, { itemId: r.item_id, variantId: r.variant_id });
+          }
         }
       }
 

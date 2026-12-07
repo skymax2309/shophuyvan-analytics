@@ -532,7 +532,8 @@ describe('Slice R7: Marketplace Catalog & Core 1:1 Stock Sync', () => {
     );
     assert.equal(apRes.status, 200);
 
-    // 3. CronReconcilerService detects stale checkpoint (>= 6h old), fetches updated stock 512, and quietly syncs existing SKU
+    // 3. CronReconcilerService detects stale checkpoint (>= 6h old), refreshes catalog observation to 512,
+    //    NEVER silently overwrites physical inventory (keeps 573 until explicit reconciliation preview/apply).
     shopeeStock = 512;
     sqlite
       .prepare("UPDATE inventory_catalog_checkpoints SET updated_at = ? WHERE channel = 'shopee' AND shop_id = '1001'")
@@ -546,9 +547,13 @@ describe('Slice R7: Marketplace Catalog & Core 1:1 Stock Sync', () => {
       masterEncryptionKey: MASTER_KEY,
     });
     assert.equal(report.errorCount, 0);
+    assert.equal(report.catalogErrorCount ?? 0, 0);
+    assert.ok((report.totalCatalogPagesFetched ?? 0) >= 1);
 
     const afterCron = sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'K162_KEO'").get() as any;
-    assert.equal(afterCron.stock_quantity, 512);
+    assert.equal(afterCron.stock_quantity, 573, 'Cron must refresh observation only without overwriting physical stock');
+    const postCronPreview = await new MarketplaceStockSyncService({ ledgerService: ledger, skuMappingService: skuMapping }).previewMarketplaceStockSync(db);
+    assert.equal(postCronPreview.updates.find((u) => u.sku === 'K162_KEO')?.targetStock, 512);
   });
 
   it('TC-R7-05: FE warehouse-inventory.js renders marketplace sync button & preview panel on Desktop (table) and Mobile (0 tables)', async () => {

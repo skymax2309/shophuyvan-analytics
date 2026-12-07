@@ -17,6 +17,7 @@ import {
 } from '../../../../../packages/contracts/api-envelope.contract.ts';
 import { AnalyticsError, normalizeSettlementTab } from './analytics.service.ts';
 import type { AnalyticsService, SettlementTab, TopProductTab } from './analytics.service.ts';
+import { InventoryLedgerError } from '../inventory/inventory-ledger.service.ts';
 import { FinanceSyncService } from '../channels/finance-sync.service.ts';
 import type { ShopCredentialsService } from '../auth/shop-credentials.service.ts';
 
@@ -61,7 +62,7 @@ function unauthorized(c: AnalyticsContext): Response {
 }
 
 function fail(c: AnalyticsContext, deps: AnalyticsRouteDeps, err: unknown): Response {
-  if (err instanceof AnalyticsError) {
+  if (err instanceof AnalyticsError || err instanceof InventoryLedgerError) {
     if (err.httpStatus === 503) {
       return c.json(createErrorResponse(err.code, err.message, { analyticsCode: err.code }), 503);
     }

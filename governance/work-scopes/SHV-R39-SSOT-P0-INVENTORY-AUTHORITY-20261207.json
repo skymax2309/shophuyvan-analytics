@@ -1,0 +1,33 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-R39-SSOT-P0-INVENTORY-AUTHORITY-20261207",
+  "repo": "analytics",
+  "owner": "AGY",
+  "lane": "r39-ssot-inventory-authority",
+  "status": "ACTIVE",
+  "baseCommit": "6afa31f4006f8bf7fcce6f12d29ff75bd37731c7",
+  "paths": [
+    "services/app/src/modules/inventory/inventory-defaults.config.ts",
+    "services/app/src/modules/inventory/inventory-reconciliation-writer.ts",
+    "services/app/src/modules/inventory/inventory-ledger.service.ts",
+    "services/app/src/modules/inventory/sku-mapping.service.ts",
+    "services/app/src/modules/inventory/marketplace-stock-sync.service.ts",
+    "services/app/src/modules/inventory/inventory.routes.ts",
+    "services/app/src/modules/ops/cron-reconciler.service.ts",
+    "services/app/src/modules/analytics/analytics.service.ts",
+    "services/app/src/modules/analytics/analytics.routes.ts",
+    "services/app/src/index.ts",
+    "tests/unit/r39-r7-marketplace-catalog-stock-sync.test.ts",
+    "tests/unit/r39-ssot-inventory-authority.test.ts",
+    "governance/work-scopes/SHV-R39-SSOT-P0-INVENTORY-AUTHORITY-20261207.json"
+  ],
+  "graphTargets": [
+    "services/app/src/modules/inventory/inventory-ledger.service.ts",
+    "services/app/src/modules/inventory/sku-mapping.service.ts",
+    "services/app/src/modules/inventory/marketplace-stock-sync.service.ts",
+    "services/app/src/modules/inventory/inventory.routes.ts",
+    "services/app/src/modules/ops/cron-reconciler.service.ts",
+    "services/app/src/modules/analytics/analytics.service.ts",
+    "services/app/src/index.ts"
+  ]
+}
