@@ -1,0 +1,20 @@
+{
+    "schema":  "shv-ci-work-scope/v1",
+    "id":  "SHV-R39-SSOT-P1B-REVIEW-FIX-20261207",
+    "repo":  "analytics",
+    "owner":  "AGY",
+    "lane":  "r39-ssot-review-fix",
+    "status":  "ACTIVE",
+    "baseCommit":  "348ef92ed7901cc9e726873fc4e32c48b5fab1e0",
+    "paths":  [
+                  "governance/work-scopes/SHV-R39-SSOT-P1B-REVIEW-FIX-20261207.json",
+                  "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
+                  "tests/unit/r39-ssot-inventory-authority.test.ts",
+                  "tests/unit/r39-ssot-cross-domain-bridge.test.ts",
+                  "graphify-out/graph.json",
+                  "graphify-out/manifest.json"
+              ],
+    "graphTargets":  [
+                         "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs"
+                     ]
+}

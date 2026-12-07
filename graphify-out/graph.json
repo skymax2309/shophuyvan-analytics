@@ -11383,7 +11383,7 @@
       "file_type": "code",
       "norm_label": "runoneclickjob()",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2128"
+      "source_location": "L2129"
     },
     {
       "id": "services_app_src_modules_channels_tiktok_tiktok_local_launcher_persistentprofileregistry_constructor",
@@ -17631,7 +17631,7 @@
       "file_type": "code",
       "norm_label": "buildheaders()",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2311"
+      "source_location": "L2312"
     },
     {
       "id": "services_app_src_modules_channels_tiktok_tiktok_local_launcher_createtiktoklocallauncher_senderror",
@@ -17642,7 +17642,7 @@
       "file_type": "code",
       "norm_label": "senderror()",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2332"
+      "source_location": "L2333"
     },
     {
       "id": "services_app_src_modules_channels_tiktok_tiktok_local_launcher_createtiktoklocallauncher_sendjson",
@@ -17653,7 +17653,7 @@
       "file_type": "code",
       "norm_label": "sendjson()",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2327"
+      "source_location": "L2328"
     },
     {
       "id": "services_app_src_modules_channels_tiktok_tiktok_local_launcher_isallowedlauncherorigin",
@@ -33053,7 +33053,7 @@
       "file_type": "code",
       "norm_label": "attachclifilelogger()",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L3049"
+      "source_location": "L3050"
     },
     {
       "id": "services_app_src_modules_channels_tiktok_tiktok_local_launcher_ensurelocaltsesmhook",
@@ -35913,7 +35913,7 @@
       "file_type": "code",
       "norm_label": "readjsonbody()",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2342"
+      "source_location": "L2343"
     },
     {
       "id": "services_app_src_modules_channels_tiktok_tiktok_local_launcher_createtiktoklocallauncher_reportcommandcompletion",
@@ -35935,7 +35935,7 @@
       "file_type": "code",
       "norm_label": "runremotepollertick()",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2054"
+      "source_location": "L2055"
     },
     {
       "id": "services_app_src_modules_channels_tiktok_tiktok_local_launcher_createtiktoklocallauncher_runsingleremotecommand",
@@ -35957,7 +35957,7 @@
       "file_type": "code",
       "norm_label": "schedulenextremotepoll()",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2041"
+      "source_location": "L2042"
     },
     {
       "id": "services_app_src_modules_channels_tiktok_tiktok_local_launcher_createtiktoklocallauncher_signandpostcollectorinternal",
@@ -90022,7 +90022,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2363",
+      "source_location": "L2364",
       "weight": 1.0
     },
     {
@@ -90034,7 +90034,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2368",
+      "source_location": "L2369",
       "weight": 1.0
     },
     {
@@ -90046,7 +90046,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2422",
+      "source_location": "L2423",
       "weight": 1.0
     },
     {
@@ -90058,7 +90058,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2442",
+      "source_location": "L2443",
       "weight": 1.0
     },
     {
@@ -90070,7 +90070,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2443",
+      "source_location": "L2444",
       "weight": 1.0
     },
     {
@@ -90082,7 +90082,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2458",
+      "source_location": "L2459",
       "weight": 1.0
     },
     {
@@ -90094,7 +90094,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2481",
+      "source_location": "L2482",
       "weight": 1.0
     },
     {
@@ -90106,7 +90106,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2578",
+      "source_location": "L2579",
       "weight": 1.0
     },
     {
@@ -90118,7 +90118,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2583",
+      "source_location": "L2584",
       "weight": 1.0
     },
     {
@@ -90130,7 +90130,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2617",
+      "source_location": "L2618",
       "weight": 1.0
     },
     {
@@ -90142,7 +90142,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2727",
+      "source_location": "L2728",
       "weight": 1.0
     },
     {
@@ -90178,7 +90178,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2318",
+      "source_location": "L2319",
       "weight": 1.0
     },
     {
@@ -90382,7 +90382,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2148",
+      "source_location": "L2149",
       "weight": 1.0
     },
     {
@@ -90394,7 +90394,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2306",
+      "source_location": "L2307",
       "weight": 1.0
     },
     {
@@ -90406,7 +90406,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2056",
+      "source_location": "L2057",
       "weight": 1.0
     },
     {
@@ -90418,7 +90418,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2058",
+      "source_location": "L2059",
       "weight": 1.0
     },
     {
@@ -90430,7 +90430,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2064",
+      "source_location": "L2065",
       "weight": 1.0
     },
     {
@@ -90442,7 +90442,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2083",
+      "source_location": "L2084",
       "weight": 1.0
     },
     {
@@ -90454,7 +90454,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2089",
+      "source_location": "L2090",
       "weight": 1.0
     },
     {
@@ -90466,7 +90466,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2113",
+      "source_location": "L2114",
       "weight": 1.0
     },
     {
@@ -90478,7 +90478,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2120",
+      "source_location": "L2121",
       "weight": 1.0
     },
     {
@@ -90610,7 +90610,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2028",
+      "source_location": "L2029",
       "weight": 1.0
     },
     {
@@ -90622,7 +90622,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2339",
+      "source_location": "L2340",
       "weight": 1.0
     },
     {
@@ -90634,7 +90634,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2328",
+      "source_location": "L2329",
       "weight": 1.0
     },
     {
@@ -108622,7 +108622,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2128",
+      "source_location": "L2129",
       "weight": 1.0
     },
     {
@@ -108634,7 +108634,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2311",
+      "source_location": "L2312",
       "weight": 1.0
     },
     {
@@ -108646,7 +108646,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2327",
+      "source_location": "L2328",
       "weight": 1.0
     },
     {
@@ -108658,7 +108658,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2332",
+      "source_location": "L2333",
       "weight": 1.0
     },
     {
@@ -108670,7 +108670,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2342",
+      "source_location": "L2343",
       "weight": 1.0
     },
     {
@@ -174836,7 +174836,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L3049",
+      "source_location": "L3050",
       "weight": 1.0
     },
     {
@@ -175100,7 +175100,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L2041",
+      "source_location": "L2042",
       "weight": 1.0
     },
     {
@@ -201494,7 +201494,7 @@
       "confidence_score": 0.85,
       "context": "collection",
       "source_file": "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
-      "source_location": "L3017",
+      "source_location": "L3018",
       "weight": 1.0
     },
     {
@@ -201799,5 +201799,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "f3ff04638945e4ce338518eb808fb4e1a4201195"
+  "built_at_commit": "348ef92ed7901cc9e726873fc4e32c48b5fab1e0"
 }

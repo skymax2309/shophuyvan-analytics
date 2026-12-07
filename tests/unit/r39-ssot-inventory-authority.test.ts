@@ -273,7 +273,7 @@ describe('R39 SSOT P0: Inventory Authority, Catalog Observation Semantics & Poli
     applyMigrations(sqlite);
     const db = createD1(sqlite);
     const skuMapping = new SkuMappingService();
-    const syncSvc = new MarketplaceStockSyncService(undefined, skuMapping);
+    const syncSvc = new MarketplaceStockSyncService({ skuMappingService: skuMapping });
     const now = Date.now();
     const t0 = now - 12 * 3600_000;
 
@@ -367,7 +367,7 @@ describe('R39 SSOT P0: Inventory Authority, Catalog Observation Semantics & Poli
     applyMigrations(sqlite);
     const db = createD1(sqlite);
     const ledger = new InventoryLedgerService();
-    const syncSvc = new MarketplaceStockSyncService(ledger);
+    const syncSvc = new MarketplaceStockSyncService({ ledgerService: ledger });
     const now = Date.now();
 
     seedShopAndPool(sqlite, { id: 's1', channel: 'tiktok', shopId: '3001', shopName: 'TikTok Main', now });
@@ -454,7 +454,7 @@ describe('R39 SSOT P0: Inventory Authority, Catalog Observation Semantics & Poli
     applyMigrations(sqlite);
     const db = createD1(sqlite);
     const ledger = new InventoryLedgerService();
-    const syncSvc = new MarketplaceStockSyncService(ledger);
+    const syncSvc = new MarketplaceStockSyncService({ ledgerService: ledger });
     const now = Date.now();
 
     seedShopAndPool(sqlite, { id: 's1', channel: 'shopee', shopId: '1001', shopName: 'Shopee 1', now });
@@ -543,7 +543,7 @@ describe('R39 SSOT P0: Inventory Authority, Catalog Observation Semantics & Poli
     applyMigrations(sqlite);
     const db = createD1(sqlite);
     const ledger = new InventoryLedgerService();
-    const syncSvc = new MarketplaceStockSyncService(ledger);
+    const syncSvc = new MarketplaceStockSyncService({ ledgerService: ledger });
     const now = Date.now();
 
     const bad = validateInventoryDefaultsPolicy({ minStockAlert: -5, marketplaceUnassignedShelfLocation: '' });
@@ -611,7 +611,7 @@ describe('R39 SSOT P0: Inventory Authority, Catalog Observation Semantics & Poli
     applyMigrations(sqlite);
     const db = createD1(sqlite);
     const ledger = new InventoryLedgerService();
-    const analyticsSvc = new AnalyticsService(ledger);
+    const analyticsSvc = new AnalyticsService(undefined, ledger);
     const now = Date.now();
 
     sqlite

@@ -359,4 +359,14 @@ describe('R39 SSOT P1: Cross-Domain Consistency, Core Bridge Queue & Loopback El
       /D1_INTERNAL_IO_ERROR/
     );
   });
+
+  it('TC-SSOT-BR-07: FETCH_LABELS completion marks FAILED when core upload fails with cachedCount === 0 (no dead fetchedCount === 0 && coreError branch)', () => {
+    const src = fs.readFileSync(
+      path.resolve(process.cwd(), 'services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs'),
+      'utf8'
+    );
+    assert.equal(src.includes('labelData.fetchedCount === 0 && labelData.coreError'), false);
+    assert.match(src, /const failedCoreUpload = Boolean\(labelData\.coreError\) && labelData\.cachedCount === 0;/);
+    assert.match(src, /status:\s*failedCoreUpload \? 'FAILED' : 'COMPLETED'/);
+  });
 });

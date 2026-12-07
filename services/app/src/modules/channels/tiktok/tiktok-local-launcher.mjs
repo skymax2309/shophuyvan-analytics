@@ -2003,13 +2003,14 @@ export function createTikTokLocalLauncher({
           cdpUrl: tabSession.cdpUrl,
           tabId: tabSession.targetId,
         });
+        const failedCoreUpload = Boolean(labelData.coreError) && labelData.cachedCount === 0;
         await reportCommandCompletion({
           shopId,
           commandId: cmd.id,
-          status: labelData.fetchedCount === 0 && labelData.coreError ? 'FAILED' : 'COMPLETED',
+          status: failedCoreUpload ? 'FAILED' : 'COMPLETED',
           hostLabel,
-          ...(labelData.coreError && labelData.fetchedCount === 0
-            ? { errorCode: String(labelData.coreError), errorMessage: `Khong tai duoc tem TikTok: ${labelData.coreError}` }
+          ...(failedCoreUpload
+            ? { errorCode: String(labelData.coreError), errorMessage: `Khong tai duoc tem TikTok len Core: ${labelData.coreError}` }
             : {}),
           result: {
             requestedCount: labelData.requestedCount,

@@ -1536,10 +1536,10 @@
     "semantic_hash": "ea052cc50d0147eab80b54f51f8266ba"
   },
   "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs": {
-    "mtime": 1796624819.8596573,
-    "seen": 1796625298.4716554,
-    "ast_hash": "9ed8451b89e8a2c1a6b698d2ce889af1",
-    "semantic_hash": "9ed8451b89e8a2c1a6b698d2ce889af1"
+    "mtime": 1796632219.2473125,
+    "seen": 1796632437.6882606,
+    "ast_hash": "392cb03f046b69fa2461f22b34069a9b",
+    "semantic_hash": "392cb03f046b69fa2461f22b34069a9b"
   },
   "services/app/src/modules/channels/tiktok/tiktok-remote-queue.service.ts": {
     "mtime": 1796624791.018889,
@@ -2514,10 +2514,10 @@
     "semantic_hash": "d030169f68a0418f449d5676511dc59c"
   },
   "tests/unit/r39-ssot-inventory-authority.test.ts": {
-    "mtime": 1796624008.1845424,
-    "seen": 1796624182.9103656,
-    "ast_hash": "f0ff6ed688050c32e0a8f4c58401161c",
-    "semantic_hash": "f0ff6ed688050c32e0a8f4c58401161c"
+    "mtime": 1796632220.3057704,
+    "seen": 1796632437.753132,
+    "ast_hash": "098b8fd6c3f3a29e1210dfcb6b4f5ea0",
+    "semantic_hash": "098b8fd6c3f3a29e1210dfcb6b4f5ea0"
   },
   "governance/work-scopes/SHV-R39-SSOT-P1-CROSS-DOMAIN-BRIDGE-20261207.json": {
     "mtime": 1796624585.9381058,
@@ -2526,15 +2526,27 @@
     "semantic_hash": "39445194d69015caec53080b5e73f1f7"
   },
   "tests/unit/r39-ssot-cross-domain-bridge.test.ts": {
-    "mtime": 1796625185.2284868,
-    "seen": 1796625298.5362282,
-    "ast_hash": "c1c199e5fce74f018372d098719fb166",
-    "semantic_hash": "c1c199e5fce74f018372d098719fb166"
+    "mtime": 1796632220.638228,
+    "seen": 1796632437.753126,
+    "ast_hash": "0d7e3857a9ba485da16c4ae4182dd7df",
+    "semantic_hash": "0d7e3857a9ba485da16c4ae4182dd7df"
   },
   "governance/work-scopes/SHV-R39-SSOT-P2-HYGIENE-CLEANUP-20261207.json": {
     "mtime": 1796625541.8204188,
     "seen": 1796625634.9614937,
     "ast_hash": "df8ac7759ba41c435c91fc6e5759129a",
     "semantic_hash": "df8ac7759ba41c435c91fc6e5759129a"
+  },
+  "governance/work-scopes/SHV-R39-SSOT-P1B-REVIEW-FIX-20261207.json": {
+    "mtime": 1796627611.7314215,
+    "seen": 1796632437.6614223,
+    "ast_hash": "8ac04d13cf51e5a06f2eb20bb9fec0b6",
+    "semantic_hash": "8ac04d13cf51e5a06f2eb20bb9fec0b6"
+  },
+  "governance/work-scopes/SHV-R39-SSOT-P2B-TMPOAUTH-RM-20261207.json": {
+    "mtime": 1796625811.837055,
+    "seen": 1796632437.661871,
+    "ast_hash": "8983a54eb94a6fb8d01e8431f62b0634",
+    "semantic_hash": "8983a54eb94a6fb8d01e8431f62b0634"
   }
 }
