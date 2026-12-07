@@ -10,7 +10,12 @@
   var WORKSPACE_ID = 'shv-returns-workspace';
   var MODAL_ID = 'modal-confirm-return-receipt';
   var SKU_MODAL_ID = 'modal-ret-sku-summary';
+  var AUTO_REFRESH_INTERVAL_MS = 30000;
   var searchDebounceTimer = null;
+  var autoRefreshTimer = null;
+  var visibilityHandler = null;
+  var inFlightLoad = false;
+  var loadRequestSeq = 0;
 
   var SVG = {
     close: '<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
@@ -59,6 +64,7 @@
     toDate: initDates.toDate,
     sort: 'updated_desc',
     search: '',
+    lastRefreshedAt: 0,
     items: [],
     selectedIds: new Set(),
     counts: {
@@ -534,9 +540,9 @@
     if (!state.items.length) {
       return (
         '<div class="shv-ret-empty">' +
-          '<div class="shv-ret-empty-title">Chưa có đơn trả hàng / hoàn tiền nào khớp bộ lọc</div>' +
-          '<div class="shv-ret-empty-sub">Bấm "Đồng bộ đơn hoàn" để lấy dữ liệu mới nhất từ Shopee, Lazada và TikTok Shop.</div>' +
-          '<button type="button" class="btn btn-primary" data-ret-action="sync">Đồng bộ đơn hoàn ngay</button>' +
+          '<div class="shv-ret-empty-title">Chưa có đơn nào trong mục này</div>' +
+          '<div class="shv-ret-empty-sub">Hệ thống tự động đồng bộ realtime từ Shopee, Lazada và TikTok Shop. Bạn có thể chuyển tab hoặc đổi khoảng ngày để xem thêm.</div>' +
+          '<button type="button" class="btn btn-outline btn-sm" data-ret-action="sync">Kiểm tra đồng bộ ngay</button>' +
         '</div>'
       );
     }
@@ -623,8 +629,9 @@
     if (!state.items.length) {
       return (
         '<div class="shv-mob-empty-state">' +
-          '<div class="shv-ret-empty-title">Chưa có đơn trả hàng / hoàn tiền nào</div>' +
-          '<button type="button" class="r35-btn r35-btn-primary" style="margin-top:10px;" data-ret-action="sync">Đồng bộ đơn hoàn</button>' +
+          '<div class="shv-ret-empty-title">Chưa có đơn nào trong mục này</div>' +
+          '<div class="shv-ret-muted" style="margin-top:4px;">Tự động đồng bộ realtime từ các sàn.</div>' +
+          '<button type="button" class="r35-btn r35-btn-sm" style="margin-top:10px;" data-ret-action="sync">Kiểm tra ngay</button>' +
         '</div>'
       );
     }
@@ -741,7 +748,11 @@
       var syncBtn = root.querySelector('[data-ret-action="sync"]');
       if (syncBtn) {
         syncBtn.disabled = Boolean(state.syncing);
-        syncBtn.textContent = state.syncing ? 'Đang đồng bộ...' : (surface === 'mobile' ? 'Đồng bộ' : 'Đồng bộ đơn hoàn');
+        syncBtn.textContent = state.syncing ? 'Đang đồng bộ...' : (surface === 'mobile' ? 'Đồng bộ' : 'Đồng bộ ngay');
+      }
+      var subEl = root.querySelector('.shv-ret-sub');
+      if (subEl) {
+        subEl.textContent = formatAutoSyncStatusText();
       }
       var dpSel = root.querySelector('#shv-ret-date-preset');
       if (dpSel) dpSel.value = state.datePreset;
@@ -772,7 +783,7 @@
           '<div class="shv-ret-mob-title">Quản lý trả hàng</div>' +
           '<div class="shv-ret-mob-top-actions">' +
             '<button type="button" class="r35-btn r35-btn-sm" data-ret-action="open-sku-summary">' + SVG.box + ' <span>Xem hàng</span></button>' +
-            '<button type="button" class="r35-btn r35-btn-sm r35-btn-primary" data-ret-action="sync"' + (state.syncing ? ' disabled' : '') + '>' + (state.syncing ? 'Đang đồng bộ...' : 'Đồng bộ') + '</button>' +
+            '<button type="button" class="r35-btn r35-btn-sm" data-ret-action="sync"' + (state.syncing ? ' disabled' : '') + '>' + (state.syncing ? 'Đang đồng bộ...' : 'Đồng bộ') + '</button>' +
           '</div>' +
         '</div>' +
         '<div id="shv-ret-tabs-wrap">' + headerTabsHtml + '</div>' +
@@ -803,13 +814,13 @@
       '<div class="shv-ret-header">' +
         '<div>' +
           '<div class="shv-ret-title">Quản lý trả hàng &amp; Giao không thành công</div>' +
-          '<div class="shv-ret-sub">Theo dõi đơn hoàn Shopee, Lazada, TikTok Shop và xác nhận nhập lại tồn kho.</div>' +
+          '<div class="shv-ret-sub">' + esc(formatAutoSyncStatusText()) + '</div>' +
         '</div>' +
         '<div class="shv-ret-header-actions">' +
           '<span id="shv-ret-batch-slot" class="shv-ret-batch-slot">' + batchBtnHtml + skuBtnHtml + '</span>' +
           '<button type="button" class="btn btn-outline" data-ret-action="close">Quay lại đơn bán hàng</button>' +
-          '<button type="button" class="btn btn-primary" data-ret-action="sync"' + (state.syncing ? ' disabled' : '') + '>' +
-            (state.syncing ? 'Đang đồng bộ...' : 'Đồng bộ đơn hoàn') +
+          '<button type="button" class="btn btn-outline" data-ret-action="sync"' + (state.syncing ? ' disabled' : '') + '>' +
+            (state.syncing ? 'Đang đồng bộ...' : 'Đồng bộ ngay') +
           '</button>' +
         '</div>' +
       '</div>' +
@@ -1157,6 +1168,9 @@
     var reqFn = requester();
     if (!reqFn) return;
     var silent = Boolean(options && options.silent);
+    if (silent && inFlightLoad) return;
+    inFlightLoad = true;
+    var reqSeq = ++loadRequestSeq;
     if (!silent) {
       state.loading = true;
       renderWorkspace();
@@ -1186,12 +1200,14 @@
           limit: 100,
         },
       });
+      if (reqSeq !== loadRequestSeq) return;
       if (!res || !res.ok || !res.json || !res.json.success) {
         var loadErr = (res && res.json && res.json.error && res.json.error.message) || 'Không tải được danh sách trả hàng';
         if (!silent && typeof window.showToast === 'function') window.showToast(esc(loadErr), 3500);
         return;
       }
       if (res.json.data) {
+        state.lastRefreshedAt = Date.now();
         state.items = Array.isArray(res.json.data.items) ? res.json.data.items : [];
         if (res.json.data.counts) {
           state.counts = res.json.data.counts;
@@ -1202,8 +1218,11 @@
         }
       }
     } finally {
-      state.loading = false;
-      renderWorkspace();
+      if (reqSeq === loadRequestSeq) {
+        inFlightLoad = false;
+        state.loading = false;
+        renderWorkspace();
+      }
     }
   }
 
@@ -1382,6 +1401,66 @@
     });
   }
 
+  function formatAutoSyncStatusText() {
+    var base = 'Tự động đồng bộ realtime từ Shopee, Lazada, TikTok Shop';
+    if (!state.lastRefreshedAt) return base;
+    var d = new Date(state.lastRefreshedAt + 7 * 3600 * 1000);
+    if (Number.isNaN(d.getTime())) return base;
+    var pad = function (n) { return n < 10 ? '0' + n : String(n); };
+    return base + ' · Cập nhật lúc ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds());
+  }
+
+  function isSingleModalVisible(el) {
+    if (!el || !el.classList) return false;
+    if (el.classList.contains('hidden')) return false;
+    return Boolean(
+      el.classList.contains('open') ||
+      el.classList.contains('active') ||
+      (el.style && el.style.display === 'flex')
+    );
+  }
+
+  function isAnyReturnModalOpen() {
+    var m1 = document.getElementById(MODAL_ID);
+    var m2 = document.getElementById(SKU_MODAL_ID);
+    return isSingleModalVisible(m1) || isSingleModalVisible(m2);
+  }
+
+  function maybeSilentAutoRefresh() {
+    if (!state.open || inFlightLoad || state.loading || state.syncing || state.confirming) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (isAnyReturnModalOpen()) return;
+    loadReturns({ silent: true });
+  }
+
+  function startAutoRefresh() {
+    if (!autoRefreshTimer && typeof window.setInterval === 'function') {
+      autoRefreshTimer = window.setInterval(maybeSilentAutoRefresh, AUTO_REFRESH_INTERVAL_MS);
+      if (autoRefreshTimer && typeof autoRefreshTimer.unref === 'function') {
+        autoRefreshTimer.unref();
+      }
+    }
+    if (!visibilityHandler && document && typeof document.addEventListener === 'function') {
+      visibilityHandler = function () {
+        if (document.visibilityState === 'visible') {
+          maybeSilentAutoRefresh();
+        }
+      };
+      document.addEventListener('visibilitychange', visibilityHandler);
+    }
+  }
+
+  function stopAutoRefresh() {
+    if (autoRefreshTimer && typeof window.clearInterval === 'function') {
+      window.clearInterval(autoRefreshTimer);
+    }
+    autoRefreshTimer = null;
+    if (visibilityHandler && document && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', visibilityHandler);
+    }
+    visibilityHandler = null;
+  }
+
   function openReturnsWorkspace(typePreset, opts) {
     if (window.OmiHubPrintManager && typeof window.OmiHubPrintManager.isPrintHistoryOpen === 'function' && window.OmiHubPrintManager.isPrintHistoryOpen()) {
       window.OmiHubPrintManager.closePrintHistoryWorkspace();
@@ -1396,6 +1475,7 @@
     state.open = true;
     toggleNormalOrderContainers(true);
     ensureWorkspaceRoot();
+    startAutoRefresh();
     loadReturns();
   }
 
@@ -1403,6 +1483,7 @@
     if (!state.open) return;
     state.open = false;
     state.surfaceOverride = null;
+    stopAutoRefresh();
     toggleNormalOrderContainers(false);
     renderWorkspace();
     if (!hasRouterHost() && window.OmiHubOrdersMobile && typeof window.OmiHubOrdersMobile.sync === 'function') {

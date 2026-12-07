@@ -21,6 +21,7 @@ import { WebhookIngestionService } from '../channels/webhook-ingestion.service.t
 import type { OrderLogisticsTimelineService } from '../orders/order-logistics-timeline.service.ts';
 import { sanitizeTrackingNumber } from '../orders/order-metadata.util.ts';
 import { OrderReturnsService, classifyReturnType } from '../orders/order-returns.service.ts';
+import { TikTokRemoteQueueService } from '../channels/tiktok/tiktok-remote-queue.service.ts';
 
 export interface ShopReconcileOutcome {
   readonly channel: string;
@@ -304,6 +305,73 @@ export class CronReconcilerService {
       }
 
       try {
+        // Seller Center TikTok shops never use Partner OAuth tokens (Rule 0T). Enqueue bounded remote
+        // SYNC_RETURNS when the local Chrome bridge heartbeat is live + backfill local D1 state.
+        if (String(shop.channel || '').toLowerCase() === 'tiktok') {
+          let bridgeSess: { status?: string; last_heartbeat_at?: number | null } | null = null;
+          try {
+            bridgeSess = await params.db
+              .prepare('SELECT status, last_heartbeat_at FROM tiktok_bridge_sessions WHERE shop_id = ? LIMIT 1;')
+              .bind(shop.shop_id)
+              .first<{ status?: string; last_heartbeat_at?: number | null }>();
+          } catch {
+            bridgeSess = null;
+          }
+          const isSellerCenterShop = Boolean(bridgeSess) || (!shop.access_token && !shop.refresh_token);
+          if (isSellerCenterShop) {
+            if (
+              !cronDeferral.skipAll &&
+              cronDeferral.deferred.length === 0 &&
+              shop.sync_orders === 1 &&
+              (shop.environment || 'live').toLowerCase() !== 'test'
+            ) {
+              try {
+                const hbAt = Number(bridgeSess?.last_heartbeat_at || 0);
+                if (
+                  bridgeSess?.status === 'CONNECTED_VERIFIED' &&
+                  hbAt > 0 &&
+                  Date.now() - hbAt <= 5 * 60_000
+                ) {
+                  const tiktokQueue = new TikTokRemoteQueueService();
+                  try {
+                    await tiktokQueue.enqueueCommand(params.db, {
+                      shopId: shop.shop_id,
+                      type: 'SYNC_RETURNS',
+                      mode: 'HEAD',
+                      maxPages: 2,
+                      limit: 40,
+                      requestedBy: 'cron-reconciler',
+                      requestedFrom: 'cron-reconciler',
+                      now: Date.now(),
+                    });
+                  } catch (qErr: any) {
+                    if (String(qErr?.code || '') !== 'COMMAND_ALREADY_ACTIVE') throw qErr;
+                  }
+                }
+              } catch {
+                // Non-fatal: bridge table or queue absent in minimal unit fixtures
+              }
+              try {
+                await this.returnsService.syncReturnsFromExistingData(params.db, {
+                  shopId: shop.shop_id,
+                  nowMs: Date.now(),
+                });
+              } catch {
+                // Non-fatal in minimal unit fixtures
+              }
+            }
+            outcomes.push({
+              channel: shop.channel,
+              shopId: shop.shop_id,
+              shopName: shop.shop_name,
+              tokenRefreshed: false,
+              ordersSyncedCount: 0,
+              status: 'OK',
+            });
+            continue;
+          }
+        }
+
         const previousExpireAt = shop.token_expire_at ?? 0;
 
         // 1. Ensure valid OAuth token (automatically rotates if within 15-min expiry buffer)
@@ -743,6 +811,23 @@ export class CronReconcilerService {
             }
           } catch {
             // Non-fatal: returns polling is additive and must never break primary order cron reconciliation
+          }
+        }
+
+        if (
+          !cronDeferral.skipAll &&
+          cronDeferral.deferred.length === 0 &&
+          shop.sync_orders === 1 &&
+          (returnsChannel === 'shopee' || returnsChannel === 'lazada') &&
+          (shop.environment || 'live').toLowerCase() !== 'test'
+        ) {
+          try {
+            await this.returnsService.syncReturnsFromExistingData(params.db, {
+              shopId: shop.shop_id,
+              nowMs: Date.now(),
+            });
+          } catch {
+            // Non-fatal: failed-delivery cron backfill must not break primary order cycle
           }
         }
 

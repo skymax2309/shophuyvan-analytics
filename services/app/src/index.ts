@@ -202,6 +202,96 @@ registry.register(new ShopeeConnector());
 registry.register(new LazadaOmsConnector());
 registry.register(new TikTokConnector());
 
+const WEBHOOK_RETURN_TRIGGER_STATUSES = new Set([
+  'CANCELLED',
+  'CANCELED',
+  'RETURNED',
+  'REFUNDED',
+  'TO_RETURN',
+  'RETURN_REQUESTED',
+  'REVERSE_APPROVED',
+  'REVERSE_ORDER',
+  'FAILED_DELIVERY',
+  'DELIVERY_FAILED',
+  'LOST_BY_3PL',
+  'DAMAGED_BY_3PL',
+]);
+
+function normalizeWebhookEpochMs(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw < 1e12 ? Math.trunc(raw * 1000) : Math.trunc(raw);
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const num = Number(raw.trim());
+    if (Number.isFinite(num) && num > 0) {
+      return num < 1e12 ? Math.trunc(num * 1000) : Math.trunc(num);
+    }
+    const parsed = Date.parse(raw.trim());
+    if (Number.isFinite(parsed) && parsed > 0) return Math.trunc(parsed);
+  }
+  return null;
+}
+
+function scheduleWebhookReturnProjection(
+  c: any,
+  validatedEnv: CloudflareEnv,
+  params: {
+    readonly shopId: string;
+    readonly channel: 'shopee' | 'lazada';
+    readonly connector: any;
+    readonly orderSn: string;
+    readonly status: string;
+    readonly trackingNumber?: string | null;
+    readonly totalAmount?: number | null;
+    readonly providerEventTimestamp?: unknown;
+    readonly providerCreatedAt?: unknown;
+  }
+): void {
+  if (!WEBHOOK_RETURN_TRIGGER_STATUSES.has(params.status)) return;
+  try {
+    if (!c.executionCtx || typeof c.executionCtx.waitUntil !== 'function') return;
+    c.executionCtx.waitUntil(
+      (async () => {
+        const quotaStatus = await resolveQuotaStatus(validatedEnv);
+        if (!quotaStatus.canExecute('standard')) return;
+        try {
+          const tokenManager = getTokenManagerService({ env: validatedEnv });
+          const authCtx = await tokenManager.ensureValidShopAuth(validatedEnv.DB, registry, {
+            channel: params.channel,
+            shopId: params.shopId,
+          });
+          await orderLogisticsTimelineService.reconcileTimelines(validatedEnv.DB, {
+            shopId: params.shopId,
+            channel: params.channel,
+            connector: params.connector,
+            authContext: authCtx,
+            orderSns: [params.orderSn],
+            limit: 1,
+            dryRun: false,
+            forceRefresh: true,
+            nowMs: Date.now(),
+          });
+        } catch {
+          // Timeline refresh failure must not block D1 return projection
+        }
+        await orderReturnsService.syncReturnFromWebhookEvent(validatedEnv.DB, {
+          shopId: params.shopId,
+          channel: params.channel,
+          orderSn: params.orderSn,
+          status: params.status,
+          trackingNumber: params.trackingNumber ?? null,
+          totalAmount: params.totalAmount ?? null,
+          eventTs: normalizeWebhookEpochMs(params.providerEventTimestamp),
+          orderCreatedAt: normalizeWebhookEpochMs(params.providerCreatedAt),
+          timelineService: orderLogisticsTimelineService,
+        });
+      })().catch(() => null)
+    );
+  } catch {
+    // ExecutionContext unavailable in bare app.fetch unit tests; worker runtime runs waitUntil cleanly
+  }
+}
+
 const orderService = new OrderService();
 const orderReturnsService = new OrderReturnsService();
 const orderTimestampReconciler = new OrderTimestampReconcilerService();
@@ -2192,45 +2282,63 @@ app.post('/api/webhooks/shopee', async (c) => {
     if (shouldRefreshLogisticsTimeline) {
       invalidateOrderReadCache(validatedEnv.DB, shopId);
       const webhookStatus = resolvedIncomingStatus.toUpperCase();
-      if (!['CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED'].includes(webhookStatus)) {
+      const isReturnTrigger = WEBHOOK_RETURN_TRIGGER_STATUSES.has(webhookStatus);
+      const isActiveFinanceOrder = !['CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED'].includes(webhookStatus);
+      if (isActiveFinanceOrder && !res.skippedUnchanged && !res.skippedStale) {
         try {
           if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
-            if (!res.skippedUnchanged && !res.skippedStale) {
-              c.executionCtx.waitUntil(
-                financeSyncService
-                  .syncSingleShopeeOrderFinance(
-                    validatedEnv.DB,
-                    shopId,
-                    String(orderSn),
-                    getCredentialsService({ env: validatedEnv })
-                  )
-                  .catch(() => null)
-              );
-            }
-            if (webhookStatus !== 'UNPAID') {
-              c.executionCtx.waitUntil(
-                (async () => {
-                  const quotaStatus = await resolveQuotaStatus(validatedEnv);
-                  if (!quotaStatus.canExecute('standard')) return;
-                  const tokenManager = getTokenManagerService({ env: validatedEnv });
-                  const authCtx = await tokenManager.ensureValidShopAuth(validatedEnv.DB, registry, {
-                    channel: 'shopee',
-                    shopId,
-                  });
-                  await orderLogisticsTimelineService.reconcileTimelines(validatedEnv.DB, {
-                    shopId,
-                    channel: 'shopee',
-                    connector: shopeeConnector,
-                    authContext: authCtx,
-                    orderSns: [String(orderSn)],
-                    limit: 1,
-                    dryRun: false,
-                    forceRefresh: true,
-                    nowMs: Date.now(),
-                  });
-                })().catch(() => null)
-              );
-            }
+            c.executionCtx.waitUntil(
+              financeSyncService
+                .syncSingleShopeeOrderFinance(
+                  validatedEnv.DB,
+                  shopId,
+                  String(orderSn),
+                  getCredentialsService({ env: validatedEnv })
+                )
+                .catch(() => null)
+            );
+          }
+        } catch {
+          // ExecutionContext unavailable in bare app.fetch unit tests; worker runtime runs waitUntil cleanly
+        }
+      }
+      if (isReturnTrigger) {
+        scheduleWebhookReturnProjection(c, validatedEnv, {
+          shopId,
+          channel: 'shopee',
+          connector: shopeeConnector,
+          orderSn: String(orderSn),
+          status: webhookStatus,
+          trackingNumber: rawShopeeTracking ? String(rawShopeeTracking) : null,
+          totalAmount: hasShopeeAmount ? Number(rawShopeeAmount) : null,
+          providerEventTimestamp,
+          providerCreatedAt,
+        });
+      } else if (isActiveFinanceOrder && webhookStatus !== 'UNPAID') {
+        try {
+          if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
+            c.executionCtx.waitUntil(
+              (async () => {
+                const quotaStatus = await resolveQuotaStatus(validatedEnv);
+                if (!quotaStatus.canExecute('standard')) return;
+                const tokenManager = getTokenManagerService({ env: validatedEnv });
+                const authCtx = await tokenManager.ensureValidShopAuth(validatedEnv.DB, registry, {
+                  channel: 'shopee',
+                  shopId,
+                });
+                await orderLogisticsTimelineService.reconcileTimelines(validatedEnv.DB, {
+                  shopId,
+                  channel: 'shopee',
+                  connector: shopeeConnector,
+                  authContext: authCtx,
+                  orderSns: [String(orderSn)],
+                  limit: 1,
+                  dryRun: false,
+                  forceRefresh: true,
+                  nowMs: Date.now(),
+                });
+              })().catch(() => null)
+            );
           }
         } catch {
           // ExecutionContext unavailable in bare app.fetch unit tests; worker runtime runs waitUntil cleanly
@@ -2431,7 +2539,21 @@ app.post('/api/webhooks/lazada', async (c) => {
     if (!res.skippedUnchanged && !res.skippedStale && res.action !== 'ACK_CONFLICT_SKIPPED') {
       invalidateOrderReadCache(validatedEnv.DB, shopId);
       const lazadaStatusUpper = normalizedStatus.toUpperCase();
-      if (!['UNPAID', 'CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED'].includes(lazadaStatusUpper)) {
+      if (WEBHOOK_RETURN_TRIGGER_STATUSES.has(lazadaStatusUpper)) {
+        const rawLazadaTrack =
+          parsed.data?.tracking_code || parsed.data?.tracking_number || parsed.tracking_number;
+        scheduleWebhookReturnProjection(c, validatedEnv, {
+          shopId,
+          channel: 'lazada',
+          connector: lazadaConnector,
+          orderSn: String(orderSn),
+          status: lazadaStatusUpper,
+          trackingNumber: rawLazadaTrack ? String(rawLazadaTrack) : null,
+          totalAmount: totalAmount ?? null,
+          providerEventTimestamp,
+          providerCreatedAt,
+        });
+      } else if (!['UNPAID', 'CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED'].includes(lazadaStatusUpper)) {
         try {
           if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
             c.executionCtx.waitUntil(

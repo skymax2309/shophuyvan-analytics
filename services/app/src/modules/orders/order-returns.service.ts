@@ -771,6 +771,119 @@ export class OrderReturnsService {
   }
 
   /**
+   * Immediately projects an accepted marketplace order webhook (`RETURNED` / `REFUNDED` / `CANCELLED`
+   * with carrier failed-delivery signal) into `return_orders` so dashboards update in realtime.
+   */
+  async syncReturnFromWebhookEvent(
+    db: D1Database,
+    params: {
+      readonly shopId: string;
+      readonly channel: string;
+      readonly orderSn: string;
+      readonly status: string;
+      readonly trackingNumber?: string | null;
+      readonly totalAmount?: number | null;
+      readonly eventTs?: number | null;
+      readonly orderCreatedAt?: number | null;
+      readonly timelineService?: OrderLogisticsTimelineService | null;
+    }
+  ): Promise<{ readonly matched: boolean; readonly changed: boolean; readonly returnType?: ReturnOrderType }> {
+    const st = String(params.status || '').trim().toUpperCase();
+    if (!st || !params.shopId || !params.orderSn) {
+      return { matched: false, changed: false };
+    }
+
+    const directReturnStatuses = new Set([
+      'RETURNED',
+      'REFUNDED',
+      'TO_RETURN',
+      'RETURN_REQUESTED',
+      'REVERSE_APPROVED',
+      'REVERSE_ORDER',
+      'FAILED_DELIVERY',
+      'DELIVERY_FAILED',
+      'LOST_BY_3PL',
+      'DAMAGED_BY_3PL',
+    ]);
+
+    if (directReturnStatuses.has(st)) {
+      const returnType = classifyReturnType(st);
+      const returnStatus = mapMarketplaceReturnToStatus(st);
+      const eventTs = params.eventTs && params.eventTs > 0 ? Math.trunc(params.eventTs) : null;
+      const up = await this.upsertMarketplaceReturn(db, {
+        orderSn: params.orderSn,
+        shopId: params.shopId,
+        channel: params.channel,
+        returnType,
+        returnStatus,
+        rawStatus: st,
+        trackingNumber: params.trackingNumber ?? null,
+        refundAmount: Number(params.totalAmount ?? 0) || 0,
+        createdAtTs: params.orderCreatedAt ?? null,
+        eventTs,
+        authoritativeEventTs: Boolean(eventTs),
+      });
+      return { matched: true, changed: up.changed, returnType };
+    }
+
+    if (st === 'CANCELLED' || st === 'CANCELED') {
+      try {
+        let hasPrintCol = false;
+        try {
+          const pragma = await db.prepare('PRAGMA table_info(orders);').all<{ name: string }>();
+          hasPrintCol = (pragma.results ?? []).some(
+            (c) => String(c.name || '').trim().toLowerCase() === 'print_count'
+          );
+        } catch {
+          hasPrintCol = false;
+        }
+        const printColSql = hasPrintCol ? ', print_count' : '';
+        const ord = await db
+          .prepare(
+            `SELECT id, order_sn, shop_id, channel, status, warehouse_status, tracking_number, total_amount, created_at, updated_at${printColSql}
+               FROM orders
+              WHERE shop_id = ? AND order_sn = ?
+              LIMIT 1;`
+          )
+          .bind(params.shopId, params.orderSn)
+          .first<any>();
+        if (!ord) return { matched: false, changed: false };
+
+        const mergedOrder = {
+          ...ord,
+          tracking_number: ord.tracking_number || params.trackingNumber || null,
+        };
+        const tlSvc = params.timelineService ?? new OrderLogisticsTimelineService();
+        const timelineMap = ord.id
+          ? await tlSvc.getTimelinesByOrderIds(db, [String(ord.id)], { previewLimit: 5, shopId: params.shopId })
+          : new Map();
+        const tl = ord.id ? timelineMap.get(String(ord.id)) ?? null : null;
+        const detection = detectFailedDeliveryFromOrderAndTimeline(mergedOrder, tl);
+        if (!detection.matched) return { matched: false, changed: false };
+
+        const up = await this.upsertMarketplaceReturn(db, {
+          orderSn: ord.order_sn,
+          shopId: ord.shop_id,
+          channel: ord.channel || params.channel,
+          returnType: detection.returnType,
+          returnStatus: detection.returnStatus,
+          trackingNumber: mergedOrder.tracking_number,
+          reason: detection.reason,
+          refundAmount: Number(ord.total_amount ?? params.totalAmount ?? 0) || 0,
+          createdAtTs: Number(ord.created_at || params.orderCreatedAt || 0) || null,
+          eventTs: detection.eventTs || params.eventTs || 0,
+          insertOnly: true,
+        });
+        return { matched: true, changed: up.changed, returnType: detection.returnType };
+      } catch {
+        return { matched: false, changed: false };
+      }
+    }
+
+    return { matched: false, changed: false };
+  }
+
+  /**
    * Manually triggers live marketplace returns polling (`fetchReturnList` / `fetchReverseOrders`),
    * enqueues bounded TikTok Seller Center `SYNC_RETURNS`, plus existing data backfill.
    */
