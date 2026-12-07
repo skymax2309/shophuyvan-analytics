@@ -1,0 +1,20 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-R39-SSOT-P2-HYGIENE-CLEANUP-20261207",
+  "repo": "analytics",
+  "owner": "AGY",
+  "lane": "r39-ssot-hygiene-cleanup",
+  "status": "ACTIVE",
+  "baseCommit": "f3ff04638945e4ce338518eb808fb4e1a4201195",
+  "paths": [
+    ".gitignore",
+    "graphify-out/graph.json",
+    "graphify-out/manifest.json",
+    "governance/work-scopes/SHV-R39-SSOT-P2-HYGIENE-CLEANUP-20261207.json"
+  ],
+  "graphTargets": [
+    "services/app/src/index.ts",
+    "services/app/src/modules/inventory/inventory-ledger.service.ts",
+    "services/app/src/modules/orders/orders.routes.ts"
+  ]
+}
