@@ -12,6 +12,7 @@ import { isGenuineCarrierTracking } from './order-metadata.util.ts';
 import { invalidateOrderReadCache } from './order-read-cache.util.ts';
 import type { OrderFinanceSummary } from './order-read-model.service.ts';
 import { TikTokRemoteQueueService } from '../channels/tiktok/tiktok-remote-queue.service.ts';
+import { TikTokBridgeService } from '../channels/tiktok/tiktok-bridge.service.ts';
 import { OrderLogisticsTimelineService } from './order-logistics-timeline.service.ts';
 import {
   batchEnrichReturnItemsWithProductCore,
@@ -898,6 +899,12 @@ export class OrderReturnsService {
   ): Promise<{
     readonly polledShops: number;
     readonly tiktokQueuedShops: number;
+    readonly tiktokBridgeStatus: {
+      readonly queuedShops: ReadonlyArray<string>;
+      readonly bridgeOnlineShops: ReadonlyArray<string>;
+      readonly offlineOrStaleShops: ReadonlyArray<string>;
+      readonly reauthShops: ReadonlyArray<string>;
+    };
     readonly upsertedLive: number;
     readonly upsertedFromLedger: number;
     readonly upsertedFromOrders: number;
@@ -1072,10 +1079,24 @@ export class OrderReturnsService {
     }
 
     let tiktokQueuedShops = 0;
+    const queuedShops: string[] = [];
+    const bridgeOnlineShops: string[] = [];
+    const offlineOrStaleShops: string[] = [];
+    const reauthShops: string[] = [];
     if (candidateTiktokShops.length > 0) {
       const tiktokQueue = new TikTokRemoteQueueService();
+      const tiktokBridge = new TikTokBridgeService();
       for (const shop of candidateTiktokShops) {
         try {
+          const bStatus = await tiktokBridge.getStatus(db, shop.shop_id, nowMs).catch(() => null);
+          const effStatus = String(bStatus?.effectiveStatus || '');
+          if (effStatus === 'REAUTH_REQUIRED' || effStatus === 'SESSION_EXPIRED') {
+            reauthShops.push(shop.shop_id);
+          } else if (bStatus && (effStatus === 'CONNECTED_VERIFIED' || effStatus === 'SYNCING_READ_ONLY')) {
+            bridgeOnlineShops.push(shop.shop_id);
+          } else {
+            offlineOrStaleShops.push(shop.shop_id);
+          }
           await tiktokQueue.enqueueCommand(db, {
             shopId: shop.shop_id,
             type: 'SYNC_RETURNS',
@@ -1087,10 +1108,12 @@ export class OrderReturnsService {
             now: nowMs,
           });
           tiktokQueuedShops++;
+          queuedShops.push(shop.shop_id);
         } catch (err: any) {
           const code = String(err?.code || '');
           if (code === 'COMMAND_ALREADY_ACTIVE') {
             tiktokQueuedShops++;
+            queuedShops.push(shop.shop_id);
           } else {
             errors.push(`${shop.shop_name}: ${err?.message || 'Không thể xếp hàng đồng bộ hoàn TikTok'}`);
           }
@@ -1109,6 +1132,12 @@ export class OrderReturnsService {
     return {
       polledShops,
       tiktokQueuedShops,
+      tiktokBridgeStatus: {
+        queuedShops,
+        bridgeOnlineShops,
+        offlineOrStaleShops,
+        reauthShops,
+      },
       upsertedLive,
       upsertedFromLedger: backfill.upsertedFromLedger,
       upsertedFromOrders: backfill.upsertedFromOrders,
@@ -2417,7 +2446,7 @@ export class OrderReturnsService {
             (Number(staleOrd.created_at || 0) <= 0 || Number(staleOrd.created_at || 0) > authCreatedMs + 60_000)
           ) {
             await db
-              .prepare('UPDATE orders SET created_at = ?, updated_at = ? WHERE id = ? AND shop_id = ?;')
+              .prepare('UPDATE orders SET created_at = ?, updated_at = MAX(updated_at, ?) WHERE id = ? AND shop_id = ?;')
               .bind(authCreatedMs, authUpdatedMs, staleOrd.id, r.shop_id)
               .run();
           }
@@ -2461,7 +2490,7 @@ export class OrderReturnsService {
         !dryRun
       ) {
         await db
-          .prepare('UPDATE orders SET created_at = ?, updated_at = ? WHERE id = ? AND shop_id = ?;')
+          .prepare('UPDATE orders SET created_at = ?, updated_at = MAX(updated_at, ?) WHERE id = ? AND shop_id = ?;')
           .bind(authCreatedMs, nextUpdated, ord.id, r.shop_id)
           .run();
       }

@@ -1470,6 +1470,51 @@ export function createTikTokLocalLauncher({
     }
   }
 
+  async function executeFetchLabelsForShop(cleanShopId, cleanOrderSns, opts = {}) {
+    await ensureCollectorSecretLoaded().catch(() => {});
+    const entry = registry.getEntry(cleanShopId);
+    const explicitCdpUrl = opts.cdpUrl || null;
+    let cdpUrl = explicitCdpUrl;
+    if (!cdpUrl) {
+      const port = Number.isInteger(entry?.cdpPort) ? entry.cdpPort : DEFAULT_BASE_CDP_PORT;
+      cdpUrl = validateLoopbackCdpUrl(`http://127.0.0.1:${port}`);
+    }
+    const labelRead = await readShippingLabelsBounded({
+      cdpUrl,
+      shopId: cleanShopId,
+      orderIds: cleanOrderSns,
+      maxOrders: 20,
+      ...(opts.tabId ? { tabId: String(opts.tabId) } : {}),
+    });
+    const results = Array.isArray(labelRead?.results) ? labelRead.results : [];
+    const validLabels = results.filter((r) => r && r.ok && typeof r.pdfBase64 === 'string' && r.pdfBase64);
+    let cachedCount = 0;
+    let coreError = null;
+    if (validLabels.length > 0 && effectiveCollectorKey) {
+      try {
+        const coreRes = await signAndPostCollectorInternal('/api/internal/tiktok-bridge/labels-batch', {
+          shopId: cleanShopId,
+          labels: validLabels.map((l) => ({ orderSn: l.orderSn, pdfBase64: l.pdfBase64 })),
+        });
+        if (coreRes?.ok) {
+          cachedCount = Number(coreRes.json?.data?.savedCount ?? 0);
+        } else {
+          coreError = coreRes?.json?.error?.code || `HTTP_${coreRes?.status || 502}`;
+        }
+      } catch (err) {
+        coreError = sanitizeSafeErrorMessage(err);
+      }
+    }
+    return {
+      shopId: cleanShopId,
+      requestedCount: cleanOrderSns.length,
+      fetchedCount: validLabels.length,
+      cachedCount,
+      coreError,
+      results,
+    };
+  }
+
   async function runSingleRemoteCommand(entry, cmd, serverCheckpoint) {
     const shopId = entry.shopId;
     const isBackgroundAuto = cmd.requestedFrom === 'auto_poller';
@@ -1943,6 +1988,35 @@ export function createTikTokLocalLauncher({
             totalReportedCount,
             hasMore: Boolean(batch?.hasMore),
             message: `TikTok trả hàng/hoàn tiền: đọc ${records.length}/${totalReportedCount} đơn (${syncedReturnsCount} cập nhật hoàn, ${hydratedOrdersCount} đơn bổ sung chi tiết SP).`,
+          },
+        });
+      } else if (cmd.type === 'FETCH_LABELS') {
+        const tabSession = await ensureOpenTab();
+        const rawOrderSns = Array.isArray(cmd.orderSns) ? cmd.orderSns : [];
+        const cleanOrderSns = Array.from(
+          new Set(rawOrderSns.map((s) => String(s || '').trim()).filter(Boolean))
+        ).slice(0, 20);
+        if (cleanOrderSns.length === 0) {
+          throw new Error('ORDER_IDS_REQUIRED: FETCH_LABELS requires 1..20 TikTok orderSns.');
+        }
+        const labelData = await executeFetchLabelsForShop(shopId, cleanOrderSns, {
+          cdpUrl: tabSession.cdpUrl,
+          tabId: tabSession.targetId,
+        });
+        await reportCommandCompletion({
+          shopId,
+          commandId: cmd.id,
+          status: labelData.fetchedCount === 0 && labelData.coreError ? 'FAILED' : 'COMPLETED',
+          hostLabel,
+          ...(labelData.coreError && labelData.fetchedCount === 0
+            ? { errorCode: String(labelData.coreError), errorMessage: `Khong tai duoc tem TikTok: ${labelData.coreError}` }
+            : {}),
+          result: {
+            requestedCount: labelData.requestedCount,
+            fetchedCount: labelData.fetchedCount,
+            cachedCount: labelData.cachedCount,
+            ...(labelData.coreError ? { coreError: labelData.coreError } : {}),
+            message: `TikTok tem in A6: tai ${labelData.fetchedCount}/${labelData.requestedCount} tem (${labelData.cachedCount} luu R2).`,
           },
         });
       }
@@ -2881,18 +2955,10 @@ export function createTikTokLocalLauncher({
         if (cleanOrderSns.length === 0) {
           return sendError(res, 400, 'ORDER_IDS_REQUIRED', 'Vui long chon it nhat 1 don TikTok.', reqOrigin);
         }
-        await ensureCollectorSecretLoaded();
-        const entry = registry.getEntry(cleanShopId);
-        const port = Number.isInteger(entry?.cdpPort) ? entry.cdpPort : DEFAULT_BASE_CDP_PORT;
-        const cdpUrl = validateLoopbackCdpUrl(`http://127.0.0.1:${port}`);
 
-        let labelRead;
+        let labelData;
         try {
-          labelRead = await readShippingLabelsBounded({
-            cdpUrl,
-            shopId: cleanShopId,
-            orderIds: cleanOrderSns,
-            maxOrders: 20,
+          labelData = await executeFetchLabelsForShop(cleanShopId, cleanOrderSns, {
             ...(body?.tabId ? { tabId: String(body.tabId) } : {}),
           });
         } catch (err) {
@@ -2900,35 +2966,16 @@ export function createTikTokLocalLauncher({
           return sendError(res, 502, msg, `Khong doc duoc tem PDF tu TikTok Seller Center: ${msg}`, reqOrigin);
         }
 
-        const results = Array.isArray(labelRead?.results) ? labelRead.results : [];
-        const validLabels = results.filter((r) => r && r.ok && typeof r.pdfBase64 === 'string' && r.pdfBase64);
-        let cachedCount = 0;
-        let coreError = null;
-        if (validLabels.length > 0 && effectiveCollectorKey) {
-          try {
-            const coreRes = await signAndPostCollectorInternal('/api/internal/tiktok-bridge/labels-batch', {
-              shopId: cleanShopId,
-              labels: validLabels.map((l) => ({ orderSn: l.orderSn, pdfBase64: l.pdfBase64 })),
-            });
-            if (coreRes?.ok) {
-              cachedCount = Number(coreRes.json?.data?.savedCount ?? 0);
-            } else {
-              coreError = coreRes?.json?.error?.code || `HTTP_${coreRes?.status || 502}`;
-            }
-          } catch (err) {
-            coreError = sanitizeSafeErrorMessage(err);
-          }
-        }
         return sendJson(res, 200, {
           ok: true,
           success: true,
           data: {
-            shopId: cleanShopId,
-            requestedCount: cleanOrderSns.length,
-            fetchedCount: validLabels.length,
-            cachedCount,
-            ...(coreError ? { coreError } : {}),
-            results: results.map((r) => ({
+            shopId: labelData.shopId,
+            requestedCount: labelData.requestedCount,
+            fetchedCount: labelData.fetchedCount,
+            cachedCount: labelData.cachedCount,
+            ...(labelData.coreError ? { coreError: labelData.coreError } : {}),
+            results: labelData.results.map((r) => ({
               orderSn: r.orderSn,
               ok: Boolean(r.ok),
               ...(r.errorCode ? { errorCode: r.errorCode } : {}),

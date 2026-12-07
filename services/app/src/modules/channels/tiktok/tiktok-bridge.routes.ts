@@ -1390,12 +1390,13 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
         rawType !== 'VERIFY_SESSION' &&
         rawType !== 'SYNC_FINANCE' &&
         rawType !== 'SYNC_ORDERS' &&
-        rawType !== 'SYNC_RETURNS'
+        rawType !== 'SYNC_RETURNS' &&
+        rawType !== 'FETCH_LABELS'
       ) {
         return c.json(
           createErrorResponse(
             'INVALID_COMMAND_TYPE',
-            'Command type must be SYNC_CATALOG, VERIFY_SESSION, SYNC_FINANCE, SYNC_ORDERS, or SYNC_RETURNS.'
+            'Command type must be SYNC_CATALOG, VERIFY_SESSION, SYNC_FINANCE, SYNC_ORDERS, SYNC_RETURNS, or FETCH_LABELS.'
           ),
           400
         );

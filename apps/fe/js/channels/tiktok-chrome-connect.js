@@ -58,6 +58,9 @@
   }
 
   async function localLauncherRequest(method, path, body, timeoutMs) {
+    if (isMobileIos()) {
+      return { reachable: false, status: 0, ok: false, mobileBlocked: true, json: {} };
+    }
     const url = `${getLocalBridgeBase()}${path}`;
     const opts = {
       method: method,
@@ -91,6 +94,10 @@
   }
 
   async function probeLocalBridge(timeoutMs) {
+    if (isMobileIos()) {
+      state._localBridgeOnline = false;
+      return false;
+    }
     const res = await localLauncherRequest('GET', '/health', undefined, timeoutMs || 650);
     if (res.reachable && res.ok && res.json && res.json.data) {
       state._localBridgeOnline = true;
@@ -120,7 +127,7 @@
 
   function isMobileIos() {
     const ua = navigator.userAgent || '';
-    return window.innerWidth <= 768 || /(iPhone|iPad|iPod)/i.test(ua);
+    return window.innerWidth <= 768 || /(iPhone|iPad|iPod|Android|Mobile)/i.test(ua);
   }
 
   function getAuthToken() {
@@ -882,7 +889,7 @@
     }
 
     if (!cmd || cmd.status === 'QUEUED' || cmd.status === 'RUNNING') {
-      const msg = 'Máy tính chưa phản hồi trong 90 giây. Hãy kiểm tra máy tính đang bật và cầu nối Chrome cục bộ (:19510) đang chạy.';
+      const msg = 'Máy tính chưa phản hồi trong 90 giây. Hãy kiểm tra máy tính đang bật và cầu nối Chrome đang chạy.';
       setProgressState(sid, 'warn', 'REMOTE_COMMAND_TIMEOUT', `${msg}`);
       notifyToast(msg);
       return {
@@ -1157,8 +1164,16 @@
             state.bridgeData = state.statusesByShopId[sid];
           }
 
-          if (options.skipLocalLauncher === true) {
+          if (isMobileIos() || options.skipLocalLauncher === true) {
             await loadStatus(sid);
+            if (isMobileIos() && options.skipLocalLauncher !== true) {
+              setProgressState(
+                sid,
+                'info',
+                'MOBILE_BRIDGE_NOTICE',
+                'Trên điện thoại chỉ thao tác từ xa qua hàng đợi máy chủ. Hãy mở OmiHub trên máy tính để xác thực phiên Chrome nếu cần đăng nhập mới.'
+              );
+            }
             return {
               ok: true,
               localBridgeOffline: state._localBridgeOnline !== true,
@@ -1182,7 +1197,7 @@
               sid,
               'warn',
               'LOCAL_BRIDGE_OFFLINE',
-              'Trình kết nối Chrome trên máy tính chưa bật (cổng 19510). Vui lòng mở ứng dụng kết nối TikTok Shop trên máy tính rồi bấm thử lại.'
+              'Trình kết nối Chrome trên máy tính chưa bật. Vui lòng mở ứng dụng kết nối TikTok Shop trên máy tính rồi bấm thử lại.'
             );
             await loadStatus(sid);
             return {

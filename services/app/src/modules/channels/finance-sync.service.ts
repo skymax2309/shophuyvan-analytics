@@ -829,7 +829,7 @@ export class FinanceSyncService {
         blockers: [
           {
             code: 'USE_LOCAL_BRIDGE',
-            message: 'TikTok Seller Center finance sync operates strictly via local bridge port 19510 (/api/local/tiktok/finance/sync). Core does not call external TikTok partner APIs directly.',
+            message: 'TikTok Seller Center finance sync operates strictly via the authorized Local Chrome Bridge queue. Core does not call external TikTok partner APIs directly.',
             shopId: cleanShopId,
           },
         ],

@@ -1457,21 +1457,21 @@
         nextCursor: cleanCursor,
       });
     }
-    var base = String(window.__OMIHUB_TIKTOK_LOCAL_BRIDGE_BASE__ || 'http://127.0.0.1:19510').replace(/\/+$/, '');
+    // Route cleanly through Core command queue (ZERO direct loopback fetch outside channel connect manager)
     var zero = { pages: 0, variants: 0, changed: 0, skipped: 0 };
     try {
-      var bodyPayload = { shopId: shopId, restart: Boolean(restart) };
-      if (Number.isSafeInteger(expectedRevision) && expectedRevision >= 0) bodyPayload.expectedRevision = expectedRevision;
-      if (cleanCursor !== undefined) bodyPayload.nextCursor = cleanCursor;
-      var res = await fetch(base + '/api/local/tiktok/sync-catalog', {
-        method: 'POST', mode: 'cors', credentials: 'omit',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(bodyPayload),
+      var res = await catalogApiRequest('POST', '/api/v1/channels/tiktok/bridge/commands', {
+        body: {
+          shopId: shopId,
+          type: 'SYNC_CATALOG',
+          restart: Boolean(restart),
+          requestedFrom: 'catalog_sync',
+        },
       });
-      var json = await res.json().catch(function () { return {}; });
-      var d = (json && json.data) || {};
-      var code = String((json && json.error && json.error.code) || d.code || d.errorCode || d.degradedReason || d.status || '').toUpperCase();
-      if (code === 'CATALOG_COLLECTOR_NOT_CONFIGURED' || code === 'CONFIG_REQUIRED' || d.configRequired === true || d.collectorConfigured === false) {
+      var d = (res && res.json && res.json.data) || {};
+      var cmd = d.command || {};
+      var code = String((res && res.json && res.json.error && res.json.error.code) || cmd.errorCode || d.code || '').toUpperCase();
+      if (code === 'CATALOG_COLLECTOR_NOT_CONFIGURED' || code === 'CONFIG_REQUIRED' || d.configRequired === true) {
         return Object.assign({
           ok: false, state: 'CONFIG_REQUIRED', code: 'CATALOG_COLLECTOR_NOT_CONFIGURED',
           reauthRequired: false, configRequired: true,
@@ -1479,7 +1479,7 @@
         }, zero);
       }
       if (
-        res.status === 401 || res.status === 403 || d.reauthRequired === true ||
+        (res && (res.status === 401 || res.status === 403)) || d.reauthRequired === true ||
         ['REAUTH_REQUIRED', 'CATALOG_SESSION_REAUTH_REQUIRED', 'SESSION_EXPIRED', 'CAPTCHA_REQUIRED', 'LOGIN_REDIRECT', 'SHOP_IDENTITY_MISMATCH', 'NO_SELLER_TAB'].indexOf(code) >= 0
       ) {
         return Object.assign({
@@ -1488,29 +1488,36 @@
           message: 'Phiên đăng nhập TikTok Seller Center đã hết hạn hoặc cần xác minh. Vui lòng đăng nhập lại trên Seller Center rồi thử lại.',
         }, zero);
       }
-      if (!res.ok || json.ok === false || json.success === false || d.degraded === true || code === 'DEGRADED') {
+      if (!res || !res.ok || !res.json || res.json.success === false) {
         return Object.assign({
           ok: false, state: 'DEGRADED', code: code || 'CATALOG_SYNC_FAILED',
           reauthRequired: false, configRequired: false,
-          message: 'Đồng bộ danh mục TikTok Shop đang bị gián đoạn hoặc chưa xác minh được phiên Seller Center.',
+          message: 'Đồng bộ danh mục TikTok Shop đang bị gián đoạn hoặc chưa xếp hàng được lệnh.',
         }, zero);
       }
+      var cRes = cmd.result || d;
       return {
-        ok: true, state: d.completed === false ? 'IN_PROGRESS' : 'COMPLETED', code: 'OK',
-        reauthRequired: false, configRequired: false,
-        pages: Number(d.pagesSynced || d.pagesProcessed || d.pages || 0) || 0,
-        variants: Number(d.variantsSynced || d.variantCount || d.variants || 0) || 0,
-        changed: Number(d.changedCount || d.upsertedCount || d.changed || 0) || 0,
-        skipped: Number(d.skippedCount || d.unchangedCount || d.skipped || 0) || 0,
-        completed: d.completed !== false,
-        updatedAt: Number(d.syncedAt || d.updatedAt || Date.now()),
-        message: 'Đồng bộ danh mục TikTok Shop hoàn tất.',
+        ok: true,
+        state: cmd.status === 'COMPLETED' ? 'COMPLETED' : 'QUEUED_BRIDGE',
+        code: cmd.status || 'QUEUED',
+        commandId: cmd.id || null,
+        reauthRequired: false,
+        configRequired: false,
+        pages: Number(cRes.pagesSynced || cRes.pagesProcessed || cRes.pages || 0) || 0,
+        variants: Number(cRes.variantsSynced || cRes.variantCount || cRes.variants || 0) || 0,
+        changed: Number(cRes.changedCount || cRes.upsertedCount || cRes.changed || 0) || 0,
+        skipped: Number(cRes.skippedCount || cRes.unchangedCount || cRes.skipped || 0) || 0,
+        completed: cmd.status === 'COMPLETED' && cRes.completed !== false,
+        updatedAt: Number(cRes.syncedAt || cRes.updatedAt || Date.now()),
+        message: cmd.status === 'COMPLETED'
+          ? 'Đồng bộ danh mục TikTok Shop hoàn tất.'
+          : 'Đã gửi lệnh đồng bộ danh mục TikTok qua hàng đợi máy chủ.',
       };
     } catch (_) {
       return Object.assign({
-        ok: false, state: 'DEGRADED', code: 'LOCAL_BRIDGE_OFFLINE',
+        ok: false, state: 'DEGRADED', code: 'REMOTE_ENQUEUE_FAILED',
         reauthRequired: false, configRequired: false,
-        message: 'Trình kết nối Chrome cục bộ chưa chạy trên máy tính. Vui lòng khởi chạy công cụ kết nối cục bộ rồi thử lại.',
+        message: 'Không thể gửi lệnh đồng bộ danh mục TikTok qua máy chủ. Vui lòng thử lại.',
       }, zero);
     }
   }

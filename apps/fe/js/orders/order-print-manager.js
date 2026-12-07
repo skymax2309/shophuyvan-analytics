@@ -497,29 +497,6 @@
 
     state.printing = true;
     try {
-      // Best-effort prefetch of official TikTok Seller Center PDF labels via local PC bridge before merging
-      if (tiktokByShop.size > 0 && typeof window.fetch === 'function') {
-        for (var _pair of tiktokByShop.entries()) {
-          var ttShopId = _pair[0];
-          var ttSns = Array.from(new Set(_pair[1])).slice(0, 20);
-          if (ttSns.length === 0) continue;
-          var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-          var tmr = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (_) {} }, 8000) : null;
-          try {
-            await window.fetch('http://127.0.0.1:19510/api/local/tiktok/fetch-labels', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ shopId: ttShopId, orderSns: ttSns }),
-              ...(ctrl ? { signal: ctrl.signal } : {}),
-            });
-          } catch (_) {
-            // Local PC bridge unavailable or pre-TTS error: print-labels falls back to R2/Code128 A6 cleanly
-          } finally {
-            if (tmr) clearTimeout(tmr);
-          }
-        }
-      }
-
       var shopIdParam = opts.shopId || (shopIds.size === 1 ? Array.from(shopIds)[0] : undefined);
       var res = await reqFn('POST', '/api/v1/orders/print-labels', {
         body: {
@@ -544,11 +521,15 @@
       applyPrintOutcomesToLocalState(results);
 
       var okCount = results.filter(function (r) { return r && r.ok; }).length;
+      var queuedTtk = (data.tiktokBridgeStatus && Array.isArray(data.tiktokBridgeStatus.queuedCommands))
+        ? data.tiktokBridgeStatus.queuedCommands.length
+        : 0;
       if (typeof window.showToast === 'function') {
-        window.showToast(
-          'Đã chuẩn bị ' + okCount + '/' + results.length + ' tem A6' + (job && job.job_code ? ' (Lô ' + esc(job.job_code) + ')' : ''),
-          3200
-        );
+        var printMsg =
+          'Đã chuẩn bị ' + okCount + '/' + results.length + ' tem A6' +
+          (job && job.job_code ? ' (Lô ' + esc(job.job_code) + ')' : '') +
+          (queuedTtk > 0 ? ' · Đã xếp hàng tải tem gốc TikTok' : '');
+        window.showToast(printMsg, 3200);
       }
 
       if (results.length > 0) {

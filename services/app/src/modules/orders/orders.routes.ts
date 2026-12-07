@@ -17,7 +17,8 @@ import type { TokenManagerService } from '../auth/token-manager.service.ts';
 import type { AnalyticsService } from '../analytics/analytics.service.ts';
 import type { LazadaOmsConnector } from '../channels/lazada/lazada.connector.ts';
 import { OrderEventSchemaError } from '../channels/order-event-cursor.service.ts';
-import { containsForbiddenField } from '../channels/tiktok/tiktok-bridge.service.ts';
+import { containsForbiddenField, TikTokBridgeService } from '../channels/tiktok/tiktok-bridge.service.ts';
+import { TikTokRemoteQueueService } from '../channels/tiktok/tiktok-remote-queue.service.ts';
 import { InventoryLedgerError, type InventoryLedgerService } from '../inventory/inventory-ledger.service.ts';
 import {
   LazadaOrderReconcileError,
@@ -1335,7 +1336,66 @@ export function registerOrderRoutes(
           return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, 'Không tìm thấy đơn hàng yêu cầu để in.'), 404);
         }
       }
-      return c.json(createSuccessResponse(result));
+
+      const forceRefreshRequested = Boolean(body?.forceRefresh ?? body?.force_refresh);
+      const tiktokSnsByShop = new Map<string, string[]>();
+      for (const item of result.results ?? []) {
+        if (
+          String(item?.channel || '').toLowerCase() === 'tiktok' &&
+          item?.shopId &&
+          item?.orderSn &&
+          (!item.ok || forceRefreshRequested || item.source !== 'R2_CACHE')
+        ) {
+          const list = tiktokSnsByShop.get(item.shopId) ?? [];
+          if (!list.includes(item.orderSn)) list.push(item.orderSn);
+          tiktokSnsByShop.set(item.shopId, list);
+        }
+      }
+
+      const queuedCommands: Array<{ shopId: string; commandId: string; orderCount: number; deduplicated: boolean }> = [];
+      const bridgeOnlineShops: string[] = [];
+      const offlineOrStaleShops: string[] = [];
+      if (tiktokSnsByShop.size > 0) {
+        const tiktokQueue = new TikTokRemoteQueueService();
+        const tiktokBridge = new TikTokBridgeService();
+        for (const [ttShopId, sns] of tiktokSnsByShop.entries()) {
+          try {
+            const bStatus = await tiktokBridge.getStatus(validatedEnv.DB, ttShopId).catch(() => null);
+            const effStatus = String(bStatus?.effectiveStatus || '');
+            if (effStatus === 'CONNECTED_VERIFIED' || effStatus === 'SYNCING_READ_ONLY') {
+              bridgeOnlineShops.push(ttShopId);
+            } else {
+              offlineOrStaleShops.push(ttShopId);
+            }
+            const enq = await tiktokQueue.enqueueCommand(validatedEnv.DB, {
+              shopId: ttShopId,
+              type: 'FETCH_LABELS',
+              orderSns: sns.slice(0, 20),
+              requestedBy: claims?.sub || 'operator',
+              requestedFrom: 'orders-print-labels',
+            });
+            queuedCommands.push({
+              shopId: ttShopId,
+              commandId: enq.command.id,
+              orderCount: Math.min(20, sns.length),
+              deduplicated: enq.deduplicated,
+            });
+          } catch {
+            // Best-effort Core queue enqueue: thermal fallback A6 print response remains intact.
+          }
+        }
+      }
+
+      return c.json(
+        createSuccessResponse({
+          ...result,
+          tiktokBridgeStatus: {
+            queuedCommands,
+            bridgeOnlineShops,
+            offlineOrStaleShops,
+          },
+        })
+      );
     } catch (err: any) {
       if (isForbiddenError(err)) {
         return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);

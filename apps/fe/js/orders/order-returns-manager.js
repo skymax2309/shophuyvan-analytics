@@ -1226,35 +1226,6 @@
     }
   }
 
-  async function triggerLocalTikTokReturnsSync(shopFilter) {
-    if (typeof fetch !== 'function') return null;
-    var controller = typeof AbortController === 'function' ? new AbortController() : null;
-    var timer = controller
-      ? setTimeout(function () {
-          try {
-            controller.abort();
-          } catch (_) {}
-        }, 15000)
-      : null;
-    try {
-      var res = await fetch('http://127.0.0.1:19510/api/local/tiktok/returns/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(shopFilter && shopFilter !== 'all' ? { shopId: shopFilter } : {}),
-        ...(controller ? { signal: controller.signal } : {}),
-      });
-      var json = await res.json().catch(function () {
-        return null;
-      });
-      if (!res || !res.ok || !json || json.success === false) return null;
-      return json.data || null;
-    } catch (_) {
-      return null;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
-
   async function syncReturnsNow() {
     var reqFn = requester();
     if (!reqFn || state.syncing) return;
@@ -1262,29 +1233,26 @@
     renderWorkspace();
     try {
       var shopFilter = getActiveShopFilter();
-      var corePromise = reqFn('POST', '/api/v1/returns/sync', {
-        body: shopFilter ? { shopId: shopFilter } : {},
+      var res = await reqFn('POST', '/api/v1/returns/sync', {
+        body: shopFilter && shopFilter !== 'all' ? { shopId: shopFilter } : {},
       });
-      var tiktokLocalPromise = triggerLocalTikTokReturnsSync(shopFilter);
-      var results = await Promise.all([corePromise, tiktokLocalPromise]);
-      var res = results[0];
-      var ttsData = results[1];
 
       if (!res || !res.ok || !res.json || !res.json.success) {
-        if (!ttsData) {
-          var syncErr = (res && res.json && res.json.error && res.json.error.message) || 'Không đồng bộ được đơn hoàn';
-          if (typeof window.showToast === 'function') window.showToast(esc(syncErr), 3500);
-          return;
-        }
+        var syncErr = (res && res.json && res.json.error && res.json.error.message) || 'Không đồng bộ được đơn hoàn';
+        if (typeof window.showToast === 'function') window.showToast(esc(syncErr), 3500);
+        return;
       }
       var d = (res && res.json && res.json.data) || {};
       var added =
         Number(d.upsertedLive || 0) +
         Number(d.upsertedFromLedger || 0) +
-        Number(d.upsertedFromOrders || 0) +
-        Number((ttsData && ttsData.syncedReturnsCount) || 0);
-      var hydrated = Number(d.hydratedOrders || 0) + Number((ttsData && ttsData.hydratedOrdersCount) || 0);
-      var syncedShopCount = Number(d.polledShops || 0) + Number((ttsData && ttsData.shopsSynced) || 0);
+        Number(d.upsertedFromOrders || 0);
+      var hydrated = Number(d.hydratedOrders || 0);
+      var syncedShopCount = Number(d.polledShops || 0);
+      var bridgeSt = d.tiktokBridgeStatus || {};
+      var queuedCount = Array.isArray(bridgeSt.queuedShops)
+        ? bridgeSt.queuedShops.length
+        : Number(d.tiktokQueuedShops || 0);
       if (typeof window.showToast === 'function') {
         var summaryMsg =
           'Đã đồng bộ ' +
@@ -1294,8 +1262,11 @@
           ' cập nhật hoàn, ' +
           hydrated +
           ' đơn bổ sung chi tiết SP)';
-        if ((!ttsData || Number(ttsData.shopsSynced || 0) === 0) && Number(d.tiktokQueuedShops || 0) > 0) {
-          summaryMsg += ' · TikTok Shop đang chờ đồng bộ từ máy tính';
+        if (queuedCount > 0) {
+          var offlineCount = Array.isArray(bridgeSt.offlineOrStaleShops) ? bridgeSt.offlineOrStaleShops.length : 0;
+          summaryMsg += offlineCount > 0
+            ? ' · Đã xếp hàng TikTok Shop (chờ máy tính bật cầu nối)'
+            : ' · TikTok Shop đang xử lý qua hàng đợi Core';
         }
         window.showToast(summaryMsg, 3400);
       }

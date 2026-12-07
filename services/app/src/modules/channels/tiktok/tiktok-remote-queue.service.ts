@@ -21,7 +21,14 @@ import {
   validateAndNormalizeShopId,
 } from './tiktok-bridge.service.ts';
 
-export type TikTokRemoteCommandType = 'SYNC_CATALOG' | 'PUSH_STOCK' | 'VERIFY_SESSION' | 'SYNC_FINANCE' | 'SYNC_ORDERS' | 'SYNC_RETURNS';
+export type TikTokRemoteCommandType =
+  | 'SYNC_CATALOG'
+  | 'PUSH_STOCK'
+  | 'VERIFY_SESSION'
+  | 'SYNC_FINANCE'
+  | 'SYNC_ORDERS'
+  | 'SYNC_RETURNS'
+  | 'FETCH_LABELS';
 export type TikTokRemoteCommandStatus =
   | 'QUEUED'
   | 'RUNNING'
@@ -73,7 +80,15 @@ export const MAX_COMMANDS_PER_SHOP = 30;
 
 const COMMAND_ID_RE = /^\d{13,16}_[a-f0-9]{8,16}$/;
 const NUMERIC_ID_RE = /^\d{1,64}$/;
-const VALID_TYPES = new Set<TikTokRemoteCommandType>(['SYNC_CATALOG', 'PUSH_STOCK', 'VERIFY_SESSION', 'SYNC_FINANCE', 'SYNC_ORDERS', 'SYNC_RETURNS']);
+const VALID_TYPES = new Set<TikTokRemoteCommandType>([
+  'SYNC_CATALOG',
+  'PUSH_STOCK',
+  'VERIFY_SESSION',
+  'SYNC_FINANCE',
+  'SYNC_ORDERS',
+  'SYNC_RETURNS',
+  'FETCH_LABELS',
+]);
 const VALID_TERMINAL_STATUSES = new Set<TikTokRemoteCommandStatus>(['COMPLETED', 'FAILED', 'REAUTH_REQUIRED']);
 
 export class TikTokRemoteQueueError extends Error {
@@ -660,9 +675,29 @@ export class TikTokRemoteQueueService {
     }
 
     let cleanOrderSns: ReadonlyArray<string> | undefined;
-    if (params.orderSns !== undefined) {
+    if (params.type === 'FETCH_LABELS') {
+      if (!Array.isArray(params.orderSns)) {
+        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'orderSns must be an array of 1 to 20 order IDs.');
+      }
+      const dedupedOrderSns: string[] = [];
+      const seenOrderSns = new Set<string>();
+      for (const rawSn of params.orderSns) {
+        const cleanSn = typeof rawSn === 'string' ? rawSn.trim() : '';
+        if (!/^[A-Za-z0-9_-]{6,64}$/.test(cleanSn)) {
+          throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'Each orderSns entry must be 6..64 chars [A-Za-z0-9_-].');
+        }
+        if (!seenOrderSns.has(cleanSn)) {
+          seenOrderSns.add(cleanSn);
+          dedupedOrderSns.push(cleanSn);
+        }
+      }
+      if (dedupedOrderSns.length === 0 || dedupedOrderSns.length > 20) {
+        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'orderSns for FETCH_LABELS must contain between 1 and 20 order IDs.');
+      }
+      cleanOrderSns = dedupedOrderSns;
+    } else if (params.orderSns !== undefined) {
       if (params.type !== 'SYNC_ORDERS') {
-        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'orderSns is only supported on SYNC_ORDERS commands.');
+        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'orderSns is only supported on SYNC_ORDERS or FETCH_LABELS commands.');
       }
       if (!Array.isArray(params.orderSns)) {
         throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'orderSns must be an array of 1 to 5 order IDs.');
@@ -734,12 +769,13 @@ export class TikTokRemoteQueueService {
       params.type === 'VERIFY_SESSION' ||
       params.type === 'SYNC_FINANCE' ||
       params.type === 'SYNC_ORDERS' ||
-      params.type === 'SYNC_RETURNS'
+      params.type === 'SYNC_RETURNS' ||
+      params.type === 'FETCH_LABELS'
     ) {
       const existing = entries.find((e) => {
         if (e.command.type !== params.type) return false;
         if (e.command.status !== 'QUEUED' && e.command.status !== 'RUNNING') return false;
-        if (params.type === 'SYNC_ORDERS' && cleanOrderSns && cleanOrderSns.length > 0) {
+        if ((params.type === 'SYNC_ORDERS' || params.type === 'FETCH_LABELS') && cleanOrderSns && cleanOrderSns.length > 0) {
           const existingSns = new Set(Array.isArray(e.command.orderSns) ? e.command.orderSns : []);
           return cleanOrderSns.every((sn) => existingSns.has(sn));
         }
@@ -778,6 +814,9 @@ export class TikTokRemoteQueueService {
             ...(cleanFinanceLimit ? { limit: cleanFinanceLimit } : {}),
             ...(cleanOrderSns && cleanOrderSns.length > 0 ? { orderSns: cleanOrderSns } : {}),
           }
+        : {}),
+      ...(params.type === 'FETCH_LABELS' && cleanOrderSns && cleanOrderSns.length > 0
+        ? { orderSns: cleanOrderSns }
         : {}),
       ...(params.type === 'SYNC_FINANCE'
         ? {

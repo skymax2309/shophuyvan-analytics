@@ -1,0 +1,38 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-R39-SSOT-P1-CROSS-DOMAIN-BRIDGE-20261207",
+  "repo": "analytics",
+  "owner": "AGY",
+  "lane": "r39-ssot-cross-domain-bridge",
+  "status": "ACTIVE",
+  "baseCommit": "07d2d1a2bd8bcc38f85661e55a046ae488fbfbec",
+  "paths": [
+    "services/app/src/modules/channels/tiktok/tiktok-remote-queue.service.ts",
+    "services/app/src/modules/channels/tiktok/tiktok-bridge.routes.ts",
+    "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
+    "services/app/src/modules/orders/orders.routes.ts",
+    "services/app/src/modules/orders/order-returns.service.ts",
+    "services/app/src/modules/orders/order-returns-core-enricher.ts",
+    "services/app/src/modules/pos/pos.service.ts",
+    "services/app/src/modules/channels/finance-sync.service.ts",
+    "apps/fe/js/orders/order-returns-manager.js",
+    "apps/fe/js/orders/order-print-manager.js",
+    "apps/fe/js/dashboard/omihub-live-bootstrap.js",
+    "apps/fe/js/channels/tiktok-chrome-connect.js",
+    "apps/fe/js/analytics/sales-report.js",
+    "apps/fe/js/inventory/inventory-subtabs-mobile.js",
+    "tests/unit/r39-m2-warehouse-inventory-visibility.test.ts",
+    "tests/unit/r39-ssot-cross-domain-bridge.test.ts",
+    "governance/work-scopes/SHV-R39-SSOT-P1-CROSS-DOMAIN-BRIDGE-20261207.json"
+  ],
+  "graphTargets": [
+    "services/app/src/modules/channels/tiktok/tiktok-remote-queue.service.ts",
+    "services/app/src/modules/channels/tiktok/tiktok-bridge.routes.ts",
+    "services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs",
+    "services/app/src/modules/orders/orders.routes.ts",
+    "services/app/src/modules/orders/order-returns.service.ts",
+    "services/app/src/modules/pos/pos.service.ts",
+    "apps/fe/js/channels/tiktok-chrome-connect.js",
+    "apps/fe/js/inventory/inventory-subtabs-mobile.js"
+  ]
+}

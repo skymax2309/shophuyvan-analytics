@@ -1488,12 +1488,14 @@ test('TC-R39-INV-UI-07: #view-shop-list preserves 9 <td> columns, runs sequentia
   assert.ok(!cardHtml.includes('/api/v1/'), 'Must NEVER display raw API endpoint path to operator');
 });
 
-test('TC-R39-INV-UI-08: TikTok catalog sync calls ONLY local launcher 127.0.0.1:19510/api/local/tiktok/sync-catalog and honestly surfaces CONFIG_REQUIRED / REAUTH_REQUIRED / DEGRADED', async () => {
-  let launcherMode: 'config_required' | 'reauth' | 'offline' | 'ok' = 'config_required';
+test('TC-R39-INV-UI-08: TikTok catalog sync queues via Core without 127.0.0.1:19510 loopback and honestly surfaces CONFIG_REQUIRED / REAUTH_REQUIRED / DEGRADED', async () => {
+  let mode: 'config_required' | 'reauth' | 'offline' | 'ok' = 'config_required';
   const fetchLogs: Array<{ url: string; init: any }> = [];
+  const coreCalls: Array<{ method: string; path: string; body: any }> = [];
 
   const h = createShopListCatalogHarness({
-    apiHandler: async (method, pathname) => {
+    apiHandler: async (method, pathname, options) => {
+      coreCalls.push({ method, path: pathname, body: options?.body });
       if (method === 'GET' && pathname.startsWith('/api/v1/inventory/catalog/checkpoint')) {
         return {
           ok: true,
@@ -1504,82 +1506,58 @@ test('TC-R39-INV-UI-08: TikTok catalog sync calls ONLY local launcher 127.0.0.1:
       if (pathname.includes('/catalog/sync-page')) {
         throw new Error('TikTok must NEVER call /api/v1/inventory/catalog/sync-page');
       }
+      if (method === 'POST' && pathname === '/api/v1/channels/tiktok/bridge/commands') {
+        if (mode === 'offline') throw new Error('ECONNREFUSED');
+        if (mode === 'config_required') {
+          return { ok: false, status: 503, json: { success: false, error: { code: 'CATALOG_COLLECTOR_NOT_CONFIGURED' }, data: { configRequired: true } } };
+        }
+        if (mode === 'reauth') {
+          return { ok: false, status: 401, json: { success: false, error: { code: 'REAUTH_REQUIRED' }, data: { reauthRequired: true } } };
+        }
+        return {
+          ok: true,
+          status: 201,
+          json: { success: true, data: { command: { id: 'cmd_1', status: 'COMPLETED', result: { completed: true, pagesSynced: 2, variantsSynced: 48, changedCount: 40, skippedCount: 8 } } } },
+        };
+      }
       return { ok: true, status: 200, json: { success: true, data: {} } };
     },
     fetchHandler: async (url, init) => {
       fetchLogs.push({ url, init });
-      if (launcherMode === 'offline') throw new Error('ECONNREFUSED');
-      if (launcherMode === 'config_required') {
-        return {
-          ok: false,
-          status: 503,
-          json: async () => ({
-            ok: false,
-            error: { code: 'CATALOG_COLLECTOR_NOT_CONFIGURED', message: 'Not configured' },
-            data: { configRequired: true, collectorConfigured: false },
-          }),
-        };
-      }
-      if (launcherMode === 'reauth') {
-        return {
-          ok: false,
-          status: 401,
-          json: async () => ({
-            ok: false,
-            error: { code: 'REAUTH_REQUIRED', message: 'Session expired' },
-            data: { reauthRequired: true, providerErrorCode: 'CATALOG_SESSION_REAUTH_REQUIRED' },
-          }),
-        };
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          ok: true,
-          success: true,
-          data: { status: 'COMPLETED', completed: true, pagesSynced: 2, variantsSynced: 48, changedCount: 40, skippedCount: 8, revision: 3 },
-        }),
-      };
+      throw new Error(`Unexpected direct fetch to ${url}`);
     },
   });
 
   h.catalogSync.setShops([{ channel: 'tiktok', shop_id: '7495001', shop_name: 'TikTok Huy Vân' }]);
 
-  // 1) CONFIG_REQUIRED — must NEVER fake success
-  launcherMode = 'config_required';
+  mode = 'config_required';
   const rCfg = await h.catalogSync.syncShopCatalog('tiktok', '7495001');
   assert.equal(rCfg.ok, false);
   assert.equal(rCfg.status, 'CONFIG_REQUIRED');
   assert.equal(rCfg.configRequired, true);
-  assert.equal(fetchLogs[0].url, 'http://127.0.0.1:19510/api/local/tiktok/sync-catalog');
-  assert.equal(fetchLogs[0].init.credentials, 'omit');
-  assert.deepEqual(JSON.parse(fetchLogs[0].init.body), { shopId: '7495001', restart: true, expectedRevision: 1 });
+  assert.equal(fetchLogs.length, 0, 'Must NEVER call direct 127.0.0.1:19510 loopback');
+  assert.deepEqual(JSON.parse(JSON.stringify(coreCalls.find((c) => c.method === 'POST')?.body)), { shopId: '7495001', type: 'SYNC_CATALOG', restart: true, requestedFrom: 'catalog_sync' });
   assert.ok(h.getCardHtml().includes('Thiếu cấu hình'));
 
-  // 2) REAUTH_REQUIRED — must show Seller Center reauth alert
-  launcherMode = 'reauth';
+  mode = 'reauth';
   const rReauth = await h.catalogSync.syncShopCatalog('tiktok', '7495001');
   assert.equal(rReauth.ok, false);
   assert.equal(rReauth.status, 'REAUTH_REQUIRED');
   assert.equal(rReauth.reauthRequired, true);
   assert.ok(h.getCardHtml().includes('r35-reauth-alert'));
-  assert.ok(h.getCardHtml().includes('TikTok Seller Center'));
 
-  // 3) Offline launcher — honest DEGRADED
-  launcherMode = 'offline';
+  mode = 'offline';
   const rOff = await h.catalogSync.syncShopCatalog('tiktok', '7495001');
   assert.equal(rOff.ok, false);
   assert.equal(rOff.status, 'DEGRADED');
 
-  // 4) Honest success
-  launcherMode = 'ok';
+  mode = 'ok';
   const rOk = await h.catalogSync.syncShopCatalog('tiktok', '7495001');
   assert.equal(rOk.ok, true);
   assert.equal(rOk.status, 'COMPLETED');
   assert.equal(rOk.pages, 2);
   assert.equal(rOk.variants, 48);
 
-  // Verify tiktok-chrome-connect.js exposes syncShopCatalog without console.log or synthetic tab clicking
   const ttCode = fs.readFileSync(TIKTOK_CHROME_CONNECT_PATH, 'utf8');
   assert.ok(ttCode.includes('/api/local/tiktok/sync-catalog'));
   assert.ok(ttCode.includes('CATALOG_COLLECTOR_NOT_CONFIGURED'));
@@ -2143,7 +2121,7 @@ test('TC-R39-INV-UI-14: loadRecipe shows ACTIVE label on active recipe & TikTok 
 
   const ttSyncPayloads: any[] = [];
   const h = createShopListCatalogHarness({
-    apiHandler: async (method, pathname) => {
+    apiHandler: async (method, pathname, options) => {
       if (method === 'GET' && pathname.startsWith('/api/v1/inventory/catalog/checkpoint')) {
         return {
           ok: true,
@@ -2151,27 +2129,22 @@ test('TC-R39-INV-UI-14: loadRecipe shows ACTIVE label on active recipe & TikTok 
           json: { success: true, data: { channel: 'tiktok', shopId: '7494533412491856679', revision: 5, nextCursor: '6', completed: false } },
         };
       }
+      if (method === 'POST' && pathname === '/api/v1/channels/tiktok/bridge/commands') {
+        ttSyncPayloads.push(JSON.parse(JSON.stringify(options?.body || {})));
+        return { ok: true, status: 201, json: { success: true, data: { command: { id: 'cmd_1', status: 'COMPLETED', result: { completed: true, pagesSynced: 1, variantsSynced: 20, changedCount: 20, skippedCount: 0 } } } } };
+      }
       return { ok: true, status: 200, json: { success: true, data: [] } };
     },
-    fetchHandler: async (url, opts) => {
-      if (url.endsWith('/api/local/tiktok/sync-catalog')) {
-        ttSyncPayloads.push(JSON.parse(String(opts?.body || '{}')));
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ ok: true, data: { completed: true, pagesSynced: 1, variantsSynced: 20, changedCount: 20, skippedCount: 0 } }),
-        };
-      }
-      return { ok: true, status: 200, json: async () => ({ ok: true, data: {} }) };
+    fetchHandler: async (url) => {
+      throw new Error(`Unexpected direct fetch to ${url}`);
     },
   });
 
   h.windowMock.appendShopRowToTable({ id: 'row-tt', shopId: '7494533412491856679', name: 'Shop Huy Vân', channel: 'tiktok' });
   await h.catalogSync.syncShopCatalog('tiktok', '7494533412491856679');
   assert.equal(ttSyncPayloads.length, 1);
-  assert.equal(ttSyncPayloads[0].expectedRevision, 5);
+  assert.equal(ttSyncPayloads[0].type, 'SYNC_CATALOG');
   assert.equal(ttSyncPayloads[0].restart, false);
-  assert.equal(ttSyncPayloads[0].nextCursor, '6');
 });
 
 function parseCsvRecords(rawCsv: string): string[][] {

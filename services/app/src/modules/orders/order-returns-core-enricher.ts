@@ -217,7 +217,9 @@ export async function hydrateReturnOrderIntoOrderCore(
       ? incomingCreatedTs
       : Number(existing?.created_at || 0) > 0
         ? Number(existing.created_at)
-        : incomingCreatedTs;
+        : incomingCreatedTs > 0
+          ? incomingCreatedTs
+          : incomingUpdatedTs;
   const updatedTs = incomingUpdatedTs;
   void nowMs;
 
@@ -274,7 +276,7 @@ export async function hydrateReturnOrderIntoOrderCore(
                     shipping_carrier = COALESCE(NULLIF(TRIM(shipping_carrier), ''), ?),
                     total_amount = CASE WHEN total_amount > 0 THEN total_amount ELSE ? END,
                     created_at = ?,
-                    updated_at = ?
+                    updated_at = MAX(updated_at, ?)
               WHERE id = ? AND shop_id = ?;`
           : `UPDATE orders
                 SET buyer_name = COALESCE(NULLIF(TRIM(buyer_name), ''), ?),

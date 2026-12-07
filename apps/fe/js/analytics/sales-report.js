@@ -2483,7 +2483,7 @@
 
         const cmdStartMs = Date.now();
         const shopDisplay = target.shopName || target.shopId;
-        setSyncStatusBanner('loading', `Đã gửi lệnh TikTok (${shopDisplay}) — đang chờ máy tính (:19510) nhận lệnh...`);
+        setSyncStatusBanner('loading', `Đã gửi lệnh TikTok (${shopDisplay}) — đang chờ cầu nối máy tính nhận lệnh...`);
         notifyToast(`Đã gửi lệnh đồng bộ tài chính TikTok (${target.shopId}) — chờ PC xử lý...`, 4500);
 
         let terminalCmd = null;
@@ -2500,7 +2500,7 @@
           if (!cur) continue;
           const elapsedSec = Math.max(1, Math.round((Date.now() - cmdStartMs) / 1000));
           if (cur.status === 'QUEUED') {
-            setSyncStatusBanner('loading', `Lệnh TikTok đang chờ PC nhận (${elapsedSec}s) — đảm bảo máy tính bật bridge :19510...`);
+            setSyncStatusBanner('loading', `Lệnh TikTok đang chờ PC nhận (${elapsedSec}s) — đảm bảo máy tính bật cầu nối Chrome...`);
           } else if (cur.status === 'RUNNING') {
             setSyncStatusBanner('loading', `Máy tính đang đọc dữ liệu tài chính TikTok Seller Center (${elapsedSec}s)...`);
           } else if (cur.status === 'COMPLETED' || cur.status === 'FAILED' || cur.status === 'REAUTH_REQUIRED') {
@@ -2537,7 +2537,7 @@
         setSyncStatusBanner('error', failMsg);
         notifyToast(failMsg, 6000);
       } else if (hadTimeout) {
-        const timeoutMsg = 'Đã gửi lệnh TikTok nhưng máy tính chưa phản hồi trong 90s — kiểm tra PC đang bật bridge :19510.';
+        const timeoutMsg = 'Đã gửi lệnh TikTok nhưng máy tính chưa phản hồi trong 90s — kiểm tra PC đang bật cầu nối Chrome.';
         setSyncStatusBanner('warn', timeoutMsg);
         notifyToast(timeoutMsg, 6000);
       } else {

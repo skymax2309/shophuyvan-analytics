@@ -15,8 +15,10 @@ async function hasCanonicalStockLedger(db: D1Database): Promise<boolean> {
       .prepare("SELECT COUNT(*) as cnt FROM sqlite_master WHERE type = 'table' AND name = 'stock_movements_ledger'")
       .first<{ cnt?: number }>();
     return Number(row?.cnt ?? 0) === 1;
-  } catch {
-    return false;
+  } catch (err) {
+    const msg = String((err as any)?.message ?? err ?? '');
+    if (/no such table/i.test(msg)) return false;
+    throw err;
   }
 }
 
