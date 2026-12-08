@@ -1204,7 +1204,6 @@
 
   var catalogSyncState = {
     shops: [],
-    selectedKeys: new Set(),
     checkpoints: {},
     progress: {},
     batchRunning: false,
@@ -1316,10 +1315,17 @@
     var shopView = document.getElementById('view-shop-list');
     if (!shopView) return;
     var host = document.getElementById('shv-shop-catalog-sync-card');
+    var dataCard = typeof shopView.querySelector === 'function' ? shopView.querySelector('.data-card') : null;
     if (!host) {
       host = document.createElement('div');
       host.id = 'shv-shop-catalog-sync-card';
       host.className = 'r35-catalog-sync-card';
+    }
+    if (dataCard && dataCard.parentNode === shopView && typeof shopView.insertBefore === 'function') {
+      if (host.parentNode !== shopView || host.nextSibling !== dataCard) {
+        shopView.insertBefore(host, dataCard);
+      }
+    } else if (!host.parentNode) {
       var poolCard = document.getElementById('shv-shop-pool-assignment-card');
       if (poolCard && poolCard.parentNode === shopView && typeof shopView.insertBefore === 'function') {
         shopView.insertBefore(host, poolCard);
@@ -1371,8 +1377,8 @@
       : '';
 
     host.innerHTML = '<div class="r35-catalog-sync-bar">'
-      + '<div><div style="font-weight:700;font-size:14px;color:#0f172a;">Đồng bộ danh mục sản phẩm (dùng nút "Đồng bộ sản phẩm" tại bảng chính)</div>'
-      + '<div class="r35-sub" style="margin-top:2px;">Bấm trực tiếp "Đồng bộ sản phẩm" trên từng dòng gian hàng hoặc chạy hàng loạt cho ' + eligible.length + ' gian hàng đủ điều kiện.</div></div>'
+      + '<div><div style="font-weight:700;font-size:13.5px;color:#0f172a;">Đồng bộ sản phẩm hàng loạt</div>'
+      + '<div class="r35-sub" style="margin-top:2px;">Bấm trực tiếp "Đồng bộ sản phẩm" tại từng dòng bảng chính hoặc chạy tất cả (' + eligible.length + ' gian hàng đủ điều kiện).</div></div>'
       + '<div class="r35-flex-wrap">'
       + '<button type="button" id="shv-btn-catalog-check-cp" class="r35-btn r35-btn-sm" ' + (cs.loadingCheckpoints || cs.batchRunning ? 'disabled' : '') + ' onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.loadCheckpoints()">Tải tiến độ</button>'
       + '<button type="button" id="shv-btn-catalog-sync-all" class="r35-btn r35-btn-sm r35-btn-primary" ' + (cs.batchRunning || eligible.length === 0 ? 'disabled' : '') + ' onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.syncAllEligibleShopsCatalog()">' + (cs.batchRunning ? 'Đang đồng bộ hàng loạt...' : 'Đồng bộ tất cả shop đủ điều kiện (' + eligible.length + ')') + '</button>'
@@ -1696,29 +1702,8 @@
         renderShopCatalogSyncCard();
       }
     },
-    toggleShopSelect: function (key, checked) {
-      if (!key) return;
-      if (checked) catalogSyncState.selectedKeys.add(key);
-      else catalogSyncState.selectedKeys.delete(key);
-      renderShopCatalogSyncCard();
-    },
-    toggleSelectAll: function () {
-      var eligible = getCatalogShops();
-      var allSelected = eligible.length > 0 && eligible.every(function (s) {
-        return catalogSyncState.selectedKeys.has(catKey(s.channel, s.shop_id || s.shopId));
-      });
-      if (allSelected) catalogSyncState.selectedKeys.clear();
-      else eligible.forEach(function (s) { catalogSyncState.selectedKeys.add(catKey(s.channel, s.shop_id || s.shopId)); });
-      renderShopCatalogSyncCard();
-    },
     syncShopCatalog: function (channel, shopId) {
       return syncShopCatalogSingle(channel, shopId);
-    },
-    syncSelectedShopsCatalog: function () {
-      var targets = getCatalogShops().filter(function (s) {
-        return catalogSyncState.selectedKeys.has(catKey(s.channel, s.shop_id || s.shopId));
-      });
-      return runBatchCatalogSync(targets);
     },
     syncAllEligibleShopsCatalog: function () {
       return runBatchCatalogSync(getCatalogShops());

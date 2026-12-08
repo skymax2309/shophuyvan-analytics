@@ -1,0 +1,24 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-R39-GIAN-HANG-UI-CSS-FIX-20261208",
+  "repo": "analytics",
+  "owner": "AGY",
+  "lane": "r39-gian-hang-ui-css-fix",
+  "status": "ACTIVE",
+  "baseCommit": "c10b76f814b085a4eb75bdb2095cc5a9d16fa785",
+  "paths": [
+    "governance/work-scopes/SHV-R39-GIAN-HANG-UI-CSS-FIX-20261208.json",
+    "apps/fe/css/r35-erp-mobile.css",
+    "apps/fe/js/dashboard/omihub-live-bootstrap.js",
+    "apps/fe/js/inventory/warehouse-inventory.js",
+    "tests/unit/r39-gian-hang-ui-consolidation.test.ts",
+    "tests/unit/r39-m2-warehouse-inventory-visibility.test.ts",
+    "tests/browser/r39-gian-hang-responsive.browser.mjs",
+    "graphify-out/graph.json",
+    "graphify-out/manifest.json"
+  ],
+  "graphTargets": [
+    "apps/fe/js/dashboard/omihub-live-bootstrap.js",
+    "apps/fe/js/inventory/warehouse-inventory.js"
+  ]
+}

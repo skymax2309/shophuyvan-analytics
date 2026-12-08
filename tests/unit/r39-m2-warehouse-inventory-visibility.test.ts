@@ -2069,7 +2069,8 @@ test('TC-R39-INV-UI-13: mobile 390px/768px CSS guardrails and strict modular sou
   assert.ok(css.includes('@media (max-width: 420px)'));
   assert.ok(css.includes('overflow-x: hidden'));
   assert.ok(css.includes('.r35-catalog-sync-card'));
-  assert.ok(css.includes('.r35-catalog-sync-row'));
+  assert.ok(css.includes('.r35-catalog-sync-bar'));
+  assert.ok(css.includes('.shv-oms-mobile-shell .shv-mob-cards-list'));
   assert.ok(css.includes('.r35-reauth-alert'));
   assert.ok(css.includes('.r35-stock-split-badge'));
   assert.ok(css.includes('.r35-pool-filter-bar'));

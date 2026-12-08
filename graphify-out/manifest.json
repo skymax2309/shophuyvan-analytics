@@ -972,10 +972,10 @@
     "semantic_hash": "0a82df8f268a881f1df7ce133067a02d"
   },
   "apps/fe/js/dashboard/omihub-live-bootstrap.js": {
-    "mtime": 1796703097.7637172,
-    "seen": 1796703456.7900357,
-    "ast_hash": "e931210b3d77ae6b9bfb66123c1bf77d",
-    "semantic_hash": "e931210b3d77ae6b9bfb66123c1bf77d"
+    "mtime": 1796717255.4265766,
+    "seen": 1796718464.6973312,
+    "ast_hash": "5b4fab3be56fde3c296e806b41a1d0cf",
+    "semantic_hash": ""
   },
   "apps/fe/js/dashboard/omihub-live-hydrate.js": {
     "mtime": 1796262092.3330388,
@@ -1002,10 +1002,10 @@
     "semantic_hash": "ad3a1553048a755f43c8f5bfb21669e4"
   },
   "apps/fe/js/inventory/warehouse-inventory.js": {
-    "mtime": 1796616213.4508123,
-    "seen": 1796616621.5750177,
-    "ast_hash": "092177db946fdb8e0644f22b23b96772",
-    "semantic_hash": "092177db946fdb8e0644f22b23b96772"
+    "mtime": 1796717255.4975743,
+    "seen": 1796718464.6982877,
+    "ast_hash": "3449373d0451c3a61297bff06377dbf5",
+    "semantic_hash": ""
   },
   "apps/fe/js/orders/order-fulfillment.js": {
     "mtime": 1796445369.4629383,
@@ -2214,10 +2214,10 @@
     "semantic_hash": "56d8acb626fb83f1d8755730640b9a6b"
   },
   "tests/unit/r39-m2-warehouse-inventory-visibility.test.ts": {
-    "mtime": 1796625034.2191403,
-    "seen": 1796625298.5279508,
-    "ast_hash": "34e15a14d4a9abfafd1cc079d15e91f8",
-    "semantic_hash": "34e15a14d4a9abfafd1cc079d15e91f8"
+    "mtime": 1796718145.7507427,
+    "seen": 1796718464.7579875,
+    "ast_hash": "d100f63fa6a0ba50f604c57112b2ed51",
+    "semantic_hash": ""
   },
   "tests/unit/r39-order-logistics-timeline.test.ts": {
     "mtime": 1796221465.524588,
@@ -2586,10 +2586,10 @@
     "semantic_hash": ""
   },
   "tests/unit/r39-gian-hang-ui-consolidation.test.ts": {
-    "mtime": 1796703105.94854,
-    "seen": 1796703456.9296691,
-    "ast_hash": "6257d5548225d515ef34564facc46390",
-    "semantic_hash": "6257d5548225d515ef34564facc46390"
+    "mtime": 1796718240.9949644,
+    "seen": 1796718464.757748,
+    "ast_hash": "14705f081bab3568291555737eacaa64",
+    "semantic_hash": ""
   },
   ".github/workflows/work-close-scope-guard.yml": {
     "mtime": 1796221465.0119772,
@@ -2685,6 +2685,18 @@
     "mtime": 1795085418.0,
     "seen": 1796706694.7514725,
     "ast_hash": "8294af5de3acc151a0eadff8cd841686",
+    "semantic_hash": ""
+  },
+  "governance/work-scopes/SHV-R39-GIAN-HANG-UI-CSS-FIX-20261208.json": {
+    "mtime": 1796717194.454543,
+    "seen": 1796718464.7111604,
+    "ast_hash": "f95b1ee3d2db08a0da8e20a4f3a52f3a",
+    "semantic_hash": ""
+  },
+  "tests/browser/r39-gian-hang-responsive.browser.mjs": {
+    "mtime": 1796718285.3527746,
+    "seen": 1796718464.7405388,
+    "ast_hash": "a20d2a16e2c85314329f7941f786da55",
     "semantic_hash": ""
   }
 }

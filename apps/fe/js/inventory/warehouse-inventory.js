@@ -1600,19 +1600,9 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       if (window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.loadCheckpoints) return window.OmiHubShopCatalogSync.loadCheckpoints();
       return Promise.resolve();
     },
-    toggleCatalogSyncShopSelect: function (key, checked) {
-      if (window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.toggleShopSelect) return window.OmiHubShopCatalogSync.toggleShopSelect(key, checked);
-    },
-    toggleSelectAllCatalogSyncShops: function () {
-      if (window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.toggleSelectAll) return window.OmiHubShopCatalogSync.toggleSelectAll();
-    },
     syncShopCatalog: function (channel, shopId) {
       if (window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.syncShopCatalog) return window.OmiHubShopCatalogSync.syncShopCatalog(channel, shopId);
       return Promise.resolve({ ok: false, pages: 0, variants: 0, changed: 0, skipped: 0 });
-    },
-    syncSelectedShopsCatalog: function () {
-      if (window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.syncSelectedShopsCatalog) return window.OmiHubShopCatalogSync.syncSelectedShopsCatalog();
-      return Promise.resolve();
     },
     syncAllEligibleShopsCatalog: function () {
       if (window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.syncAllEligibleShopsCatalog) return window.OmiHubShopCatalogSync.syncAllEligibleShopsCatalog();
