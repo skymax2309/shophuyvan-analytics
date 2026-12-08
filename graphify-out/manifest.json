@@ -246,21 +246,21 @@
     "semantic_hash": "1c42b05a9e760d7a96d554e80130233d"
   },
   ".github/workflows/code-size-guard.yml": {
-    "mtime": 1792752643.7188833,
-    "seen": 1792831035.6460416,
-    "ast_hash": "fa2efc6534d1fa30f34abc3a04f09066",
+    "mtime": 1796221465.0109775,
+    "seen": 1796706694.7253811,
+    "ast_hash": "11ffcf4600355d55c13647ec2f5395b5",
     "semantic_hash": ""
   },
   "AGENTS.md": {
-    "mtime": 1792122533.7601192,
-    "seen": 1792831035.6460502,
-    "ast_hash": "c53b310a4c6c362224fc0884fff25223",
+    "mtime": 1796277845.8583958,
+    "seen": 1796706694.7253919,
+    "ast_hash": "ce885a9604465a2ba7a852f2e1428e94",
     "semantic_hash": ""
   },
   "DEPLOYMENT_RUNBOOK.md": {
-    "mtime": 1789387929.4956355,
-    "seen": 1792831035.6460524,
-    "ast_hash": "b526ae9bcb59fef92a30561f3d27a317",
+    "mtime": 1796221465.0275326,
+    "seen": 1796706694.7253964,
+    "ast_hash": "6f7bce8be0ddd87f8f027a0cd82d4677",
     "semantic_hash": ""
   },
   "PLAN.md": {
@@ -270,21 +270,21 @@
     "semantic_hash": ""
   },
   "apps/fe/index.html": {
-    "mtime": 1783414237.4493322,
-    "seen": 1792831035.6460674,
-    "ast_hash": "f85de8130f361d2782f711a10a860a30",
+    "mtime": 1796221465.0345316,
+    "seen": 1796706694.7256482,
+    "ast_hash": "9aad5c561d523cb32134e7db23e41ff9",
     "semantic_hash": ""
   },
   "docs/PROJECT-CURRENT-STATE.md": {
-    "mtime": 1792629927.229203,
-    "seen": 1792831035.646133,
+    "mtime": 1796221463.989979,
+    "seen": 1796706694.7256603,
     "ast_hash": "c0aa08e38caf8f366a5fc6e9e2824544",
     "semantic_hash": ""
   },
   "docs/README.md": {
-    "mtime": 1782921284.3749502,
-    "seen": 1792831035.646135,
-    "ast_hash": "070c24e4585dc6f6c8006b4c767dd356",
+    "mtime": 1794885403.1950002,
+    "seen": 1796706694.725664,
+    "ast_hash": "796daa9bc7c801269b790949d98b2a04",
     "semantic_hash": ""
   },
   "docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md": {
@@ -336,9 +336,9 @@
     "semantic_hash": ""
   },
   "docs/features/marketplace-api.md": {
-    "mtime": 1786590044.5891883,
-    "seen": 1792831035.646154,
-    "ast_hash": "358495361325b31d347124402ce0c0ed",
+    "mtime": 1796221463.998009,
+    "seen": 1796706694.7276306,
+    "ast_hash": "dd3b35c5e2493a9aba41ae8f5f3b7956",
     "semantic_hash": ""
   },
   "docs/features/product-dna-knowledge-autoflow-plan.md": {
@@ -348,15 +348,15 @@
     "semantic_hash": ""
   },
   "docs/features/repository-operations.md": {
-    "mtime": 1787994995.2309356,
-    "seen": 1792831035.6461582,
-    "ast_hash": "3bb2c66b66b988b8b0a22ecbe498d2aa",
+    "mtime": 1794885221.872756,
+    "seen": 1796706694.7278807,
+    "ast_hash": "da4b6442f3e298232586328be462339d",
     "semantic_hash": ""
   },
   "docs/features/ui-ux.md": {
-    "mtime": 1792063501.4115696,
-    "seen": 1792831035.6461604,
-    "ast_hash": "a2bcd77a06d4ac0bea19f972ae0f013a",
+    "mtime": 1794806140.3489933,
+    "seen": 1796706694.7278845,
+    "ast_hash": "ca781b5fb03a4a3d831bcf4269208c44",
     "semantic_hash": ""
   },
   "docs/generated/shopee-live-api-audit.md": {
@@ -774,9 +774,9 @@
     "semantic_hash": ""
   },
   "skills/shophuyvan-ads-core-guard/SKILL.md": {
-    "mtime": 1788657173.993753,
-    "seen": 1792831035.646309,
-    "ast_hash": "a371efef949795b9ff6745a71db31f18",
+    "mtime": 1796221465.4035687,
+    "seen": 1796706694.7450862,
+    "ast_hash": "9d21af0a8f52211a3b92c099c8abd84f",
     "semantic_hash": ""
   },
   "skills/shophuyvan-automation-guard/SKILL.md": {
@@ -960,10 +960,10 @@
     "semantic_hash": "630509733c4606e553199229cb15702b"
   },
   "apps/fe/js/channels/tiktok-chrome-connect.js": {
-    "mtime": 1796624892.677696,
-    "seen": 1796625298.4168425,
-    "ast_hash": "7c269a0d0a1e812343004408b0332d01",
-    "semantic_hash": "7c269a0d0a1e812343004408b0332d01"
+    "mtime": 1796703079.3622665,
+    "seen": 1796703456.7894237,
+    "ast_hash": "e99c95d2b75fea466d011275ddda52a2",
+    "semantic_hash": "e99c95d2b75fea466d011275ddda52a2"
   },
   "apps/fe/js/dashboard/omihub-gate-boot.js": {
     "mtime": 1796441928.7561858,
@@ -972,10 +972,10 @@
     "semantic_hash": "0a82df8f268a881f1df7ce133067a02d"
   },
   "apps/fe/js/dashboard/omihub-live-bootstrap.js": {
-    "mtime": 1796624891.240188,
-    "seen": 1796625298.417317,
-    "ast_hash": "7d9bc1af6c881b25c4dfe4fdfd141487",
-    "semantic_hash": "7d9bc1af6c881b25c4dfe4fdfd141487"
+    "mtime": 1796703097.7637172,
+    "seen": 1796703456.7900357,
+    "ast_hash": "e931210b3d77ae6b9bfb66123c1bf77d",
+    "semantic_hash": "e931210b3d77ae6b9bfb66123c1bf77d"
   },
   "apps/fe/js/dashboard/omihub-live-hydrate.js": {
     "mtime": 1796262092.3330388,
@@ -1014,10 +1014,10 @@
     "semantic_hash": "6e6813f7597656afb2b23fe7d2f85707"
   },
   "apps/fe/js/orders/order-period-history.js": {
-    "mtime": 1796445382.1328983,
-    "seen": 1796445544.8944683,
-    "ast_hash": "b12ef845bc6cdc9437279a7785bb0aab",
-    "semantic_hash": "b12ef845bc6cdc9437279a7785bb0aab"
+    "mtime": 1796702732.6186101,
+    "seen": 1796703456.7936122,
+    "ast_hash": "4387006a84dbc84ec7caef4f79d44700",
+    "semantic_hash": "4387006a84dbc84ec7caef4f79d44700"
   },
   "apps/fe/js/packing-recorder/packing-recorder.js": {
     "mtime": 1796228684.4500866,
@@ -1380,10 +1380,10 @@
     "semantic_hash": "56ccaf6a51573a9cc39c09c8bd858665"
   },
   "services/app/src/core/d1-quota-guard.ts": {
-    "mtime": 1796222419.6448593,
-    "seen": 1796222556.3359332,
-    "ast_hash": "47d51f07ac115b8ca5916df9d1f68c89",
-    "semantic_hash": "47d51f07ac115b8ca5916df9d1f68c89"
+    "mtime": 1796705929.9293206,
+    "seen": 1796706694.6805308,
+    "ast_hash": "7b9ce0b519f829a60fbe083936b7575c",
+    "semantic_hash": ""
   },
   "services/app/src/index.ts": {
     "mtime": 1796623565.4604695,
@@ -1494,10 +1494,10 @@
     "semantic_hash": "a4142c1af7be4269019b61cdec1a6fd2"
   },
   "services/app/src/modules/channels/order-event-cursor.service.ts": {
-    "mtime": 1796221465.3415344,
-    "seen": 1796221551.5658062,
-    "ast_hash": "23a4da153f4dfdd4aa6ffc178adfca9b",
-    "semantic_hash": "23a4da153f4dfdd4aa6ffc178adfca9b"
+    "mtime": 1796702828.1512914,
+    "seen": 1796703456.858989,
+    "ast_hash": "602b1f8efb87fb7ef79d39ae82861081",
+    "semantic_hash": "602b1f8efb87fb7ef79d39ae82861081"
   },
   "services/app/src/modules/channels/provider-timestamp.util.ts": {
     "mtime": 1795488705.4096928,
@@ -1518,16 +1518,16 @@
     "semantic_hash": "fcbfab29810199dd4216e8bbdcd72b34"
   },
   "services/app/src/modules/channels/tiktok/tiktok-bridge.routes.ts": {
-    "mtime": 1796624765.0138614,
-    "seen": 1796625298.4706707,
-    "ast_hash": "29509cef80165f1290f8291b6413bb6f",
-    "semantic_hash": "29509cef80165f1290f8291b6413bb6f"
+    "mtime": 1796702911.1157618,
+    "seen": 1796703456.860761,
+    "ast_hash": "6967b8dc123fc5c64aa340b63149575f",
+    "semantic_hash": "6967b8dc123fc5c64aa340b63149575f"
   },
   "services/app/src/modules/channels/tiktok/tiktok-bridge.service.ts": {
-    "mtime": 1796349350.3475645,
-    "seen": 1796350389.8716192,
-    "ast_hash": "50fcfb0820824d685325c26f468d9cf5",
-    "semantic_hash": "50fcfb0820824d685325c26f468d9cf5"
+    "mtime": 1796702804.8419492,
+    "seen": 1796703456.860765,
+    "ast_hash": "fc6fe2a9b8baa672b93b1d2b2fcd77ef",
+    "semantic_hash": "fc6fe2a9b8baa672b93b1d2b2fcd77ef"
   },
   "services/app/src/modules/channels/tiktok/tiktok-csv-parser.ts": {
     "mtime": 1795488898.2883403,
@@ -1542,10 +1542,10 @@
     "semantic_hash": "392cb03f046b69fa2461f22b34069a9b"
   },
   "services/app/src/modules/channels/tiktok/tiktok-remote-queue.service.ts": {
-    "mtime": 1796624791.018889,
-    "seen": 1796625298.4721475,
-    "ast_hash": "d562d85d099fc2558d54be186f924b79",
-    "semantic_hash": "d562d85d099fc2558d54be186f924b79"
+    "mtime": 1796705945.8872354,
+    "seen": 1796706694.6878254,
+    "ast_hash": "c74869455f5e50f3c72d23c68f8bd54c",
+    "semantic_hash": ""
   },
   "services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs": {
     "mtime": 1796537845.5169747,
@@ -1572,10 +1572,10 @@
     "semantic_hash": "b54ff4bd3d455f29db3c23b8f0799cb9"
   },
   "services/app/src/modules/channels/webhook-ingestion.service.ts": {
-    "mtime": 1796349303.524696,
-    "seen": 1796350389.8755927,
-    "ast_hash": "71e38aae20d4f8121a70375653512dea",
-    "semantic_hash": "71e38aae20d4f8121a70375653512dea"
+    "mtime": 1796702828.0654304,
+    "seen": 1796703456.864955,
+    "ast_hash": "aff2ffb850f36fb06dcb43a1fc6af52d",
+    "semantic_hash": "aff2ffb850f36fb06dcb43a1fc6af52d"
   },
   "services/app/src/modules/chat/chat.service.ts": {
     "mtime": 1795085418.0,
@@ -1602,10 +1602,10 @@
     "semantic_hash": "07196d90d37f8a40bf11d56402e62c7a"
   },
   "services/app/src/modules/inventory/inventory.routes.ts": {
-    "mtime": 1796635930.008009,
-    "seen": 1796636506.2983644,
-    "ast_hash": "422be551637df389cfff8a7ca7114405",
-    "semantic_hash": "422be551637df389cfff8a7ca7114405"
+    "mtime": 1796702911.306539,
+    "seen": 1796703456.868467,
+    "ast_hash": "28e48ce034111ea6a94f75de5931e054",
+    "semantic_hash": "28e48ce034111ea6a94f75de5931e054"
   },
   "services/app/src/modules/inventory/inventory.service.ts": {
     "mtime": 1796221465.3739796,
@@ -1614,16 +1614,16 @@
     "semantic_hash": "115ecef6e9c76da4e688f388e3e57e27"
   },
   "services/app/src/modules/inventory/sku-mapping.service.ts": {
-    "mtime": 1796647089.3455048,
-    "seen": 1796647490.5337312,
-    "ast_hash": "ec26236fa1e69b91a4c9dcc9b4313778",
-    "semantic_hash": "ec26236fa1e69b91a4c9dcc9b4313778"
+    "mtime": 1796705930.0892804,
+    "seen": 1796706694.69171,
+    "ast_hash": "73d258234f319a165f62185230a523de",
+    "semantic_hash": ""
   },
   "services/app/src/modules/ops/cron-reconciler.service.ts": {
-    "mtime": 1796623562.5825987,
-    "seen": 1796624182.8563433,
-    "ast_hash": "973d84f2deb3d7a4b07b8309f400b787",
-    "semantic_hash": "973d84f2deb3d7a4b07b8309f400b787"
+    "mtime": 1796705930.249612,
+    "seen": 1796706694.6917148,
+    "ast_hash": "8bce0cd7da108a8843b5e3e32fca6b1e",
+    "semantic_hash": ""
   },
   "services/app/src/modules/ops/google-drive-archive.adapter.ts": {
     "mtime": 1795332817.7674475,
@@ -2340,10 +2340,10 @@
     "semantic_hash": "9001d432d6c0e0c6ab229ac49c7685b7"
   },
   "services/app/src/modules/channels/tiktok/tiktok-reconciliation.service.ts": {
-    "mtime": 1796435517.1138873,
-    "seen": 1796435596.5200787,
-    "ast_hash": "4ad7c9b72a31b524e81e27d7ba86f7b4",
-    "semantic_hash": "4ad7c9b72a31b524e81e27d7ba86f7b4"
+    "mtime": 1796703155.843679,
+    "seen": 1796703456.861952,
+    "ast_hash": "1354629af4f94edbfc6a9bff3f9819d8",
+    "semantic_hash": "1354629af4f94edbfc6a9bff3f9819d8"
   },
   "tests/unit/r39-s1-self-healing-sync.test.ts": {
     "mtime": 1796435356.0388541,
@@ -2382,10 +2382,10 @@
     "semantic_hash": "133ca90842fc2e2198f62c4f3f341e44"
   },
   "services/app/src/modules/orders/orders.routes.ts": {
-    "mtime": 1796635932.1345036,
-    "seen": 1796636506.3097193,
-    "ast_hash": "13de5dc75e55074cf93f89af97978dc6",
-    "semantic_hash": "13de5dc75e55074cf93f89af97978dc6"
+    "mtime": 1796702732.4430554,
+    "seen": 1796703456.8802562,
+    "ast_hash": "3042c5afb23c39eeb9fcfac6430b8bb5",
+    "semantic_hash": "3042c5afb23c39eeb9fcfac6430b8bb5"
   },
   "tests/unit/r39-c1-order-core-readmodel-and-surfaces.test.ts": {
     "mtime": 1796445675.9176393,
@@ -2514,10 +2514,10 @@
     "semantic_hash": "d57d01b58039285b2f27eefea4a36886"
   },
   "tests/unit/r39-ssot-inventory-authority.test.ts": {
-    "mtime": 1796648424.7052114,
-    "seen": 1796648617.891801,
-    "ast_hash": "8711f591050e14dae4dcd018f39106be",
-    "semantic_hash": "8711f591050e14dae4dcd018f39106be"
+    "mtime": 1796703079.4692657,
+    "seen": 1796703456.9415283,
+    "ast_hash": "f10349432e8924ca911759cf12a6d4d9",
+    "semantic_hash": "f10349432e8924ca911759cf12a6d4d9"
   },
   "governance/work-scopes/SHV-R39-SSOT-P1-CROSS-DOMAIN-BRIDGE-20261207.json": {
     "mtime": 1796624585.9381058,
@@ -2572,5 +2572,119 @@
     "seen": 1796660760.0231643,
     "ast_hash": "2763590a14a09805e9b6e19752f8994c",
     "semantic_hash": "2763590a14a09805e9b6e19752f8994c"
+  },
+  "governance/work-scopes/SHV-R39-D1-QUOTA-OPT-20261208.json": {
+    "mtime": 1796705930.5468013,
+    "seen": 1796706694.668538,
+    "ast_hash": "b494a480f0a28ddc69d35a543a465680",
+    "semantic_hash": ""
+  },
+  "tests/integration/r39-d1-quota-optimization.test.ts": {
+    "mtime": 1796705946.1276343,
+    "seen": 1796706694.7072082,
+    "ast_hash": "252689b2c5175fceba0588b47dfdd266",
+    "semantic_hash": ""
+  },
+  "tests/unit/r39-gian-hang-ui-consolidation.test.ts": {
+    "mtime": 1796703105.94854,
+    "seen": 1796703456.9296691,
+    "ast_hash": "6257d5548225d515ef34564facc46390",
+    "semantic_hash": "6257d5548225d515ef34564facc46390"
+  },
+  ".github/workflows/work-close-scope-guard.yml": {
+    "mtime": 1796221465.0119772,
+    "seen": 1796706694.7253869,
+    "ast_hash": "e7fa42827e77f35ed6e99b9464c88ace",
+    "semantic_hash": ""
+  },
+  "apps/fe/dashboard.html": {
+    "mtime": 1796441928.2270255,
+    "seen": 1796706694.725643,
+    "ast_hash": "b739701f9c74154ebd56df708af2cb07",
+    "semantic_hash": ""
+  },
+  "apps/fe/login.html": {
+    "mtime": 1796225873.0795803,
+    "seen": 1796706694.7256517,
+    "ast_hash": "f43b59d63814ef6680ee101848ae4f22",
+    "semantic_hash": ""
+  },
+  "dashboard.html": {
+    "mtime": 1796441928.4846904,
+    "seen": 1796706694.7256558,
+    "ast_hash": "b739701f9c74154ebd56df708af2cb07",
+    "semantic_hash": ""
+  },
+  "docs/runbooks/RUNBOOK_ORDER_FULFILLMENT.md": {
+    "mtime": 1796519781.632765,
+    "seen": 1796706694.744079,
+    "ast_hash": "0ca921db19a6f334a6891e1ed92604b5",
+    "semantic_hash": ""
+  },
+  "docs/runbooks/RUNBOOK_PACKING_VIDEO_RECORDER.md": {
+    "mtime": 1795250994.6773508,
+    "seen": 1796706694.7440841,
+    "ast_hash": "313e150dfbea2040a771f80652677147",
+    "semantic_hash": ""
+  },
+  "docs/tiktok-partner-api-readiness.md": {
+    "mtime": 1794828773.898888,
+    "seen": 1796706694.744841,
+    "ast_hash": "d9a27bde4bb793e5a7ad4875b8d17c52",
+    "semantic_hash": ""
+  },
+  "skills/shophuyvan-work-close-guard/SKILL.md": {
+    "mtime": 1794728160.7994637,
+    "seen": 1796706694.751443,
+    "ast_hash": "33ab2ad0fd39a925f92d95489c2a78c4",
+    "semantic_hash": ""
+  },
+  "apps/fe/assets/branding/omihub-icon.svg": {
+    "mtime": 1795085418.0,
+    "seen": 1796706694.7514484,
+    "ast_hash": "63e9f235439ab15f11d6bb92c75fe788",
+    "semantic_hash": ""
+  },
+  "apps/fe/assets/branding/omihub-logo-dark.svg": {
+    "mtime": 1795085418.0,
+    "seen": 1796706694.751452,
+    "ast_hash": "a278da025da163a1a8387d7fce94b5c0",
+    "semantic_hash": ""
+  },
+  "apps/fe/assets/branding/omihub-logo-white-bg.svg": {
+    "mtime": 1795085418.0,
+    "seen": 1796706694.751456,
+    "ast_hash": "19d0adef491d35749953927cfe5ec75c",
+    "semantic_hash": ""
+  },
+  "apps/fe/assets/branding/omihub-logo.svg": {
+    "mtime": 1795085418.0,
+    "seen": 1796706694.7514591,
+    "ast_hash": "8294af5de3acc151a0eadff8cd841686",
+    "semantic_hash": ""
+  },
+  "assets/branding/omihub-icon.svg": {
+    "mtime": 1795085418.0,
+    "seen": 1796706694.7514622,
+    "ast_hash": "63e9f235439ab15f11d6bb92c75fe788",
+    "semantic_hash": ""
+  },
+  "assets/branding/omihub-logo-dark.svg": {
+    "mtime": 1795085418.0,
+    "seen": 1796706694.7514656,
+    "ast_hash": "a278da025da163a1a8387d7fce94b5c0",
+    "semantic_hash": ""
+  },
+  "assets/branding/omihub-logo-white-bg.svg": {
+    "mtime": 1795085418.0,
+    "seen": 1796706694.7514694,
+    "ast_hash": "19d0adef491d35749953927cfe5ec75c",
+    "semantic_hash": ""
+  },
+  "assets/branding/omihub-logo.svg": {
+    "mtime": 1795085418.0,
+    "seen": 1796706694.7514725,
+    "ast_hash": "8294af5de3acc151a0eadff8cd841686",
+    "semantic_hash": ""
   }
 }

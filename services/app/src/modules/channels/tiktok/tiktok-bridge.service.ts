@@ -1321,7 +1321,10 @@ export class TikTokBridgeService {
           items: normalizedItems,
         };
         const rawStr = JSON.stringify(parsed);
-        const result = await webhookService.ingestOrderWebhook(actualBucket, db, rawStr, parsed, { skipIfUnchanged: true });
+        const result = await webhookService.ingestOrderWebhook(actualBucket, db, rawStr, parsed, {
+          skipIfUnchanged: true,
+          ingestSource: 'tiktok_seller_bridge',
+        });
 
         const actionStr = String(result?.action || '');
         if (result.skippedUnchanged || actionStr === 'ACK_DUPLICATE') {

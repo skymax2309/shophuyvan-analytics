@@ -298,12 +298,79 @@ export class SkuMappingService {
       if((current?.revision??0)!==revision||(current?.next_cursor??null)!==cursor)
         throw new RecipeValidationError('CATALOG_CHECKPOINT_CONFLICT','Reload the shop catalog checkpoint.',409);
       const now=Date.now(), done=page.hasMore?0:1;
-      const existingByKey = new Map<string, { contentJson: string; retiredAt: number | null }>();
+      const floorKey = `catalog_scan_floor::${channel}::${shopId}`;
+      const seenKey = `catalog_scan_seen::${channel}::${shopId}`;
+      let continuitySupported = true;
+      let effectiveFloor = 0;
+      let priorSeenKeys: string[] = [];
+
+      try {
+        if (cursor === null) {
+          if (current?.completed === 1 && revision > 0) {
+            const floorRow = await db
+              .prepare('SELECT value FROM system_auth_settings WHERE key = ? LIMIT 1')
+              .bind(floorKey)
+              .first<{ value?: string }>();
+            let parsedFloor: { completedRevision?: number; effectiveScanStartRevision?: number } | null = null;
+            if (floorRow?.value) {
+              try {
+                parsedFloor = JSON.parse(floorRow.value);
+              } catch {
+                parsedFloor = null;
+              }
+            }
+            if (
+              parsedFloor &&
+              Number.isSafeInteger(parsedFloor.completedRevision) &&
+              parsedFloor.completedRevision === revision &&
+              Number.isSafeInteger(parsedFloor.effectiveScanStartRevision) &&
+              Number(parsedFloor.effectiveScanStartRevision) >= 1
+            ) {
+              effectiveFloor = Number(parsedFloor.effectiveScanStartRevision);
+            } else {
+              const prevCompRow = await db
+                .prepare(
+                  `SELECT MAX(revision) AS prev_rev
+                   FROM inventory_catalog_page_receipts
+                   WHERE channel = ? AND shop_id = ? AND completed = 1 AND revision < ?`
+                )
+                .bind(channel, shopId, revision)
+                .first<{ prev_rev: number | null }>();
+              effectiveFloor = Number(prevCompRow?.prev_rev ?? 0) + 1;
+            }
+          }
+        } else {
+          const seenRow = await db
+            .prepare('SELECT value FROM system_auth_settings WHERE key = ? LIMIT 1')
+            .bind(seenKey)
+            .first<{ value?: string }>();
+          if (seenRow?.value) {
+            try {
+              const parsedSeen = JSON.parse(seenRow.value) as { effectiveFloor?: number; seenKeys?: unknown };
+              if (
+                Number.isSafeInteger(parsedSeen?.effectiveFloor) &&
+                Number(parsedSeen.effectiveFloor) >= 1 &&
+                Array.isArray(parsedSeen?.seenKeys)
+              ) {
+                effectiveFloor = Number(parsedSeen.effectiveFloor);
+                priorSeenKeys = parsedSeen.seenKeys.filter((x): x is string => typeof x === 'string');
+              }
+            } catch {
+              effectiveFloor = 0;
+            }
+          }
+        }
+      } catch {
+        continuitySupported = false;
+        effectiveFloor = 0;
+      }
+
+      const existingByKey = new Map<string, { contentJson: string; retiredAt: number | null; lastSeenRevision: number | null }>();
       if (products.length > 0) {
         const existingRows = (
           await db
             .prepare(`
-              SELECT c.item_id, c.variant_id, c.content_json, c.retired_at
+              SELECT c.item_id, c.variant_id, c.content_json, c.retired_at, c.last_seen_revision
               FROM json_each(?) j
               JOIN inventory_catalog_variants c
                 ON c.channel = ? AND c.shop_id = ?
@@ -311,79 +378,212 @@ export class SkuMappingService {
                AND c.variant_id = json_extract(j.value, '$.externalVariantId')
             `)
             .bind(json, channel, shopId)
-            .all<{ item_id: string; variant_id: string; content_json: string; retired_at: number | null }>()
+            .all<{ item_id: string; variant_id: string; content_json: string; retired_at: number | null; last_seen_revision: number | null }>()
         ).results ?? [];
         for (const r of existingRows) {
           existingByKey.set(`${r.item_id}:${r.variant_id}`, {
             contentJson: r.content_json,
             retiredAt: r.retired_at ?? null,
+            lastSeenRevision: r.last_seen_revision !== null && r.last_seen_revision !== undefined ? Number(r.last_seen_revision) : null,
           });
         }
       }
       let computedChangedCount = 0;
+      const changedOrNewProducts: Array<(typeof products)[number]> = [];
       for (const p of products) {
-        const prev = existingByKey.get(`${p.externalItemId}:${p.externalVariantId}`);
+        const key = `${p.externalItemId}:${p.externalVariantId}`;
+        const prev = existingByKey.get(key);
+        let isChanged = false;
         if (!prev || prev.retiredAt !== null) {
-          computedChangedCount++;
-          continue;
+          isChanged = true;
+        } else {
+          try {
+            const parsedPrev = JSON.parse(prev.contentJson) as Record<string, unknown>;
+            const sameContent =
+              parsedPrev &&
+              parsedPrev.externalSku === p.externalSku &&
+              parsedPrev.title === p.title &&
+              parsedPrev.variantName === p.variantName &&
+              parsedPrev.price === p.price &&
+              parsedPrev.stockQuantity === p.stockQuantity &&
+              parsedPrev.stockSource === p.stockSource &&
+              (parsedPrev.stockSemantic ?? undefined) === p.stockSemantic &&
+              (parsedPrev.stockField ?? undefined) === p.stockField &&
+              parsedPrev.status === p.status &&
+              (parsedPrev.imageUrl ?? null) === (p.imageUrl ?? null) &&
+              parsedPrev.itemImageUrl === p.itemImageUrl;
+            if (!sameContent) isChanged = true;
+          } catch {
+            isChanged = true;
+          }
         }
-        try {
-          const parsedPrev = JSON.parse(prev.contentJson) as Record<string, unknown>;
-          const sameContent =
-            parsedPrev &&
-            parsedPrev.externalSku === p.externalSku &&
-            parsedPrev.title === p.title &&
-            parsedPrev.variantName === p.variantName &&
-            parsedPrev.price === p.price &&
-            parsedPrev.stockQuantity === p.stockQuantity &&
-            parsedPrev.stockSource === p.stockSource &&
-            (parsedPrev.stockSemantic ?? undefined) === p.stockSemantic &&
-            (parsedPrev.stockField ?? undefined) === p.stockField &&
-            parsedPrev.status === p.status &&
-            (parsedPrev.imageUrl ?? null) === (p.imageUrl ?? null) &&
-            parsedPrev.itemImageUrl === p.itemImageUrl;
-          if (!sameContent) computedChangedCount++;
-        } catch {
-          computedChangedCount++;
+        if (isChanged) computedChangedCount++;
+        const isFreshUnderFloor =
+          continuitySupported &&
+          effectiveFloor >= 1 &&
+          prev &&
+          prev.retiredAt === null &&
+          prev.lastSeenRevision !== null &&
+          prev.lastSeenRevision >= effectiveFloor;
+        if (isChanged || !isFreshUnderFloor) {
+          changedOrNewProducts.push(p);
         }
       }
+
+      const pageSeenKeys = products.map((p) => `${p.externalItemId}:${p.externalVariantId}`);
+      const allSeenSet = new Set<string>([...priorSeenKeys, ...pageSeenKeys]);
+      let seenPayloadJson: string | null = null;
+      let seenOverflowed = false;
+      if (continuitySupported && effectiveFloor >= 1 && done === 0) {
+        const candidateJson = JSON.stringify({
+          effectiveFloor,
+          seenKeys: Array.from(allSeenSet),
+        });
+        if (candidateJson.length <= 128_000) {
+          seenPayloadJson = candidateJson;
+        } else {
+          // Safe fallback on huge catalogs: promote any previously skipped priorSeenKeys and clear seenKey
+          // so done=1 never computes missing variants from an incomplete seenKey.
+          seenOverflowed = true;
+          effectiveFloor = 0;
+        }
+      }
+
+      let missingVariantKeys: string[] = [];
+      let nextFloorJson: string | null = null;
+      if (continuitySupported && done === 1) {
+        if (effectiveFloor >= 1) {
+          const activeRows = (
+            await db
+              .prepare(
+                `SELECT item_id, variant_id
+                 FROM inventory_catalog_variants
+                 WHERE channel = ? AND shop_id = ? AND retired_at IS NULL AND last_seen_revision >= ?`
+              )
+              .bind(channel, shopId, effectiveFloor)
+              .all<{ item_id: string; variant_id: string }>()
+          ).results ?? [];
+          for (const ar of activeRows) {
+            const k = `${ar.item_id}:${ar.variant_id}`;
+            if (!allSeenSet.has(k)) {
+              missingVariantKeys.push(k);
+            }
+          }
+          nextFloorJson = JSON.stringify({
+            completedRevision: revision + 1,
+            effectiveScanStartRevision: effectiveFloor,
+          });
+        } else {
+          const prevCompRow = await db
+            .prepare(
+              `SELECT MAX(revision) AS prev_rev
+               FROM inventory_catalog_page_receipts
+               WHERE channel = ? AND shop_id = ? AND completed = 1 AND revision < ?`
+            )
+            .bind(channel, shopId, revision + 1)
+            .first<{ prev_rev: number | null }>();
+          const startRev = Number(prevCompRow?.prev_rev ?? 0) + 1;
+          nextFloorJson = JSON.stringify({
+            completedRevision: revision + 1,
+            effectiveScanStartRevision: startRev,
+          });
+        }
+      }
+
+      const rowsToUpsert = continuitySupported && effectiveFloor >= 1 ? changedOrNewProducts : products;
       try{
         // CAS guard and upsert are in one D1 batch. NOT NULL forces rollback on a stale cursor.
-        // Always update last_seen_revision so unchanged variants stay fresh in completed snapshots,
-        // while keeping changed_at strictly tied to actual content or retirement mutations.
-        await db.batch([
+        // Skip rewriting unchanged active variants whose last_seen_revision >= effectiveFloor while
+        // preserving missing-variant detection via catalog_scan_seen & catalog_scan_floor.
+        const batchStmts: D1PreparedStatement[] = [
           db.prepare(`INSERT INTO inventory_catalog_page_receipts(channel,shop_id,operation_id,revision,payload_sha256,next_cursor,completed,variant_count,created_at)
             VALUES(?,?,?,CASE WHEN EXISTS(SELECT 1 FROM shops WHERE channel=? AND shop_id=?)
               AND COALESCE((SELECT revision FROM inventory_catalog_checkpoints WHERE channel=? AND shop_id=?),0)=?
               AND (SELECT next_cursor FROM inventory_catalog_checkpoints WHERE channel=? AND shop_id=?) IS ?
               THEN ? ELSE NULL END,?,?,?,?,?)`)
             .bind(channel,shopId,operationId,channel,shopId,channel,shopId,revision,channel,shopId,cursor,revision+1,digest,next,done,products.length,now),
-          db.prepare(`INSERT INTO inventory_catalog_variants(channel,shop_id,item_id,variant_id,content_json,changed_at,last_seen_revision,retired_at)
-            SELECT ?,?,json_extract(j.value,'$.externalItemId'),json_extract(j.value,'$.externalVariantId'),j.value,?,?,NULL
-            FROM json_each(?) j WHERE 1
-            ON CONFLICT(channel,shop_id,item_id,variant_id) DO UPDATE SET
-              content_json=CASE
-                WHEN json_extract(inventory_catalog_variants.content_json, '$.manualUnlinkAt') IS NOT NULL
-                THEN json_set(excluded.content_json, '$.manualUnlinkAt', json_extract(inventory_catalog_variants.content_json, '$.manualUnlinkAt'))
-                ELSE excluded.content_json
-              END,
-              changed_at=CASE
-                WHEN inventory_catalog_variants.content_json <> CASE
+        ];
+        if (rowsToUpsert.length > 0) {
+          const upsertJson = rowsToUpsert.length === products.length ? json : JSON.stringify(rowsToUpsert);
+          batchStmts.push(
+            db.prepare(`INSERT INTO inventory_catalog_variants(channel,shop_id,item_id,variant_id,content_json,changed_at,last_seen_revision,retired_at)
+              SELECT ?,?,json_extract(j.value,'$.externalItemId'),json_extract(j.value,'$.externalVariantId'),j.value,?,?,NULL
+              FROM json_each(?) j WHERE 1
+              ON CONFLICT(channel,shop_id,item_id,variant_id) DO UPDATE SET
+                content_json=CASE
                   WHEN json_extract(inventory_catalog_variants.content_json, '$.manualUnlinkAt') IS NOT NULL
                   THEN json_set(excluded.content_json, '$.manualUnlinkAt', json_extract(inventory_catalog_variants.content_json, '$.manualUnlinkAt'))
                   ELSE excluded.content_json
-                END
-                OR inventory_catalog_variants.retired_at IS NOT NULL
-                THEN excluded.changed_at
-                ELSE inventory_catalog_variants.changed_at
-              END,
-              last_seen_revision=excluded.last_seen_revision,
-              retired_at=NULL`).bind(channel,shopId,now,revision+1,json),
+                END,
+                changed_at=CASE
+                  WHEN inventory_catalog_variants.content_json <> CASE
+                    WHEN json_extract(inventory_catalog_variants.content_json, '$.manualUnlinkAt') IS NOT NULL
+                    THEN json_set(excluded.content_json, '$.manualUnlinkAt', json_extract(inventory_catalog_variants.content_json, '$.manualUnlinkAt'))
+                    ELSE excluded.content_json
+                  END
+                  OR inventory_catalog_variants.retired_at IS NOT NULL
+                  THEN excluded.changed_at
+                  ELSE inventory_catalog_variants.changed_at
+                END,
+                last_seen_revision=excluded.last_seen_revision,
+                retired_at=NULL`).bind(channel,shopId,now,revision+1,upsertJson)
+          );
+        }
+        batchStmts.push(
           db.prepare(`INSERT INTO inventory_catalog_checkpoints(channel,shop_id,revision,next_cursor,completed,updated_at)
             VALUES(?,?,?,?,?,?) ON CONFLICT(channel,shop_id) DO UPDATE SET revision=excluded.revision,
             next_cursor=excluded.next_cursor,completed=excluded.completed,updated_at=excluded.updated_at`)
-            .bind(channel,shopId,revision+1,next,done,now),
-        ]);
+            .bind(channel,shopId,revision+1,next,done,now)
+        );
+        if (continuitySupported && seenOverflowed) {
+          for (let i = 0; i < priorSeenKeys.length; i += 500) {
+            const chunk = priorSeenKeys.slice(i, i + 500);
+            batchStmts.push(
+              db.prepare(
+                `UPDATE inventory_catalog_variants
+                 SET last_seen_revision = ?
+                 WHERE channel = ? AND shop_id = ? AND retired_at IS NULL
+                   AND (item_id || ':' || variant_id) IN (SELECT value FROM json_each(?))`
+              ).bind(revision + 1, channel, shopId, JSON.stringify(chunk))
+            );
+          }
+          batchStmts.push(
+            db.prepare('DELETE FROM system_auth_settings WHERE key = ?').bind(seenKey)
+          );
+        } else if (continuitySupported && seenPayloadJson !== null) {
+          batchStmts.push(
+            db.prepare(
+              `INSERT INTO system_auth_settings (key, value, updated_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+            ).bind(seenKey, seenPayloadJson, now)
+          );
+        }
+        if (continuitySupported && done === 1) {
+          if (missingVariantKeys.length > 0) {
+            batchStmts.push(
+              db.prepare(
+                `UPDATE inventory_catalog_variants
+                 SET last_seen_revision = 0
+                 WHERE channel = ? AND shop_id = ?
+                   AND (item_id || ':' || variant_id) IN (SELECT value FROM json_each(?))`
+              ).bind(channel, shopId, JSON.stringify(missingVariantKeys))
+            );
+          }
+          if (nextFloorJson !== null) {
+            batchStmts.push(
+              db.prepare(
+                `INSERT INTO system_auth_settings (key, value, updated_at)
+                 VALUES (?, ?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+              ).bind(floorKey, nextFloorJson, now)
+            );
+          }
+          batchStmts.push(
+            db.prepare('DELETE FROM system_auth_settings WHERE key = ?').bind(seenKey)
+          );
+        }
+        await db.batch(batchStmts);
       }catch(err){
         const recovered=await receipt();if(recovered)return verify(recovered,true);
         const latest=await checkpoint();
@@ -433,12 +633,52 @@ export class SkuMappingService {
         prevCompletedByShop.set(key, Number(r.prev_completed_revision || 0));
       }
 
+      const floorByShop = new Map<string, { completedRevision: number; effectiveScanStartRevision: number }>();
+      try {
+        const floorRows = (
+          await db
+            .prepare(
+              `SELECT key, value FROM system_auth_settings
+               WHERE key >= 'catalog_scan_floor::' AND key < 'catalog_scan_floor:;'`
+            )
+            .all<{ key: string; value: string }>()
+        ).results ?? [];
+        for (const fr of floorRows) {
+          const parts = String(fr.key).split('::');
+          if (parts.length !== 3) continue;
+          const sKey = `${parts[1]}\u0000${parts[2]}`;
+          try {
+            const parsed = JSON.parse(fr.value) as { completedRevision?: number; effectiveScanStartRevision?: number };
+            if (
+              Number.isSafeInteger(parsed?.completedRevision) &&
+              Number.isSafeInteger(parsed?.effectiveScanStartRevision) &&
+              Number(parsed.effectiveScanStartRevision) >= 1
+            ) {
+              floorByShop.set(sKey, {
+                completedRevision: Number(parsed.completedRevision),
+                effectiveScanStartRevision: Number(parsed.effectiveScanStartRevision),
+              });
+            }
+          } catch {
+            // Ignore malformed continuity record cleanly and fall back to receipt calculation
+          }
+        }
+      } catch {
+        // Optional in minimal fixture DBs lacking system_auth_settings
+      }
+
       for (const cp of cpRows) {
         const key = `${cp.channel}\u0000${cp.shop_id}`;
         const rev = Number(cp.revision || 0);
         const completed = Number(cp.completed || 0) === 1;
         const prevCompletedRev = prevCompletedByShop.get(key) ?? 0;
-        const scanStartRevision = completed && rev > 0 ? prevCompletedRev + 1 : null;
+        const floor = floorByShop.get(key);
+        const scanStartRevision =
+          completed && rev > 0
+            ? floor && floor.completedRevision === rev && floor.effectiveScanStartRevision <= rev
+              ? floor.effectiveScanStartRevision
+              : prevCompletedRev + 1
+            : null;
         out.set(key, {
           channel: String(cp.channel),
           shopId: String(cp.shop_id),

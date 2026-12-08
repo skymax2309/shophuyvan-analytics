@@ -496,6 +496,9 @@ export async function buildTikTokStockPushItems(
   return batch.items;
 }
 
+const PRUNE_TERMINAL_COOLDOWN_MS = 5 * 60 * 1000;
+const lastPruneAtByDb = new WeakMap<object, Map<string, number>>();
+
 export class TikTokRemoteQueueService {
   private async loadShopEntries(
     db: D1Database,
@@ -518,12 +521,13 @@ export class TikTokRemoteQueueService {
 
     const rawRows = res.results ?? [];
     const parsed: Array<{ row: StoredRow; command: TikTokRemoteCommand }> = [];
+    const corruptKeysToDelete: string[] = [];
 
     for (const r of rawRows) {
       const item = parseStoredCommand(r);
       if (!item) {
         if (pruneTerminal) {
-          await db.prepare('DELETE FROM system_auth_settings WHERE key = ?').bind(r.key).run();
+          corruptKeysToDelete.push(r.key);
         }
         continue;
       }
@@ -561,8 +565,28 @@ export class TikTokRemoteQueueService {
       return parsed;
     }
 
-    // Prune terminal commands older than 24h or exceeding MAX_COMMANDS_PER_SHOP (FIFO).
+    const dbKey = (db && typeof db === 'object' ? db : {}) as object;
+    let dbPruneMap = lastPruneAtByDb.get(dbKey);
+    if (!dbPruneMap) {
+      dbPruneMap = new Map<string, number>();
+      lastPruneAtByDb.set(dbKey, dbPruneMap);
+    }
+    const lastPruneAt = dbPruneMap.get(cleanShopId) ?? 0;
+    const mustPruneForCap = parsed.length > MAX_COMMANDS_PER_SHOP;
+    const clockRewound = lastPruneAt > 0 && now < lastPruneAt;
+    const shouldPruneNow =
+      corruptKeysToDelete.length > 0 ||
+      mustPruneForCap ||
+      clockRewound ||
+      now - lastPruneAt >= PRUNE_TERMINAL_COOLDOWN_MS;
+    if (!shouldPruneNow) {
+      return parsed;
+    }
+    dbPruneMap.set(cleanShopId, now);
+
+    // Prune terminal commands older than 24h or exceeding MAX_COMMANDS_PER_SHOP (FIFO) in ONE batched DELETE.
     const kept: Array<{ row: StoredRow; command: TikTokRemoteCommand }> = [];
+    const keysToDelete: string[] = [...corruptKeysToDelete];
     const excessTerminalNeeded = Math.max(0, parsed.length - MAX_COMMANDS_PER_SHOP);
     let droppedForCap = 0;
 
@@ -570,13 +594,18 @@ export class TikTokRemoteQueueService {
       const isTerminal = VALID_TERMINAL_STATUSES.has(entry.command.status);
       const ageMs = now - Number(entry.command.completedAt || entry.command.updatedAt || entry.command.createdAt || 0);
       if (isTerminal && (ageMs > TERMINAL_COMMAND_RETENTION_MS || droppedForCap < excessTerminalNeeded)) {
-        await db.prepare('DELETE FROM system_auth_settings WHERE key = ?').bind(entry.row.key).run();
+        keysToDelete.push(entry.row.key);
         if (ageMs <= TERMINAL_COMMAND_RETENTION_MS) {
           droppedForCap++;
         }
         continue;
       }
       kept.push(entry);
+    }
+
+    if (keysToDelete.length > 0) {
+      const ph = keysToDelete.map(() => '?').join(', ');
+      await db.prepare(`DELETE FROM system_auth_settings WHERE key IN (${ph})`).bind(...keysToDelete).run();
     }
 
     return kept;

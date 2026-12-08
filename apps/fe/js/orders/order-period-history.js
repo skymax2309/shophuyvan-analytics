@@ -1302,6 +1302,7 @@
     });
     if (typeof window.setInterval === 'function') {
       var autoRefreshTimer = window.setInterval(function () {
+        if (typeof document !== 'undefined' && (document.hidden || document.visibilityState === 'hidden')) return;
         silentRefreshCurrentPeriod({ minIntervalMs: 90000 });
       }, 120000);
       if (autoRefreshTimer && typeof autoRefreshTimer.unref === 'function') {

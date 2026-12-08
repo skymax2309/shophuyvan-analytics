@@ -712,7 +712,7 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
       operationId:'catalog-page:'+String(expectedRevision+1),expectedRevision,cursor:checkpoint.nextCursor,
     });
     let autoActivated:Awaited<ReturnType<typeof skuMappingService.autoActivateCatalogPageMappings>>|null=null;
-    if(page.products.length>0){
+    if(page.products.length>0&&!saved.replayed){
       try{
         autoActivated=await skuMappingService.autoActivateCatalogPageMappings(db,channel,shopId,page.products,actor);
       }catch{

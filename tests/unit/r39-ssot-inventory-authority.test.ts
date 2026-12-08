@@ -276,7 +276,7 @@ describe('R39 SSOT P0: Inventory Authority, Catalog Observation Semantics & Poli
     assert.equal(pv.multiPoolConflicts[0].pools.length, 2);
   });
 
-  it('TC-SSOT-INV-02: saveCatalogPage advances last_seen_revision on unchanged repeats without overwriting changed_at, keeping preview fresh across unchanged polls', async () => {
+  it('TC-SSOT-INV-02: saveCatalogPage skips unchanged variant writes via catalog_scan_floor while preserving changed_at & fresh preview across unchanged polls', async () => {
     const sqlite = new DatabaseSync(':memory:');
     applyMigrations(sqlite);
     const db = createD1(sqlite);
@@ -323,8 +323,8 @@ describe('R39 SSOT P0: Inventory Authority, Catalog Observation Semantics & Poli
     sqlite.prepare(`UPDATE inventory_catalog_variants SET changed_at = ? WHERE item_id = '1001'`).run(t0);
     sqlite.prepare(`UPDATE inventory_catalog_checkpoints SET updated_at = ? WHERE shop_id = '1001'`).run(t0);
 
-    // Repeat identical page now -> changedCount=0, skippedCount=1, changed_at preserves t0,
-    // BUT last_seen_revision advances to 2 and checkpoint observedAt becomes current time.
+    // Repeat identical page now -> changedCount=0, skippedCount=1, changed_at & last_seen_revision stay 1 (0 variant rewrites),
+    // while catalog_scan_floor keeps scanStartRevision=1 so item remains fresh at current checkpoint observedAt.
     const save2 = await skuMapping.saveCatalogPage(
       db,
       {
@@ -354,7 +354,11 @@ describe('R39 SSOT P0: Inventory Authority, Catalog Observation Semantics & Poli
       .prepare(`SELECT changed_at, last_seen_revision FROM inventory_catalog_variants WHERE item_id = '1001'`)
       .get() as { changed_at: number; last_seen_revision: number };
     assert.equal(row.changed_at, t0);
-    assert.equal(row.last_seen_revision, 2);
+    assert.equal(row.last_seen_revision, 1);
+
+    const windows = await skuMapping.getLatestCompletedCatalogScanWindows(db);
+    assert.equal(windows.get('shopee\u00001001')?.revision, 2);
+    assert.equal(windows.get('shopee\u00001001')?.scanStartRevision, 1);
 
     // Even though changed_at is 12h old, scan completed now so item is NOT retired and preview treats it as fresh!
     const retired = await skuMapping.retireStaleCatalogVariants(

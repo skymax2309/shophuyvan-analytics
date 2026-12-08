@@ -1,0 +1,42 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-R39-D1-QUOTA-OPT-20261208",
+  "repo": "analytics",
+  "owner": "AGY",
+  "lane": "r39-d1-quota-optimization",
+  "status": "ACTIVE",
+  "baseCommit": "b9a7000556fb8ed7d80d4f51c41b08d0e5ff0b13",
+  "paths": [
+    "governance/work-scopes/SHV-R39-D1-QUOTA-OPT-20261208.json",
+    "services/app/src/core/d1-quota-guard.ts",
+    "services/app/src/modules/channels/order-event-cursor.service.ts",
+    "services/app/src/modules/channels/webhook-ingestion.service.ts",
+    "services/app/src/modules/channels/tiktok/tiktok-bridge.service.ts",
+    "services/app/src/modules/channels/tiktok/tiktok-bridge.routes.ts",
+    "services/app/src/modules/channels/tiktok/tiktok-remote-queue.service.ts",
+    "services/app/src/modules/channels/tiktok/tiktok-reconciliation.service.ts",
+    "services/app/src/modules/ops/cron-reconciler.service.ts",
+    "services/app/src/modules/orders/orders.routes.ts",
+    "services/app/src/modules/inventory/sku-mapping.service.ts",
+    "services/app/src/modules/inventory/inventory.routes.ts",
+    "apps/fe/js/dashboard/omihub-live-bootstrap.js",
+    "apps/fe/js/channels/tiktok-chrome-connect.js",
+    "apps/fe/js/orders/order-period-history.js",
+    "tests/integration/r39-d1-quota-optimization.test.ts",
+    "tests/unit/r39-gian-hang-ui-consolidation.test.ts",
+    "tests/unit/r39-ssot-inventory-authority.test.ts",
+    "graphify-out/graph.json",
+    "graphify-out/manifest.json"
+  ],
+  "graphTargets": [
+    "services/app/src/core/d1-quota-guard.ts",
+    "services/app/src/modules/channels/order-event-cursor.service.ts",
+    "services/app/src/modules/channels/webhook-ingestion.service.ts",
+    "services/app/src/modules/channels/tiktok/tiktok-bridge.routes.ts",
+    "services/app/src/modules/channels/tiktok/tiktok-remote-queue.service.ts",
+    "services/app/src/modules/channels/tiktok/tiktok-reconciliation.service.ts",
+    "services/app/src/modules/ops/cron-reconciler.service.ts",
+    "services/app/src/modules/orders/orders.routes.ts",
+    "services/app/src/modules/inventory/sku-mapping.service.ts"
+  ]
+}

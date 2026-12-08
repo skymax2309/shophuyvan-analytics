@@ -281,25 +281,55 @@ export class WebhookIngestionService {
       latestExistingOrder = existingOrder;
       let existingItemsCount: number | null = null;
       let existingMissingItemImagesCount: number | null = null;
+      const hasItemIdentityCols = await hasOrderItemsMarketplaceColumns(db);
       const existingItemImageById = new Map<string, boolean>();
       const existingItemMissingSkus = new Set<string>();
+      const existingItemsById = new Map<
+        string,
+        {
+          sku: string;
+          itemName: string;
+          quantity: number;
+          price: number;
+          imageUrl: string | null;
+          marketplaceItemId: string | null;
+          marketplaceVariantId: string | null;
+        }
+      >();
       let loadedPerItem = false;
       if (existingOrder?.id && parsed.items && parsed.items.length > 0) {
         try {
-          const itemsStmt = db
-            .prepare('SELECT id, sku, image_url FROM order_items WHERE order_id = ? LIMIT 100')
-            .bind(existingOrder.id);
+          const itemSelectSql = hasItemIdentityCols
+            ? 'SELECT id, sku, item_name, quantity, price, image_url, marketplace_item_id, marketplace_variant_id FROM order_items WHERE order_id = ? LIMIT 100'
+            : 'SELECT id, sku, item_name, quantity, price, image_url FROM order_items WHERE order_id = ? LIMIT 100';
+          const itemsStmt = db.prepare(itemSelectSql).bind(existingOrder.id);
           if (typeof (itemsStmt as any)?.all === 'function') {
             const itemsRes = await (itemsStmt as any).all();
             const rows = Array.isArray(itemsRes?.results) ? itemsRes.results : [];
             existingItemsCount = rows.length;
             let missingCnt = 0;
             for (const row of rows) {
-              const hasImg = Boolean(sanitizeSellerHttpsImageUrl(row?.image_url));
+              const safeImg = sanitizeSellerHttpsImageUrl(row?.image_url);
+              const hasImg = Boolean(safeImg);
               const itemId = typeof row?.id === 'string' ? row.id.trim() : '';
               const skuKey = typeof row?.sku === 'string' ? row.sku.trim() : '';
               if (itemId) {
                 existingItemImageById.set(itemId, hasImg);
+                existingItemsById.set(itemId, {
+                  sku: typeof row?.sku === 'string' ? row.sku : '',
+                  itemName: typeof row?.item_name === 'string' ? row.item_name : '',
+                  quantity: Number(row?.quantity ?? 0),
+                  price: Number(row?.price ?? 0),
+                  imageUrl: safeImg,
+                  marketplaceItemId:
+                    typeof row?.marketplace_item_id === 'string' && row.marketplace_item_id.trim()
+                      ? row.marketplace_item_id.trim()
+                      : null,
+                  marketplaceVariantId:
+                    typeof row?.marketplace_variant_id === 'string' && row.marketplace_variant_id.trim()
+                      ? row.marketplace_variant_id.trim()
+                      : null,
+                });
               }
               if (!hasImg) {
                 missingCnt++;
@@ -417,6 +447,44 @@ export class WebhookIngestionService {
         }
         upgradesItemImagesExplicit = foundUpgrade;
       }
+      let existingItemsDiffer = false;
+      const itemsToPersist: Array<{ index: number; item: (typeof resolvedItems)[number] }> = [];
+      if (existingOrder?.id && loadedPerItem && resolvedItems.length > 0) {
+        if (existingItemsById.size !== resolvedItems.length) {
+          existingItemsDiffer = true;
+        }
+        for (let i = 0; i < resolvedItems.length; i++) {
+          const item = resolvedItems[i];
+          const itemId = `item_${parsed.orderSn}_${i}`;
+          const prev = existingItemsById.get(itemId);
+          if (!prev) {
+            existingItemsDiffer = true;
+            itemsToPersist.push({ index: i, item });
+            continue;
+          }
+          const nextImg = item.imageUrl ? String(item.imageUrl).trim() : null;
+          const nextMktItemId = item.marketplaceItemId ? String(item.marketplaceItemId).trim() : null;
+          const nextMktVarId = item.marketplaceVariantId ? String(item.marketplaceVariantId).trim() : null;
+          const sameCore =
+            prev.sku === String(item.sku ?? '') &&
+            prev.itemName === String(item.itemName ?? '') &&
+            prev.quantity === Number(item.quantity ?? 0) &&
+            prev.price === Number(item.price ?? 0);
+          const upgradesImg = Boolean(nextImg && nextImg !== (prev.imageUrl ?? ''));
+          const upgradesMktIds =
+            hasItemIdentityCols &&
+            ((Boolean(nextMktItemId && nextMktItemId !== (prev.marketplaceItemId ?? ''))) ||
+              Boolean(nextMktVarId && nextMktVarId !== (prev.marketplaceVariantId ?? '')));
+          if (!sameCore || upgradesImg || upgradesMktIds) {
+            existingItemsDiffer = true;
+            itemsToPersist.push({ index: i, item });
+          }
+        }
+      } else {
+        for (let i = 0; i < resolvedItems.length; i++) {
+          itemsToPersist.push({ index: i, item: resolvedItems[i] });
+        }
+      }
       const existingCreatedAtMs =
         existingOrder && Number.isFinite(Number(existingOrder.created_at)) && Number(existingOrder.created_at) > 0
           ? Math.trunc(Number(existingOrder.created_at))
@@ -463,6 +531,7 @@ export class WebhookIngestionService {
         incomingItemsCount: resolvedItems.length,
         incomingItemImagesCount,
         upgradesItemImagesExplicit,
+        existingItemsDiffer,
         metadataPersistenceEnabled: schemaCols.hasAllMetadataColumns,
         skipIfUnchanged: options?.skipIfUnchanged,
         ingestSource,
@@ -512,7 +581,7 @@ export class WebhookIngestionService {
           }
         }
         const shouldSuppressSkipLedger =
-          ingestSource === 'cron_reconciler' &&
+          ingestSource !== 'external_webhook' &&
           options?.skipIfUnchanged === true &&
           evaluated.decision === 'ACK_DUPLICATE' &&
           !evaluated.conflictFlagged;
@@ -763,42 +832,52 @@ export class WebhookIngestionService {
 
       statements.push(db.prepare(orderUpsertQuery).bind(...orderBinds));
 
-      if (resolvedItems.length > 0) {
-        const hasItemIdentityCols = await hasOrderItemsMarketplaceColumns(db);
+      if (itemsToPersist.length > 0) {
         if (evaluated.hasRealSql) {
           const itemInsertQuery = hasItemIdentityCols
             ? `
-            INSERT OR REPLACE INTO order_items (
+            INSERT INTO order_items (
               id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at, marketplace_item_id, marketplace_variant_id
             )
-            SELECT ?, ?, ?, ?, ?, ?, ?,
-              COALESCE(NULLIF(TRIM(?), ''), (SELECT oi.image_url FROM order_items oi WHERE oi.id = ?)),
-              COALESCE((SELECT oi.created_at FROM order_items oi WHERE oi.id = ?), ?),
-              COALESCE(NULLIF(TRIM(?), ''), (SELECT oi.marketplace_item_id FROM order_items oi WHERE oi.id = ?)),
-              COALESCE(NULLIF(TRIM(?), ''), (SELECT oi.marketplace_variant_id FROM order_items oi WHERE oi.id = ?))
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             WHERE changes() > 0
               AND EXISTS (
                 SELECT 1 FROM order_event_cursors c
                 WHERE c.channel = ? AND c.shop_id = ? AND c.order_sn = ?
                   AND c.last_event_ts = ? AND c.last_event_hash = ?
-              );
+              )
+            ON CONFLICT(id) DO UPDATE SET
+              order_id = excluded.order_id,
+              order_sn = excluded.order_sn,
+              sku = excluded.sku,
+              item_name = excluded.item_name,
+              quantity = excluded.quantity,
+              price = excluded.price,
+              image_url = COALESCE(NULLIF(TRIM(excluded.image_url), ''), order_items.image_url),
+              marketplace_item_id = COALESCE(NULLIF(TRIM(excluded.marketplace_item_id), ''), order_items.marketplace_item_id),
+              marketplace_variant_id = COALESCE(NULLIF(TRIM(excluded.marketplace_variant_id), ''), order_items.marketplace_variant_id);
           `
             : `
-            INSERT OR REPLACE INTO order_items (
+            INSERT INTO order_items (
               id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at
             )
-            SELECT ?, ?, ?, ?, ?, ?, ?,
-              COALESCE(NULLIF(TRIM(?), ''), (SELECT oi.image_url FROM order_items oi WHERE oi.id = ?)),
-              COALESCE((SELECT oi.created_at FROM order_items oi WHERE oi.id = ?), ?)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
             WHERE changes() > 0
               AND EXISTS (
                 SELECT 1 FROM order_event_cursors c
                 WHERE c.channel = ? AND c.shop_id = ? AND c.order_sn = ?
                   AND c.last_event_ts = ? AND c.last_event_hash = ?
-              );
+              )
+            ON CONFLICT(id) DO UPDATE SET
+              order_id = excluded.order_id,
+              order_sn = excluded.order_sn,
+              sku = excluded.sku,
+              item_name = excluded.item_name,
+              quantity = excluded.quantity,
+              price = excluded.price,
+              image_url = COALESCE(NULLIF(TRIM(excluded.image_url), ''), order_items.image_url);
           `;
-          for (let i = 0; i < resolvedItems.length; i++) {
-            const item = resolvedItems[i];
+          for (const { index: i, item } of itemsToPersist) {
             const itemId = `item_${parsed.orderSn}_${i}`;
             const itemBinds: unknown[] = [
               itemId,
@@ -809,16 +888,12 @@ export class WebhookIngestionService {
               item.quantity,
               item.price,
               item.imageUrl ?? null,
-              itemId,
-              itemId,
               attemptNow,
             ];
             if (hasItemIdentityCols) {
               itemBinds.push(
                 item.marketplaceItemId ?? null,
-                itemId,
-                item.marketplaceVariantId ?? null,
-                itemId
+                item.marketplaceVariantId ?? null
               );
             }
             itemBinds.push(
@@ -842,8 +917,7 @@ export class WebhookIngestionService {
               id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
           `;
-          for (let i = 0; i < resolvedItems.length; i++) {
-            const item = resolvedItems[i];
+          for (const { index: i, item } of itemsToPersist) {
             const itemId = `item_${parsed.orderSn}_${i}`;
             const itemBinds: unknown[] = [
               itemId,

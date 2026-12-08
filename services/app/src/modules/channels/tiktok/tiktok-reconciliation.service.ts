@@ -32,6 +32,8 @@ export interface TikTokOrderSyncState {
   readonly sellerReportedTotalCount: number;
   readonly lastHeadSyncAt: number;
   readonly lastBackfillSyncAt: number;
+  readonly d1OrdersCount?: number | null;
+  readonly lastD1CountAt?: number;
   readonly lastBlockedTuples: ReadonlyArray<TikTokBlockedTupleDiagnostic>;
   readonly updatedAt: number;
 }
@@ -64,6 +66,8 @@ function defaultOrderSyncState(): TikTokOrderSyncState {
     sellerReportedTotalCount: 0,
     lastHeadSyncAt: 0,
     lastBackfillSyncAt: 0,
+    d1OrdersCount: null,
+    lastD1CountAt: 0,
     lastBlockedTuples: [],
     updatedAt: 0,
   };
@@ -151,6 +155,11 @@ export async function loadTikTokOrderSyncState(db: any, shopId: string): Promise
     sellerReportedTotalCount: safeNonNegInt(raw.sellerReportedTotalCount, 0),
     lastHeadSyncAt: safeNonNegInt(raw.lastHeadSyncAt, 0),
     lastBackfillSyncAt: safeNonNegInt(raw.lastBackfillSyncAt, 0),
+    d1OrdersCount:
+      raw.d1OrdersCount === null || raw.d1OrdersCount === undefined
+        ? null
+        : safeNonNegInt(raw.d1OrdersCount, 0),
+    lastD1CountAt: safeNonNegInt(raw.lastD1CountAt, 0),
     lastBlockedTuples,
     updatedAt: safeNonNegInt(raw.updatedAt, 0),
   };
@@ -169,6 +178,11 @@ export async function saveTikTokOrderSyncState(
     sellerReportedTotalCount: safeNonNegInt(state.sellerReportedTotalCount, 0),
     lastHeadSyncAt: safeNonNegInt(state.lastHeadSyncAt, 0),
     lastBackfillSyncAt: safeNonNegInt(state.lastBackfillSyncAt, 0),
+    d1OrdersCount:
+      state.d1OrdersCount === null || state.d1OrdersCount === undefined
+        ? null
+        : safeNonNegInt(state.d1OrdersCount, 0),
+    lastD1CountAt: safeNonNegInt(state.lastD1CountAt, 0),
     lastBlockedTuples: (Array.isArray(state.lastBlockedTuples) ? state.lastBlockedTuples : []).slice(0, MAX_BLOCKED_TUPLE_ENTRIES),
     updatedAt: safeNonNegInt(now, Date.now()),
   };
@@ -282,6 +296,7 @@ export async function recordTikTokOrderBatchProgress(
     readonly mode?: 'HEAD' | 'BACKFILL';
     readonly startOffset?: number;
     readonly fetchedCount: number;
+    readonly ingestedCount?: number;
     readonly hasMore: boolean;
     readonly sellerReportedTotalCount: number;
     readonly blockedOrders?: ReadonlyArray<{ readonly orderSn?: unknown; readonly tupleKey?: unknown; readonly reason?: unknown }>;
@@ -294,6 +309,7 @@ export async function recordTikTokOrderBatchProgress(
   const mode = params.mode === 'BACKFILL' ? 'BACKFILL' : 'HEAD';
   const startOffset = safeNonNegInt(params.startOffset, 0);
   const fetchedCount = safeNonNegInt(params.fetchedCount, 0);
+  const ingestedCount = safeNonNegInt(params.ingestedCount, 0);
   const sellerTotal = Math.max(cur.sellerReportedTotalCount, safeNonNegInt(params.sellerReportedTotalCount, 0));
   const blockedSummary = Array.isArray(params.blockedOrders) ? summarizeBlockedTuples(params.blockedOrders) : cur.lastBlockedTuples;
 
@@ -301,6 +317,8 @@ export async function recordTikTokOrderBatchProgress(
   let backfillComplete = cur.backfillComplete;
   let lastHeadSyncAt = cur.lastHeadSyncAt;
   let lastBackfillSyncAt = cur.lastBackfillSyncAt;
+  let d1OrdersCount = cur.d1OrdersCount ?? null;
+  let lastD1CountAt = cur.lastD1CountAt ?? 0;
 
   if (mode === 'BACKFILL') {
     lastBackfillSyncAt = now;
@@ -309,6 +327,13 @@ export async function recordTikTokOrderBatchProgress(
       !params.hasMore ||
       fetchedCount === 0 ||
       (sellerTotal > 0 && backfillOffset >= sellerTotal);
+    if (ingestedCount > 0 || d1OrdersCount === null || now - lastD1CountAt >= 15 * 60 * 1000) {
+      const refreshed = await queryD1TikTokOrdersCount(db, cleanShopId);
+      if (refreshed !== null) {
+        d1OrdersCount = refreshed;
+        lastD1CountAt = now;
+      }
+    }
   } else {
     lastHeadSyncAt = now;
     if (cur.backfillOffset === 0 && fetchedCount > 0) {
@@ -319,8 +344,15 @@ export async function recordTikTokOrderBatchProgress(
     if (reachedEndInHead) {
       backfillComplete = true;
     } else {
-      const d1Count = await queryD1TikTokOrdersCount(db, cleanShopId);
-      if (sellerTotal > 0 && d1Count !== null && d1Count + 10 < sellerTotal && backfillOffset < sellerTotal) {
+      const countStale = d1OrdersCount === null || lastD1CountAt <= 0 || now - lastD1CountAt >= 15 * 60 * 1000;
+      if (ingestedCount > 0 || countStale) {
+        const refreshed = await queryD1TikTokOrdersCount(db, cleanShopId);
+        if (refreshed !== null) {
+          d1OrdersCount = refreshed;
+          lastD1CountAt = now;
+        }
+      }
+      if (sellerTotal > 0 && d1OrdersCount !== null && d1OrdersCount + 10 < sellerTotal && backfillOffset < sellerTotal) {
         backfillComplete = false;
       }
     }
@@ -335,6 +367,8 @@ export async function recordTikTokOrderBatchProgress(
       sellerReportedTotalCount: sellerTotal,
       lastHeadSyncAt,
       lastBackfillSyncAt,
+      d1OrdersCount,
+      lastD1CountAt,
       lastBlockedTuples: blockedSummary,
       updatedAt: now,
     },
@@ -516,11 +550,18 @@ export async function getTikTokReconciliationSummary(
   now = Date.now()
 ): Promise<TikTokReconciliationSummary> {
   const cleanShopId = validateAndNormalizeShopId(shopId);
-  const [orderState, financeState, d1OrdersCount] = await Promise.all([
+  const [orderState, financeState] = await Promise.all([
     loadTikTokOrderSyncState(db, cleanShopId),
     loadTikTokFinanceReconcileState(db, cleanShopId, now),
-    queryD1TikTokOrdersCount(db, cleanShopId),
   ]);
+  const hasFreshCachedCount =
+    orderState.d1OrdersCount !== null &&
+    orderState.d1OrdersCount !== undefined &&
+    (orderState.lastD1CountAt ?? 0) > 0 &&
+    now - (orderState.lastD1CountAt ?? 0) < 15 * 60 * 1000;
+  const d1OrdersCount = hasFreshCachedCount
+    ? (orderState.d1OrdersCount ?? 0)
+    : await queryD1TikTokOrdersCount(db, cleanShopId);
 
   return {
     d1OrdersCount,

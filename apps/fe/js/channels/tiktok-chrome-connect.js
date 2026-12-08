@@ -692,9 +692,6 @@
             <button type="button" id="r35-btn-bridge-connect" class="r35-btn r35-btn-primary" data-busy="${isBusy ? 'true' : 'false'}" onclick="window.OmiHubTikTokBridge.connect()">
               ${primaryBtnText}
             </button>
-            <button type="button" id="r35-btn-bridge-sync-catalog" data-shop-id="${escapeHtml(state.shopId)}" class="r35-btn" onclick="(function(sid){ if(window.OmiHubShopCatalogSync&&window.OmiHubShopCatalogSync.syncShopCatalog){window.OmiHubShopCatalogSync.syncShopCatalog('tiktok',sid);}else if(window.OmiHubWarehouseInventory&&window.OmiHubWarehouseInventory.syncShopCatalog){window.OmiHubWarehouseInventory.syncShopCatalog('tiktok',sid);}else{window.OmiHubTikTokBridge.syncShopCatalog(sid);} })(this.getAttribute('data-shop-id'))">
-              Đồng bộ sản phẩm
-            </button>
             <button type="button" id="r35-btn-bridge-push-stock" data-shop-id="${escapeHtml(state.shopId)}" class="r35-btn" onclick="window.OmiHubTikTokBridge.pushStockRemote(this.getAttribute('data-shop-id'))">
               Đẩy tồn kho TikTok
             </button>

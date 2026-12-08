@@ -11,6 +11,7 @@ import type { ConnectorRegistry } from '../../core/connector-registry.ts';
 import {
   resolveQuotaStatus,
   resolveCronDeferral,
+  canExecuteWriteClass,
   type D1QuotaEnvLike,
   type D1QuotaLevel,
 } from '../../core/d1-quota-guard.ts';
@@ -163,7 +164,7 @@ export class CronReconcilerService {
   }): Promise<CronReconciliationReport> {
     const quotaStatus = await resolveQuotaStatus(params.quotaEnv ?? {});
     const cronDeferral = resolveCronDeferral(quotaStatus);
-    if (!quotaStatus.canExecute('standard') || cronDeferral.skipAll) {
+    if (!canExecuteWriteClass(quotaStatus, 'P1_OPERATIONAL_SYNC') || cronDeferral.skipAll) {
       const nowIso = new Date().toISOString();
       return {
         cronExpression: params.cronExpression ?? '*/10 * * * *',
@@ -178,6 +179,8 @@ export class CronReconcilerService {
         outcomes: [],
       };
     }
+    const allowBackgroundEnrichment =
+      canExecuteWriteClass(quotaStatus, 'P2_BACKGROUND_ENRICHMENT') && cronDeferral.deferred.length === 0;
     if (this.activeCyclePromise) {
       const existing = this.activeCyclePromise;
       if (Date.now() - existing.createdAt <= CronReconcilerService.SINGLE_FLIGHT_MAX_AGE_MS) {
@@ -197,7 +200,7 @@ export class CronReconcilerService {
       }
     }
 
-    const cycleTask = this.executeCycleInternal(params, cronDeferral);
+    const cycleTask = this.executeCycleInternal(params, cronDeferral, allowBackgroundEnrichment);
     const flightEntry = { promise: cycleTask, createdAt: Date.now() };
     flightEntry.promise.catch(() => {});
     this.activeCyclePromise = flightEntry;
@@ -224,7 +227,8 @@ export class CronReconcilerService {
       readonly timelineLimitPerShop?: number;
       readonly maxTimelinesPerCycle?: number;
     },
-    cronDeferral: ReturnType<typeof resolveCronDeferral>
+    cronDeferral: ReturnType<typeof resolveCronDeferral>,
+    allowBackgroundEnrichment = true
   ): Promise<CronReconciliationReport> {
     const startedAt = Date.now();
     const tokenManager = new TokenManagerService(params.masterEncryptionKey);
@@ -268,6 +272,7 @@ export class CronReconcilerService {
     let totalCatalogPagesFetched = 0;
     let totalCatalogVariantsChanged = 0;
     let catalogErrorCount = 0;
+    let financeAttemptedForCycle = false;
     let estimatedSubrequests = 0;
     let subrequestBudgetExhausted = false;
     let errorCount = 0;
@@ -363,27 +368,29 @@ export class CronReconcilerService {
                   } catch (qErr: any) {
                     if (String(qErr?.code || '') !== 'COMMAND_ALREADY_ACTIVE') throw qErr;
                   }
-                  const catCp = await this.skuMappingService
-                    .getCatalogCheckpoint(params.db, { channel: 'tiktok', shopId: shop.shop_id })
-                    .catch(() => null);
-                  const catStale =
-                    Boolean(catCp && (catCp.revision > 0 || catCp.updatedAt !== null)) &&
-                    (!catCp!.completed || !catCp!.updatedAt || Date.now() - catCp!.updatedAt >= catalogStaleMs);
-                  if (catStale) {
-                    try {
-                      await tiktokQueue.enqueueCommand(params.db, {
-                        shopId: shop.shop_id,
-                        type: 'SYNC_CATALOG',
-                        restart: Boolean(catCp!.completed),
-                        maxPages: 10,
-                        requestedBy: 'cron-reconciler',
-                        requestedFrom: 'cron-reconciler',
-                        now: Date.now(),
-                      });
-                    } catch (catErr: any) {
-                      if (String(catErr?.code || '') !== 'COMMAND_ALREADY_ACTIVE') {
-                        catalogErrorCount++;
-                        ttkCatalogSyncError = String(catErr?.message || catErr?.code || 'TIKTOK_CATALOG_ENQUEUE_FAILED').slice(0, 160);
+                  if (allowBackgroundEnrichment) {
+                    const catCp = await this.skuMappingService
+                      .getCatalogCheckpoint(params.db, { channel: 'tiktok', shopId: shop.shop_id })
+                      .catch(() => null);
+                    const catStale =
+                      Boolean(catCp && (catCp.revision > 0 || catCp.updatedAt !== null)) &&
+                      (!catCp!.completed || !catCp!.updatedAt || Date.now() - catCp!.updatedAt >= catalogStaleMs);
+                    if (catStale) {
+                      try {
+                        await tiktokQueue.enqueueCommand(params.db, {
+                          shopId: shop.shop_id,
+                          type: 'SYNC_CATALOG',
+                          restart: Boolean(catCp!.completed),
+                          maxPages: 10,
+                          requestedBy: 'cron-reconciler',
+                          requestedFrom: 'cron-reconciler',
+                          now: Date.now(),
+                        });
+                      } catch (catErr: any) {
+                        if (String(catErr?.code || '') !== 'COMMAND_ALREADY_ACTIVE') {
+                          catalogErrorCount++;
+                          ttkCatalogSyncError = String(catErr?.message || catErr?.code || 'TIKTOK_CATALOG_ENQUEUE_FAILED').slice(0, 160);
+                        }
                       }
                     }
                   }
@@ -391,13 +398,15 @@ export class CronReconcilerService {
               } catch {
                 // Non-fatal: bridge table or queue absent in minimal unit fixtures
               }
-              try {
-                await this.returnsService.syncReturnsFromExistingData(params.db, {
-                  shopId: shop.shop_id,
-                  nowMs: Date.now(),
-                });
-              } catch {
-                // Non-fatal in minimal unit fixtures
+              if (allowBackgroundEnrichment) {
+                try {
+                  await this.returnsService.syncReturnsFromExistingData(params.db, {
+                    shopId: shop.shop_id,
+                    nowMs: Date.now(),
+                  });
+                } catch {
+                  // Non-fatal in minimal unit fixtures
+                }
               }
             }
             outcomes.push({
@@ -690,6 +699,7 @@ export class CronReconcilerService {
         const remainingTimelineBudget = maxTimelinesPerCycle - totalTimelinesRefreshed;
         if (
           !subrequestBudgetExhausted &&
+          allowBackgroundEnrichment &&
           !cronDeferral.skipAll &&
           cronDeferral.deferred.length === 0 &&
           params.orderLogisticsTimelineService &&
@@ -856,6 +866,7 @@ export class CronReconcilerService {
         }
 
         if (
+          allowBackgroundEnrichment &&
           !cronDeferral.skipAll &&
           cronDeferral.deferred.length === 0 &&
           shop.sync_orders === 1 &&
@@ -876,12 +887,14 @@ export class CronReconcilerService {
         let financeEstimatesForShop = 0;
         const financeChannel = (shop.channel || '').toLowerCase();
         if (
+          allowBackgroundEnrichment &&
           !subrequestBudgetExhausted &&
           estimatedSubrequests < MAX_CRON_ESTIMATED_SUBREQUESTS - 6 &&
           params.financeSyncService &&
           (financeChannel === 'shopee' || financeChannel === 'lazada') &&
           (shop.environment || 'live').toLowerCase() !== 'test'
         ) {
+          financeAttemptedForCycle = true;
           try {
             const finLimit = financeChannel === 'lazada' ? 8 : 6;
             const finCreds = params.credentialsService ?? new ShopCredentialsService(params.masterEncryptionKey);
@@ -912,6 +925,7 @@ export class CronReconcilerService {
         let catalogVariantsChangedForShop = 0;
         let catalogSyncErrorForShop: string | undefined;
         if (
+          allowBackgroundEnrichment &&
           !cronDeferral.skipAll &&
           cronDeferral.deferred.length === 0 &&
           !subrequestBudgetExhausted &&
@@ -946,7 +960,7 @@ export class CronReconcilerService {
                     totalCatalogPagesFetched++;
                     catalogVariantsChangedForShop += saved.changedCount;
                     totalCatalogVariantsChanged += saved.changedCount;
-                    if (catPage.products.length > 0) {
+                    if (catPage.products.length > 0 && !saved.replayed) {
                       try {
                         await this.skuMappingService.autoActivateCatalogPageMappings(
                           params.db,
@@ -1047,20 +1061,22 @@ export class CronReconcilerService {
     const finishedAt = Date.now();
     const cronExpr = params.cronExpression || '*/10 * * * *';
 
-    try {
-      await params.db
-        .prepare(
-          `INSERT INTO system_auth_settings (key, value, updated_at)
-           VALUES ('cron_shop_rotation_idx', ?, ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
-        )
-        .bind(String((rotationIdx + 1) % 1_000_000), finishedAt)
-        .run();
-    } catch {
-      // Minimal mock DBs in unit tests may omit system_auth_settings
+    if (activeShops.length > 1) {
+      try {
+        await params.db
+          .prepare(
+            `INSERT INTO system_auth_settings (key, value, updated_at)
+             VALUES ('cron_shop_rotation_idx', ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+          )
+          .bind(String((rotationIdx + 1) % 1_000_000), finishedAt)
+          .run();
+      } catch {
+        // Minimal mock DBs in unit tests may omit system_auth_settings
+      }
     }
 
-    if (params.financeSyncService) {
+    if (financeAttemptedForCycle) {
       try {
         await params.db
           .prepare(

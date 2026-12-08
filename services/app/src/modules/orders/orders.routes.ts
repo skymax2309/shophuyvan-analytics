@@ -1041,7 +1041,7 @@ export function registerOrderRoutes(
         sort,
         limit: Number(c.req.query('limit') || 50) || 50,
         offset: Number(c.req.query('offset') || 0) || 0,
-        autoBackfill: true,
+        autoBackfill: false,
         bucket: validatedEnv.BUCKET,
       });
       return c.json(createSuccessResponse(data));

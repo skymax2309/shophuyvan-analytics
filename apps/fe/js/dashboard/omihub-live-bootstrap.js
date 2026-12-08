@@ -815,6 +815,9 @@
       var ttBtn = ch === 'tiktok' && canonicalId
         ? '<button type="button" class="btn btn-primary" data-tiktok-login-shop="' + escapeHtml(canonicalId) + '" onclick="window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.openShopLogin(this.getAttribute(\'data-tiktok-login-shop\') || \'\')">Đăng nhập TikTok</button>'
         : '';
+      var mobCatBtn = canonicalId
+        ? '<button type="button" class="btn btn-outline btn-api-catalog-sync" data-catalog-channel="' + escapeHtml(ch) + '" data-catalog-shopid="' + escapeHtml(canonicalId) + '" onclick="(window.OmiHubShopCatalogSync || window.OmiHubWarehouseInventory) && (window.OmiHubShopCatalogSync || window.OmiHubWarehouseInventory).syncShopCatalog(this.getAttribute(\'data-catalog-channel\') || \'\', this.getAttribute(\'data-catalog-shopid\') || \'\')">Đồng bộ sản phẩm</button>'
+        : '';
       return '<div class="shv-mob-card shv-shop-mob-card" data-shopid="' + safeIdAttr + '" data-shoptype="' + escapeHtml(ch) + '" data-region="' + (s.region === 'VN' ? 'domestic' : 'intl') + '">' +
         '<div class="shv-mob-card-head">' +
           '<div><div class="shv-mob-card-title">' + safeNameAttr + '</div><div class="shv-mob-card-sub">' + escapeHtml(chLabel) + ' · ID: ' + escapeHtml(canonicalId || '-') + '</div></div>' +
@@ -823,9 +826,11 @@
         '<div class="shv-mob-card-meta">' +
           '<div><span class="shv-mob-meta-label">Khu vực</span><span class="shv-mob-meta-val">' + (s.region === 'VN' ? 'Việt Nam' : escapeHtml(s.country || s.region || 'Quốc tế')) + '</span></div>' +
           '<div><span class="shv-mob-meta-label">Hạn kết nối</span><span class="shv-mob-meta-val" data-tt-mob-expiry="' + escapeHtml(canonicalId) + '">' + escapeHtml(s.expireDate || (ch === 'tiktok' ? 'Phiên Chrome' : 'Chưa có')) + '</span></div>' +
+          '<div style="grid-column:1/-1;"><span class="shv-mob-meta-label">Danh mục</span><span class="shv-shop-catalog-status-slot" data-catalog-status-channel="' + escapeHtml(ch) + '" data-catalog-status-shopid="' + escapeHtml(canonicalId) + '" style="font-size:11px;color:#475569;"></span></div>' +
         '</div>' +
         '<div class="shv-mob-card-actions">' +
           ttBtn +
+          mobCatBtn +
           '<button type="button" class="btn btn-outline" data-shop-id="' + safeIdAttr + '" onclick="openShopApiConfigModal(this.getAttribute(\'data-shop-id\') || \'\')">Cấu hình</button>' +
           '<button type="button" class="btn btn-secondary" data-shop-id="' + safeIdAttr + '" onclick="quickSyncShop(this.getAttribute(\'data-shop-id\') || \'\')">Đồng bộ</button>' +
           '<button type="button" class="btn btn-outline" style="color:#dc2626;border-color:#fecaca;" data-shop-id="' + safeIdAttr + '" data-shop-name="' + safeNameAttr + '" onclick="confirmDeleteShop(this.getAttribute(\'data-shop-id\') || \'\', this.getAttribute(\'data-shop-name\') || \'\')">Xóa</button>' +
@@ -1224,12 +1229,6 @@
     return Number.isFinite(n) ? n : fb;
   }
 
-  function catFmtTime(ts) {
-    var n = Number(ts);
-    if (!Number.isFinite(n) || n <= 0) return 'Chưa đồng bộ';
-    try { return new Date(n).toLocaleString('vi-VN'); } catch (_) { return 'Đã cập nhật'; }
-  }
-
   function sanitizeCatText(text, fallback) {
     var raw = String(text || '').trim();
     if (!raw) return fallback || 'Thao tác chưa hoàn tất — vui lòng thử lại.';
@@ -1270,27 +1269,16 @@
     return live.filter(isCatEligible);
   }
 
-  function formatCatBadge(prog, cp) {
-    var st = prog && prog.status ? prog.status : (cp && cp.completed ? 'COMPLETED' : (cp && cp.revision > 0 ? 'IN_PROGRESS' : 'IDLE'));
-    if (st === 'SYNCING') return '<span class="r35-badge r35-badge-pending">Đang đồng bộ</span>';
-    if (st === 'COMPLETED') return '<span class="r35-badge r35-badge-verified">Hoàn tất</span>';
-    if (st === 'IN_PROGRESS') return '<span class="r35-badge r35-badge-draft">Đang quét dở</span>';
-    if (st === 'REAUTH_REQUIRED') return '<span class="r35-badge r35-badge-missing">Cần đăng nhập lại</span>';
-    if (st === 'CONFIG_REQUIRED') return '<span class="r35-badge r35-badge-warn">Thiếu cấu hình</span>';
-    if (st === 'DEGRADED') return '<span class="r35-badge r35-badge-warn">Hạn chế</span>';
-    if (st === 'ERROR') return '<span class="r35-badge r35-badge-missing">Lỗi đồng bộ</span>';
-    return '<span class="r35-badge r35-badge-neutral">Chưa đồng bộ</span>';
-  }
-
   function renderShopCatalogBadges() {
     if (typeof document.querySelectorAll !== 'function') return;
+    var cs = catalogSyncState;
     document.querySelectorAll('.shv-shop-catalog-status-slot').forEach(function (slot) {
       var ch = String(slot.getAttribute('data-catalog-status-channel') || '').trim().toLowerCase();
       var sid = String(slot.getAttribute('data-catalog-status-shopid') || '').trim();
       if (!ch || !sid) return;
       var k = catKey(ch, sid);
-      var prog = catalogSyncState.progress[k] || null;
-      var cp = catalogSyncState.checkpoints[k] || null;
+      var prog = cs.progress[k] || null;
+      var cp = cs.checkpoints[k] || null;
       if (!prog && !cp) {
         slot.innerHTML = '<span class="r35-muted">Danh mục: chưa kiểm tra</span>';
         return;
@@ -1303,12 +1291,24 @@
             ? 'Thiếu cấu hình cầu nối'
             : prog && prog.status === 'DEGRADED'
               ? 'Trạng thái hạn chế'
-              : cp && cp.completed
-                ? 'Đã đồng bộ danh mục'
-                : cp && cp.revision > 0
-                  ? 'Đang đồng bộ danh mục'
-                  : 'Chưa đồng bộ';
-      slot.innerHTML = '<span style="color:' + (prog && (prog.reauthRequired || prog.status === 'ERROR') ? '#b91c1c' : '#475569') + ';">' + escapeHtml(syncText) + '</span>';
+              : prog && prog.status === 'COMPLETED'
+                ? 'Đã đồng bộ (' + prog.variants + ' SP)'
+                : cp && cp.completed
+                  ? 'Đã đồng bộ danh mục'
+                  : cp && cp.revision > 0
+                    ? 'Đang đồng bộ danh mục'
+                    : 'Chưa đồng bộ';
+      slot.innerHTML = '<span style="color:' + (prog && (prog.reauthRequired || prog.configRequired || prog.status === 'ERROR') ? '#b91c1c' : '#475569') + ';">' + escapeHtml(syncText) + '</span>';
+    });
+    document.querySelectorAll('.btn-api-catalog-sync').forEach(function (btn) {
+      var ch = String(btn.getAttribute('data-catalog-channel') || '').trim().toLowerCase();
+      var sid = String(btn.getAttribute('data-catalog-shopid') || '').trim();
+      if (!ch || !sid) return;
+      var k = catKey(ch, sid);
+      var prog = cs.progress[k] || null;
+      var isBusy = Boolean((prog && prog.status === 'SYNCING') || cs.batchRunning);
+      btn.disabled = isBusy;
+      btn.textContent = prog && prog.status === 'SYNCING' ? 'Đang đồng bộ...' : 'Đồng bộ sản phẩm';
     });
   }
 
@@ -1330,65 +1330,56 @@
 
     var cs = catalogSyncState;
     var eligible = getCatalogShops();
-    var selectedCount = 0;
-    eligible.forEach(function (s) {
-      if (cs.selectedKeys.has(catKey(s.channel, s.shop_id || s.shopId))) selectedCount += 1;
-    });
 
-    var rowsHtml = eligible.length
-      ? eligible.map(function (s) {
-          var ch = String(s.channel || '').trim().toLowerCase();
-          var sid = String(s.shop_id || s.shopId || '').trim();
-          var k = catKey(ch, sid);
-          var cp = cs.checkpoints[k] || null;
-          var prog = cs.progress[k] || null;
-          var isBusy = Boolean((prog && prog.status === 'SYNCING') || cs.batchRunning);
-          var lastTs = (prog && prog.lastSyncAt) || (cp && cp.updatedAt) || null;
-          var checked = cs.selectedKeys.has(k);
-          var reauthAlert = prog && prog.reauthRequired
-            ? '<div class="r35-reauth-alert" data-reauth-shop="' + escapeHtml(sid) + '">' + escapeHtml(prog.message || 'Phiên đăng nhập gian hàng đã hết hạn. Vui lòng đăng nhập lại trên Seller Center hoặc ủy quyền lại.') + '</div>'
-            : prog && (prog.configRequired || prog.status === 'DEGRADED' || prog.status === 'ERROR')
-              ? '<div class="r35-msg-warn">' + escapeHtml(prog.message || 'Đồng bộ danh mục chưa hoàn tất.') + '</div>'
-              : prog && prog.message && prog.status === 'COMPLETED'
-                ? '<div class="r35-msg-ok">' + escapeHtml(prog.message) + '</div>'
-                : '';
-
-          return '<div class="r35-catalog-sync-row" data-sync-channel="' + escapeHtml(ch) + '" data-sync-shopid="' + escapeHtml(sid) + '">'
-            + '<div class="r35-flex-wrap" style="flex:1;min-width:210px;">'
-            + '<input type="checkbox" class="shv-catalog-sync-select" data-shop-key="' + escapeHtml(k) + '" ' + (checked ? 'checked' : '') + ' ' + (cs.batchRunning ? 'disabled' : '') + ' onchange="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.toggleShopSelect(this.getAttribute(\'data-shop-key\'), this.checked)" />'
-            + '<div style="min-width:0;flex:1;">'
-            + '<div class="r35-flex-wrap"><strong>' + escapeHtml(s.shop_name || s.name || sid) + '</strong>'
-            + '<span class="r35-badge r35-badge-neutral">' + escapeHtml(ch.toUpperCase()) + '</span>'
-            + formatCatBadge(prog, cp) + '</div>'
-            + '<div class="r35-catalog-metrics">'
-            + '<span>Mốc tiến độ: <strong>#' + (cp ? cp.revision : 0) + '</strong></span>'
-            + '<span>Trang: <strong>' + (prog ? prog.pages : 0) + '</strong></span>'
-            + '<span>Biến thể: <strong>' + (prog ? prog.variants : 0) + '</strong></span>'
-            + '<span>Cập nhật: <strong>' + (prog ? prog.changed : 0) + '</strong></span>'
-            + '<span>Bỏ qua: <strong>' + (prog ? prog.skipped : 0) + '</strong></span>'
-            + '<span>Lần cuối: <strong>' + escapeHtml(catFmtTime(lastTs)) + '</strong></span>'
-            + '</div>' + reauthAlert + '</div></div>'
-            + '<div><button type="button" class="r35-btn r35-btn-sm r35-btn-primary shv-btn-sync-catalog-single" data-channel="' + escapeHtml(ch) + '" data-shopid="' + escapeHtml(sid) + '" ' + (isBusy ? 'disabled' : '') + ' onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.syncShopCatalog(this.getAttribute(\'data-channel\'), this.getAttribute(\'data-shopid\'))">' + (prog && prog.status === 'SYNCING' ? 'Đang đồng bộ...' : 'Đồng bộ sản phẩm') + '</button></div>'
-            + '</div>';
-        }).join('')
-      : '<div class="r35-sub" style="padding:8px 0;">Chưa có gian hàng Shopee / Lazada / TikTok đủ điều kiện đồng bộ danh mục.</div>';
+    // Render alerts/results compactly without duplicating the main shop table rows or per-shop buttons.
+    var alertRowsHtml = eligible.map(function (s) {
+      var ch = String(s.channel || '').trim().toLowerCase();
+      var sid = String(s.shop_id || s.shopId || '').trim();
+      var label = String(s.shop_name || s.name || sid);
+      var k = catKey(ch, sid);
+      var prog = cs.progress[k] || null;
+      if (!prog) return '';
+      if (prog.reauthRequired) {
+        return '<div class="r35-reauth-alert" data-reauth-shop="' + escapeHtml(sid) + '">'
+          + '<strong>' + escapeHtml(label) + ':</strong> '
+          + escapeHtml(prog.message || 'Phiên đăng nhập gian hàng đã hết hạn. Vui lòng đăng nhập lại trên Seller Center hoặc ủy quyền OAuth lại.')
+          + '</div>';
+      }
+      if (prog.configRequired || prog.status === 'CONFIG_REQUIRED') {
+        return '<div class="r35-msg-warn" data-config-shop="' + escapeHtml(sid) + '">'
+          + '<strong>' + escapeHtml(label) + ' (Thiếu cấu hình):</strong> '
+          + escapeHtml(prog.message || 'Thiếu cấu hình cầu nối đồng bộ danh mục.')
+          + '</div>';
+      }
+      if (prog.status === 'DEGRADED' || prog.status === 'ERROR') {
+        return '<div class="r35-msg-warn">'
+          + '<strong>' + escapeHtml(label) + ':</strong> '
+          + escapeHtml(prog.message || 'Đồng bộ danh mục chưa hoàn tất.')
+          + '</div>';
+      }
+      if (prog.message && prog.status === 'COMPLETED' && !cs.batchSummary) {
+        return '<div class="r35-msg-ok">'
+          + '<strong>' + escapeHtml(label) + ':</strong> '
+          + escapeHtml(prog.message)
+          + '</div>';
+      }
+      return '';
+    }).filter(Boolean).join('');
 
     var batchBox = cs.batchSummary
       ? '<div id="shv-catalog-batch-summary" class="' + (cs.batchSummary.failedShops > 0 ? 'r35-banner-warn' : 'r35-banner-ok') + '">Tiến độ lô: <strong>' + cs.batchSummary.doneShops + '/' + cs.batchSummary.totalShops + '</strong> gian hàng · Trang: <strong>' + cs.batchSummary.pages + '</strong> · Biến thể: <strong>' + cs.batchSummary.variants + '</strong> · Cập nhật: <strong>' + cs.batchSummary.changed + '</strong> · Bỏ qua: <strong>' + cs.batchSummary.skipped + '</strong>' + (cs.batchSummary.failedShops > 0 ? ' · Lỗi/Cần kiểm tra: <strong>' + cs.batchSummary.failedShops + '</strong>' : '') + '</div>'
       : '';
 
     host.innerHTML = '<div class="r35-catalog-sync-bar">'
-      + '<div><div style="font-weight:700;font-size:14px;color:#0f172a;">Đồng bộ danh mục sản phẩm về OmiHub</div>'
-      + '<div class="r35-sub" style="margin-top:2px;">Shopee/Lazada đồng bộ từng trang theo mốc tiến độ · TikTok Shop đọc qua phiên Seller Center đã đăng nhập.</div></div>'
+      + '<div><div style="font-weight:700;font-size:14px;color:#0f172a;">Đồng bộ danh mục sản phẩm (dùng nút "Đồng bộ sản phẩm" tại bảng chính)</div>'
+      + '<div class="r35-sub" style="margin-top:2px;">Bấm trực tiếp "Đồng bộ sản phẩm" trên từng dòng gian hàng hoặc chạy hàng loạt cho ' + eligible.length + ' gian hàng đủ điều kiện.</div></div>'
       + '<div class="r35-flex-wrap">'
       + '<button type="button" id="shv-btn-catalog-check-cp" class="r35-btn r35-btn-sm" ' + (cs.loadingCheckpoints || cs.batchRunning ? 'disabled' : '') + ' onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.loadCheckpoints()">Tải tiến độ</button>'
-      + '<button type="button" id="shv-btn-catalog-select-all" class="r35-btn r35-btn-sm" ' + (cs.batchRunning || eligible.length === 0 ? 'disabled' : '') + ' onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.toggleSelectAll()">' + (selectedCount === eligible.length && eligible.length > 0 ? 'Bỏ chọn tất cả' : 'Chọn tất cả (' + eligible.length + ')') + '</button>'
-      + '<button type="button" id="shv-btn-catalog-sync-selected" class="r35-btn r35-btn-sm" ' + (cs.batchRunning || selectedCount === 0 ? 'disabled' : '') + ' onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.syncSelectedShopsCatalog()">Đồng bộ shop đã chọn (' + selectedCount + ')</button>'
-      + '<button type="button" id="shv-btn-catalog-sync-all" class="r35-btn r35-btn-sm r35-btn-primary" ' + (cs.batchRunning || eligible.length === 0 ? 'disabled' : '') + ' onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.syncAllEligibleShopsCatalog()">' + (cs.batchRunning ? 'Đang đồng bộ hàng loạt...' : 'Đồng bộ tất cả shop đủ điều kiện') + '</button>'
+      + '<button type="button" id="shv-btn-catalog-sync-all" class="r35-btn r35-btn-sm r35-btn-primary" ' + (cs.batchRunning || eligible.length === 0 ? 'disabled' : '') + ' onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.syncAllEligibleShopsCatalog()">' + (cs.batchRunning ? 'Đang đồng bộ hàng loạt...' : 'Đồng bộ tất cả shop đủ điều kiện (' + eligible.length + ')') + '</button>'
       + '</div></div>'
       + (cs.globalError ? '<div id="shv-catalog-sync-global-error" class="r35-banner-err">' + escapeHtml(cs.globalError) + '</div>' : '')
       + batchBox
-      + '<div id="shv-catalog-sync-shop-list" style="margin-top:8px;">' + rowsHtml + '</div>';
+      + (alertRowsHtml ? '<div id="shv-catalog-sync-alerts" style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">' + alertRowsHtml + '</div>' : '');
 
     renderShopCatalogBadges();
   }
@@ -2107,9 +2098,9 @@
       }
       if (!notifState.pollTimer && typeof window.setInterval === 'function') {
         notifState.pollTimer = window.setInterval(function () {
-          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+          if (typeof document !== 'undefined' && (document.hidden || document.visibilityState === 'hidden')) return;
           fetchOrderNotifications(Boolean(notifState.hasCompletedInitialFetch));
-        }, 30000);
+        }, 60000);
         if (notifState.pollTimer && typeof notifState.pollTimer.unref === 'function') {
           notifState.pollTimer.unref();
         }

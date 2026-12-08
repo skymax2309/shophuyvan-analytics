@@ -85,15 +85,16 @@ import {
   recordTikTokOrderBatchProgress,
   selectMissingTikTokFinanceOrderSns,
 } from './tiktok-reconciliation.service.ts';
-import { resolveQuotaStatus, type D1QuotaStatus } from '../../../core/d1-quota-guard.ts';
+import {
+  resolveQuotaStatus,
+  canExecuteWriteClass,
+  D1_WRITE_BUDGET_POLICY,
+  type D1QuotaStatus,
+} from '../../../core/d1-quota-guard.ts';
 import { ShippingLabelService, isValidPdfBytes } from '../../orders/shipping-label.service.ts';
 
 function isD1QuotaSafeForBackgroundSync(quotaStatus: D1QuotaStatus): boolean {
-  if (!quotaStatus.canExecute('standard')) return false;
-  if (quotaStatus.level === 'NORMAL') {
-    return quotaStatus.maxPercent === null || quotaStatus.maxPercent < 60;
-  }
-  return quotaStatus.level === 'UNKNOWN' && quotaStatus.provenance === 'UNKNOWN';
+  return canExecuteWriteClass(quotaStatus, 'P2_BACKGROUND_ENRICHMENT');
 }
 
 // ---------------------------------------------------------------------------
@@ -1710,7 +1711,7 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
         operationId:'catalog-page:'+String(checkpoint.revision+1),expectedRevision:checkpoint.revision,cursor:checkpoint.nextCursor,
       });
       let autoActivated: Awaited<ReturnType<typeof catalogService.autoActivateCatalogPageMappings>> | null = null;
-      if (page.products.length > 0) {
+      if (page.products.length > 0 && !saved.replayed) {
         try {
           autoActivated = await catalogService.autoActivateCatalogPageMappings(
             db,
@@ -2016,10 +2017,13 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
   });
 
   const remoteQueue = new TikTokRemoteQueueService();
-  const AUTO_FINANCE_COOLDOWN_MS = 15 * 60 * 1000;
-  const AUTO_FINANCE_TARGETED_COOLDOWN_MS = 3 * 60 * 1000;
-  const AUTO_ORDERS_COOLDOWN_MS = 5 * 60 * 1000;
-  const AUTO_BACKFILL_COOLDOWN_MS = 2 * 60 * 1000;
+  const AUTO_FINANCE_COOLDOWN_MS = D1_WRITE_BUDGET_POLICY.TIKTOK_AUTO_FINANCE_HEAD_COOLDOWN_MS;
+  const AUTO_FINANCE_TARGETED_COOLDOWN_MS = D1_WRITE_BUDGET_POLICY.TIKTOK_AUTO_FINANCE_TARGETED_COOLDOWN_MS;
+  const AUTO_ORDERS_COOLDOWN_MS = D1_WRITE_BUDGET_POLICY.TIKTOK_AUTO_ORDERS_COOLDOWN_MS;
+  const AUTO_BACKFILL_COOLDOWN_MS = D1_WRITE_BUDGET_POLICY.TIKTOK_AUTO_BACKFILL_COOLDOWN_MS;
+  const POLL_NONCE_TTL_MS = 10 * 60 * 1000;
+  const MAX_POLL_NONCES = 5000;
+  const pollNonceCache = new Map<string, number>();
   const lastAutoFinanceCheckByShop = new Map<string, number>();
   const lastAutoOrdersCheckByShop = new Map<string, number>();
 
@@ -2027,7 +2031,8 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
     c: any,
     maximumBytes: number,
     noncePrefix: string,
-    nonceAction: string
+    nonceAction: string,
+    authOpts?: { readonly replayMode?: 'db' | 'memory' }
   ): Promise<{ ok: true; body: Record<string, any>; now: number } | { ok: false; response: Response }> {
     const reject = (code: string, message: string, status: 400 | 401 | 403 | 404 | 409 | 413 | 503) =>
       c.json(createErrorResponse(code, message), status);
@@ -2124,23 +2129,44 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
         response: reject('FORBIDDEN', `Shop '${shopId}' is channel '${shopRow.channel}', not 'tiktok'.`, 403),
       };
     }
-    const nonceInsert = await c.env.DB.prepare(
-      `INSERT OR IGNORE INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      noncePrefix + nonce,
-      'tiktok_catalog_collector',
-      nonceAction,
-      'BRIDGE',
-      shopId,
-      'Authenticated collector command request',
-      Math.floor(now / 1000)
-    ).run();
-    if ((nonceInsert as any)?.meta?.changes !== 1) {
-      return {
-        ok: false,
-        response: reject('CATALOG_COLLECTOR_REPLAY', 'Collector nonce was already used or could not be confirmed.', 401),
-      };
+    const nonceKey = `${noncePrefix}${nonce}`;
+    if (authOpts?.replayMode === 'memory') {
+      if (pollNonceCache.size >= MAX_POLL_NONCES) {
+        for (const [k, exp] of pollNonceCache.entries()) {
+          if (exp <= now || pollNonceCache.size >= MAX_POLL_NONCES) {
+            pollNonceCache.delete(k);
+          } else {
+            break;
+          }
+        }
+      }
+      const existingExp = pollNonceCache.get(nonceKey);
+      if (existingExp !== undefined && existingExp > now) {
+        return {
+          ok: false,
+          response: reject('CATALOG_COLLECTOR_REPLAY', 'Collector nonce was already used or could not be confirmed.', 401),
+        };
+      }
+      pollNonceCache.set(nonceKey, now + POLL_NONCE_TTL_MS);
+    } else {
+      const nonceInsert = await c.env.DB.prepare(
+        `INSERT OR IGNORE INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        nonceKey,
+        'tiktok_catalog_collector',
+        nonceAction,
+        'BRIDGE',
+        shopId,
+        'Authenticated collector command request',
+        Math.floor(now / 1000)
+      ).run();
+      if ((nonceInsert as any)?.meta?.changes !== 1) {
+        return {
+          ok: false,
+          response: reject('CATALOG_COLLECTOR_REPLAY', 'Collector nonce was already used or could not be confirmed.', 401),
+        };
+      }
     }
     return { ok: true, body: { ...stripped, shopId }, now };
   }
@@ -2201,7 +2227,9 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
   routes.post('/commands/poll', async (c) => {
     c.header('Cache-Control', 'no-store');
     try {
-      const auth = await authenticateCatalogCollectorJson(c, 128 * 1024, 'tts_cmd_nonce_', 'TIKTOK_COMMAND_POLL');
+      const auth = await authenticateCatalogCollectorJson(c, 128 * 1024, 'tts_cmd_nonce_', 'TIKTOK_COMMAND_POLL', {
+        replayMode: 'memory',
+      });
       if (!auth.ok) return auth.response;
 
       const { body, now } = auth;
@@ -2274,7 +2302,7 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
 
         if (headDue) {
           const quotaStatus = await getQuota();
-          if (quotaStatus.canExecute('standard')) {
+          if (canExecuteWriteClass(quotaStatus, 'P1_OPERATIONAL_SYNC')) {
             const autoOrdKey = `tiktok_auto_orders_last::${cleanShopId}`;
             let lastDbOrdAt = 0;
             try {
@@ -2337,8 +2365,8 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
                   requestedBy: 'system_auto_orders_backfill',
                   requestedFrom: 'auto_poller',
                   startOffset: Math.max(0, orderSyncState.backfillOffset),
-                  maxPages: 2,
-                  limit: 100,
+                  maxPages: D1_WRITE_BUDGET_POLICY.TIKTOK_AUTO_BACKFILL_MAX_PAGES,
+                  limit: D1_WRITE_BUDGET_POLICY.TIKTOK_AUTO_BACKFILL_LIMIT,
                   now,
                 });
                 command = await remoteQueue.claimNextCommand(db, cleanShopId, hostLabel, now);
@@ -2354,10 +2382,8 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
         const lastMemAt = lastAutoFinanceCheckByShop.get(cleanShopId) ?? 0;
         if (now - lastMemAt >= AUTO_FINANCE_TARGETED_COOLDOWN_MS) {
           const quotaStatus = await resolveQuotaStatus(c.env ?? {});
-          if (quotaStatus.canExecute('standard')) {
-            const missingSelection = isD1QuotaSafeForBackgroundSync(quotaStatus)
-              ? await selectMissingTikTokFinanceOrderSns(db, cleanShopId, { limit: 15, now }).catch(() => null)
-              : null;
+          if (canExecuteWriteClass(quotaStatus, 'P2_BACKGROUND_ENRICHMENT')) {
+            const missingSelection = await selectMissingTikTokFinanceOrderSns(db, cleanShopId, { limit: 15, now }).catch(() => null);
             const targetOrderSns = missingSelection?.targetOrderSns ?? [];
             const isTargeted = targetOrderSns.length > 0;
             const finCooldownMs = isTargeted ? AUTO_FINANCE_TARGETED_COOLDOWN_MS : AUTO_FINANCE_COOLDOWN_MS;
@@ -2737,6 +2763,7 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
         mode: batchMode,
         startOffset: batchStartOffset,
         fetchedCount: rawPage.orders.length,
+        ingestedCount: Number((ingestResult as any)?.ingested ?? 0),
         hasMore: Boolean(rawPage.hasMore),
         sellerReportedTotalCount: Number(rawPage.totalCount ?? 0),
         blockedOrders: mapped.blockedOrders,

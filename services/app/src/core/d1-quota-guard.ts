@@ -47,6 +47,50 @@ export const NONESSENTIAL_CRON_GROUPS = [
 
 export type D1QuotaLevel = 'NORMAL' | 'WARNING' | 'THROTTLE' | 'SHED' | 'EXCEEDED' | 'UNKNOWN';
 export type D1RequestPriority = 'essential' | 'standard' | 'non_critical';
+export type D1WriteBudgetClass =
+  | 'P0_NEW_ORDER_CORE'
+  | 'P0_PACKING_LABELS'
+  | 'P0_INBOUND_RETURNS'
+  | 'P0_ACTUAL_STOCK'
+  | 'P1_OPERATIONAL_SYNC'
+  | 'P2_BACKGROUND_ENRICHMENT';
+
+export const D1_WRITE_BUDGET_POLICY = {
+  P2_MAX_PERCENT_THRESHOLD: 60,
+  TIKTOK_AUTO_ORDERS_COOLDOWN_MS: 5 * 60 * 1000,
+  TIKTOK_AUTO_BACKFILL_COOLDOWN_MS: 10 * 60 * 1000,
+  TIKTOK_AUTO_BACKFILL_MAX_PAGES: 1,
+  TIKTOK_AUTO_BACKFILL_LIMIT: 40,
+  TIKTOK_AUTO_FINANCE_TARGETED_COOLDOWN_MS: 15 * 60 * 1000,
+  TIKTOK_AUTO_FINANCE_HEAD_COOLDOWN_MS: 15 * 60 * 1000,
+} as const;
+
+export function canExecuteWriteClass(
+  quotaStatus: Pick<D1QuotaStatus, 'level' | 'maxPercent' | 'provenance' | 'canExecute'> | null | undefined,
+  writeClass: D1WriteBudgetClass
+): boolean {
+  if (!quotaStatus || quotaStatus.level === 'EXCEEDED') return false;
+  if (
+    writeClass === 'P0_NEW_ORDER_CORE' ||
+    writeClass === 'P0_PACKING_LABELS' ||
+    writeClass === 'P0_INBOUND_RETURNS' ||
+    writeClass === 'P0_ACTUAL_STOCK'
+  ) {
+    return quotaStatus.canExecute('essential');
+  }
+  if (writeClass === 'P1_OPERATIONAL_SYNC') {
+    return (
+      quotaStatus.level === 'NORMAL' ||
+      quotaStatus.level === 'WARNING' ||
+      (quotaStatus.level === 'UNKNOWN' && quotaStatus.provenance !== 'BLOCKED')
+    );
+  }
+  if (!quotaStatus.canExecute('standard')) return false;
+  if (quotaStatus.level === 'NORMAL') {
+    return quotaStatus.maxPercent === null || quotaStatus.maxPercent < D1_WRITE_BUDGET_POLICY.P2_MAX_PERCENT_THRESHOLD;
+  }
+  return quotaStatus.level === 'UNKNOWN' && quotaStatus.provenance === 'UNKNOWN';
+}
 
 export interface D1QuotaContractBucketLike {
   get(key: string): Promise<{ json<T = unknown>(): Promise<T> } | null>;
@@ -220,8 +264,22 @@ export function getRequestPriority(pathname = '', method = 'GET', headers: unkno
     /^\/channels\/[^/]+\/callback$/.test(path) ||
     /^\/api\/v1\/orders\/[^/]+\/label$/.test(path) ||
     path === '/api/v1/orders/arrange-shipment' ||
+    path === '/api/v1/orders/print-labels' ||
+    path === '/api/v1/orders/batch-pack' ||
     path === '/api/v1/pos/checkout' ||
     path.startsWith('/api/v1/packing') ||
+    path === '/api/internal/tiktok-bridge/orders-batch' ||
+    path === '/api/internal/tiktok-bridge/labels-batch' ||
+    path === '/api/internal/tiktok-bridge/returns-batch' ||
+    path === '/api/v1/returns/batch-confirm-receipt' ||
+    /^\/api\/v1\/returns\/[^/]+\/(confirm-receipt|restock)$/.test(path) ||
+    path === '/api/v1/inventory/products/quick-update' ||
+    path === '/api/v1/inventory/bulk-adjust/apply' ||
+    path === '/api/v1/inventory/bulk-update/apply' ||
+    path === '/api/v1/inventory/pool-transfers' ||
+    path === '/api/v1/inventory/marketplace-stock/apply' ||
+    path.startsWith('/api/v1/inventory/po/') ||
+    path.startsWith('/api/v1/inventory/import-orders') ||
     /^\/api\/v1\/shops\/[^/]+\/refresh-token$/.test(path)
   ) {
     return 'essential';

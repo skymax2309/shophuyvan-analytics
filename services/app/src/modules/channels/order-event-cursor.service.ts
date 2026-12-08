@@ -19,7 +19,14 @@ export type EventDecisionKind =
   | 'ACK_MISSING_TS_SKIPPED'
   | 'ACK_SKIPPED_REGRESSION';
 
-export type OrderEventIngestSource = 'external_webhook' | 'cron_reconciler';
+export type OrderEventIngestSource =
+  | 'external_webhook'
+  | 'cron_reconciler'
+  | 'tiktok_seller_bridge'
+  | 'tiktok_seller_center_bridge'
+  | 'manual_sync'
+  | 'shopee_poller'
+  | 'lazada_poller';
 
 export type StatusTransitionClass =
   | 'INITIAL'
@@ -56,6 +63,7 @@ export interface EvaluateOrderEventInput {
   readonly incomingItemsCount?: number | null;
   readonly incomingItemImagesCount?: number | null;
   readonly upgradesItemImagesExplicit?: boolean;
+  readonly existingItemsDiffer?: boolean;
   readonly metadataPersistenceEnabled?: boolean;
   readonly skipIfUnchanged?: boolean;
   readonly ingestSource?: OrderEventIngestSource;
@@ -210,6 +218,7 @@ export function isOrderSnapshotUnchanged(
   normalizedStatus: string
 ): boolean {
   if (!params.existingOrderStatus) return false;
+  if (params.existingItemsDiffer === true) return false;
   if (params.existingItemsCount === 0 && (params.incomingItemsCount ?? 0) > 0) {
     return false;
   }
@@ -531,7 +540,7 @@ export class OrderEventCursorService {
           };
         }
         if (
-          ingestSource === 'cron_reconciler' &&
+          ingestSource !== 'external_webhook' &&
           params.skipIfUnchanged &&
           String(cursor.last_status || '').trim().toUpperCase() === normalizedStatus &&
           isOrderSnapshotUnchanged(params, normalizedStatus)
@@ -604,7 +613,12 @@ export class OrderEventCursorService {
 
     // 4. Preserve unchanged-payload quota optimization when status/total/tracking/carrier match existing order
     if (params.skipIfUnchanged && isOrderSnapshotUnchanged(params, normalizedStatus)) {
-      if (!cursor || payloadHash === cursor.last_event_hash || normalizedEventTs === null) {
+      if (
+        !cursor ||
+        payloadHash === cursor.last_event_hash ||
+        normalizedEventTs === null ||
+        String(cursor.last_status || '').trim().toUpperCase() === normalizedStatus
+      ) {
         return {
           decision: 'ACK_DUPLICATE',
           shouldApply: false,
@@ -766,8 +780,11 @@ export class OrderEventCursorService {
     const shopId = String(params.shopId).trim();
     const orderSn = String(params.orderSn).trim();
 
-    // Prevent duplicate event ledger spam on repeat cron cycles for identical skipped payload
-    if (params.evaluated.decision === 'ACK_MISSING_TS_SKIPPED') {
+    // Prevent duplicate event ledger spam on repeat cron/poll cycles for identical skipped payload
+    if (
+      params.evaluated.decision === 'ACK_MISSING_TS_SKIPPED' ||
+      params.evaluated.decision === 'ACK_SKIPPED_STALE'
+    ) {
       try {
         const lastRow = await db
           .prepare(
@@ -779,7 +796,7 @@ export class OrderEventCursorService {
           .first<{ outcome: string; payload_hash: string }>();
         if (
           lastRow &&
-          lastRow.outcome === 'ACK_MISSING_TS_SKIPPED' &&
+          lastRow.outcome === params.evaluated.decision &&
           lastRow.payload_hash === params.evaluated.payloadHash
         ) {
           return;
