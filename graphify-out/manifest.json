@@ -336,9 +336,9 @@
     "semantic_hash": ""
   },
   "docs/features/repository-operations.md": {
-    "mtime": 1796999922.3304312,
-    "seen": 1797000790.553645,
-    "ast_hash": "1e6cc52bb943820c118c8d5bb1a3ef76",
+    "mtime": 1797007918.0657568,
+    "seen": 1797008063.4027796,
+    "ast_hash": "677467ff41254ddc6597fa9f280e1cd8",
     "semantic_hash": ""
   },
   "docs/features/ui-ux.md": {
@@ -1338,10 +1338,10 @@
     "semantic_hash": "102935b9378f5a5c1fd4d0aca97e3f7e"
   },
   "scripts/test-source-file-size-policy.mjs": {
-    "mtime": 1794885883.8155375,
-    "seen": 1796221551.565734,
-    "ast_hash": "e2e57776b223f2389bf398dff33b3b38",
-    "semantic_hash": "e2e57776b223f2389bf398dff33b3b38"
+    "mtime": 1797007907.6606672,
+    "seen": 1797008063.3548293,
+    "ast_hash": "24f56c5f5d1351068ebe5ad1fa6d4adb",
+    "semantic_hash": ""
   },
   "services/app/src/config/env.schema.ts": {
     "mtime": 1796221465.3091054,
@@ -1560,9 +1560,9 @@
     "semantic_hash": "65b4858a6434f4fc34a40a2bb43270e4"
   },
   "services/app/src/modules/inventory/inventory-ledger.service.ts": {
-    "mtime": 1797006017.4097269,
-    "seen": 1797006150.3826191,
-    "ast_hash": "86722c85cad5ef58dc4145027f3ea384",
+    "mtime": 1797007648.1495247,
+    "seen": 1797007873.6209288,
+    "ast_hash": "c387b7f487dafc195e2bb3b837a1b624",
     "semantic_hash": ""
   },
   "services/app/src/modules/inventory/inventory-pool.service.ts": {
@@ -2655,6 +2655,18 @@
     "mtime": 1797005989.8838265,
     "seen": 1797006150.383898,
     "ast_hash": "4a084d10b0f216e5824fc4ca08a1f59b",
+    "semantic_hash": ""
+  },
+  "services/app/src/modules/inventory/inventory-stock-alerts.reader.ts": {
+    "mtime": 1797007962.685706,
+    "seen": 1797008063.3652506,
+    "ast_hash": "7b278b635dede5e56741838319aa3e89",
+    "semantic_hash": ""
+  },
+  "OUTPUT/evidence/r39-stock-alert-reader-20261211.json": {
+    "mtime": 1797007996.8686233,
+    "seen": 1797008063.3299186,
+    "ast_hash": "cc9af29ee485a7793407ee47f666273b",
     "semantic_hash": ""
   }
 }

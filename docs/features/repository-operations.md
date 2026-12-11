@@ -49,6 +49,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\script
 - After release, verify version/SHA and health/readback for every configured lane, then run real desktop and iPhone E2E against the same release. Revoke temporary scoped permissions after successful verification.
 - Current route status is `mapped_disabled`; production release remains HOLD until InfraGuard enables the project and every precondition passes. A passing read-only D1 gate alone is not deployment authorization.
 - Historical handoff notes may mention earlier one-lane deployments; they are retained as audit history and do not override this current policy.
+## 2B. Source Size Policy
+
+- First-party source size limits and warning thresholds have one canonical definition in `governance/source-file-size-policy.json`; checks must import that policy rather than duplicate numeric limits.
+
 ## 3. Delete Rules
 
 Chi xoa file khi da kiem caller/import/reference bang `rg` hoac `git grep`.

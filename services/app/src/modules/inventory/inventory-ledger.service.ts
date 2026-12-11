@@ -44,6 +44,12 @@ import {
   type QuickPoReceiptParams,
   type QuickPoReceiptResult,
 } from './purchase-order-quick-receipt.ts';
+import {
+  readRopWarnings,
+  readStockAlerts,
+  type RopWarningItem,
+} from './inventory-stock-alerts.reader.ts';
+export type { RopWarningItem } from './inventory-stock-alerts.reader.ts';
 
 export type StockMovementType =
   | 'RESERVE'
@@ -429,18 +435,6 @@ export interface BulkAdjustPreviewRow {
   readonly newValue: number;
   readonly delta: number;
   readonly warning?: string;
-}
-
-export interface RopWarningItem {
-  readonly sku: string;
-  readonly productName: string;
-  readonly availableStock: number;
-  readonly minStockAlert: number;
-  readonly ropThreshold: number;
-  readonly dailySalesVelocity: number;
-  readonly leadTimeDays: number;
-  readonly safetyBuffer: number;
-  readonly suggestedPoQuantity: number;
 }
 
 export interface PurchaseOrderItemInput {
@@ -4180,85 +4174,13 @@ export class InventoryLedgerService {
       available:current.stock_quantity-current.reserved_quantity};
   }
 
-  /** Bounded keyset scan: at most 101 canonical SKU rows per request, no polling or COUNT. */
-  async listStockAlerts(db:D1Database,input:{after?:string;limit?:number}={}) {
-    const after=input.after??'',limit=input.limit??50;
-    if(typeof after!=='string'||after.length>256||!Number.isSafeInteger(limit)||limit<1||limit>100)
-      throw new InventoryLedgerError('INVALID_STOCK_ALERT_PAGE',400,'Invalid cursor or page size.');
-    const rows=(await db.prepare(`
-      SELECT i.sku,i.product_name,i.stock_quantity,i.reserved_quantity,i.min_stock_alert,p.status
-      FROM inventory i LEFT JOIN inventory_products p ON p.sku=i.sku
-      WHERE i.sku>? ORDER BY i.sku LIMIT ?
-    `).bind(after,limit+1).all<{
-      sku:string;product_name:string;stock_quantity:number;reserved_quantity:number;min_stock_alert:number;status:string|null;
-    }>()).results??[];
-    const page=rows.slice(0,limit);
-    const items=page.filter(r=>r.status!=='HIDDEN').flatMap(r=>{
-      const physical=r.stock_quantity,reserved=r.reserved_quantity,threshold=r.min_stock_alert;
-      const valid=Number.isSafeInteger(physical)&&Number.isSafeInteger(reserved)&&Number.isSafeInteger(threshold)&&
-        physical>=0&&reserved>=0&&reserved<=physical&&threshold>=0;
-      const available=valid?physical-reserved:null;
-      const state=!valid?'RECONCILIATION_REQUIRED':available===0?'OUT_OF_STOCK':
-        threshold>0&&available!<=threshold?'LOW_STOCK':null;
-      return state?[{masterSku:r.sku,productName:r.product_name,physical,reserved,available,threshold,state}]:[];
-    });
-    return {scope:'TOTAL',items,scanned:page.length,nextCursor:rows.length>limit?page[page.length-1].sku:null};
+  /** Bounded keyset scan and policy-based ROP read models; no stock mutation. */
+  async listStockAlerts(db: D1Database, input: { after?: string; limit?: number } = {}) {
+    return readStockAlerts(db, input, (code, status, message) => new InventoryLedgerError(code, status, message));
   }
 
-
   async getRopWarnings(db: D1Database): Promise<ReadonlyArray<RopWarningItem>> {
-    const { policy: defaultPolicy } = await loadInventoryDefaultsPolicy(db);
-    const query = `
-      SELECT
-        i.sku,
-        i.product_name,
-        (i.stock_quantity - i.reserved_quantity) as available_stock,
-        i.min_stock_alert,
-        COALESCE(i.daily_sales_velocity, 0) as daily_sales_velocity,
-        COALESCE(p.lead_time_days, ?) as lead_time_days,
-        COALESCE(p.safety_buffer, ?) as safety_buffer
-      FROM inventory i
-      LEFT JOIN inventory_products p ON p.sku = i.sku
-      WHERE (i.stock_quantity - i.reserved_quantity) <= i.min_stock_alert
-         OR (i.stock_quantity - i.reserved_quantity) <= (COALESCE(i.daily_sales_velocity, 0) * COALESCE(p.lead_time_days, ?) + COALESCE(p.safety_buffer, ?))
-      ORDER BY available_stock ASC;
-    `;
-
-    const rows =
-      (
-        await db
-          .prepare(query)
-          .bind(
-            defaultPolicy.leadTimeDays,
-            defaultPolicy.safetyBuffer,
-            defaultPolicy.leadTimeDays,
-            defaultPolicy.safetyBuffer
-          )
-          .all<any>()
-      )?.results || [];
-
-    return rows.map((r) => {
-      const available = Number(r.available_stock || 0);
-      const velocity = Number(r.daily_sales_velocity || 0);
-      const leadTime = Number(r.lead_time_days || defaultPolicy.leadTimeDays);
-      const safety = Number(r.safety_buffer ?? defaultPolicy.safetyBuffer);
-      const ropThreshold = Math.round(velocity * leadTime + safety);
-      const minAlertVal = Number(r.min_stock_alert ?? defaultPolicy.minStockAlert);
-      const targetBuffer = Math.max(30 * velocity, minAlertVal * 2);
-      const suggestedPoQuantity = Math.max(0, Math.round(targetBuffer - available));
-
-      return {
-        sku: r.sku,
-        productName: r.product_name,
-        availableStock: available,
-        minStockAlert: minAlertVal,
-        ropThreshold,
-        dailySalesVelocity: velocity,
-        leadTimeDays: leadTime,
-        safetyBuffer: safety,
-        suggestedPoQuantity,
-      };
-    });
+    return readRopWarnings(db);
   }
 
   /**

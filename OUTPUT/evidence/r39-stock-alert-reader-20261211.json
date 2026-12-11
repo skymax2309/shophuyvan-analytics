@@ -1,0 +1,35 @@
+{
+    "workId":  "SHV-OMIHUB-FULL-SOURCE-REPLACEMENT-20261119",
+    "round":  "R39",
+    "slice":  "stock-alert-and-ROP-read-model-extraction",
+    "baseCommit":  "06d3e13bcf21411be8736bb9d565a7de76a03107",
+    "changed":  [
+                    "services/app/src/modules/inventory/inventory-ledger.service.ts",
+                    "services/app/src/modules/inventory/inventory-stock-alerts.reader.ts",
+                    "scripts/test-source-file-size-policy.mjs",
+                    "docs/features/repository-operations.md",
+                    "graphify-out/graph.json",
+                    "graphify-out/manifest.json"
+                ],
+    "verification":  {
+                         "focusedTests":  "105/105 PASS",
+                         "fullSuite":  "813/813 PASS",
+                         "postChangeFocused":  "81/81 PASS plus source-size policy regression PASS",
+                         "uiGuard":  "PASS",
+                         "d1SourceGate":  "PASS",
+                         "d1ReleaseGate":  "PASS_READ_ONLY",
+                         "sourceSizePolicy":  "PASS",
+                         "inventoryLedgerBytes":  200535,
+                         "maxBytes":  204800,
+                         "diffCheck":  "PASS",
+                         "graphify":  "PASS"
+                     },
+    "production":  {
+                       "deployment":  "NOT_RUN",
+                       "release":  "HOLD",
+                       "reason":  "InfraGuard route remains mapped_disabled",
+                       "productionD1Writes":  0,
+                       "productionMigrationApplied":  false,
+                       "restart":  false
+                   }
+}
