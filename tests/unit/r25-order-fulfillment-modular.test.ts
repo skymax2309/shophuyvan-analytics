@@ -25,8 +25,16 @@ describe('R25 Modular Order Fulfillment & Clean Architecture (Diátaxis)', () =>
       'Must link order-fulfillment.css'
     );
     assert.ok(
+      gateBootJs.includes('./js/orders/order-finance-detail.js'),
+      'omihub-gate-boot.js must load order finance detail after server auth'
+    );
+    assert.ok(
       gateBootJs.includes('./js/orders/order-fulfillment.js'),
       'omihub-gate-boot.js must load order-fulfillment.js after server auth'
+    );
+    assert.ok(
+      gateBootJs.indexOf('./js/orders/order-finance-detail.js') < gateBootJs.indexOf('./js/orders/order-fulfillment.js'),
+      'order finance detail must load before order fulfillment controller'
     );
   });
 

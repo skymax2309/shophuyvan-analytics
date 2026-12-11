@@ -6,7 +6,8 @@ import vm from 'node:vm';
 
 const WORKTREE_ROOT = path.resolve(import.meta.dirname, '../..');
 const salesJs = readFileSync(path.join(WORKTREE_ROOT, 'apps/fe/js/analytics/sales-report.js'), 'utf8').replace(/\r\n/g, '\n');
-const fulfillJs = readFileSync(path.join(WORKTREE_ROOT, 'apps/fe/js/orders/order-fulfillment.js'), 'utf8').replace(/\r\n/g, '\n');
+const financeJs = readFileSync(path.join(WORKTREE_ROOT, 'apps/fe/js/orders/order-finance-detail.js'), 'utf8').replace(/\r\n/g, '\n');
+const fulfillJs = financeJs + '\n' + readFileSync(path.join(WORKTREE_ROOT, 'apps/fe/js/orders/order-fulfillment.js'), 'utf8').replace(/\r\n/g, '\n');
 const hydrateJs = readFileSync(path.join(WORKTREE_ROOT, 'apps/fe/js/dashboard/omihub-live-hydrate.js'), 'utf8').replace(/\r\n/g, '\n');
 
 describe('R39 Finance Frontend Contract & Elimination of Obsolete Manual Settlement', () => {

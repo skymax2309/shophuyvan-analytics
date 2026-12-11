@@ -58,6 +58,7 @@
     './js/orders/order-returns-manager.js',
     './js/orders/order-print-manager.js',
     './js/orders/order-warehouse-ops.js',
+    './js/orders/order-finance-detail.js',
     './js/orders/order-fulfillment.js',
     './js/packing-recorder/packing-recorder.js',
     './js/analytics/sales-report.js',

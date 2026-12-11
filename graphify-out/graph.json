@@ -1502,7 +1502,7 @@
       "label": "loadScriptsParallelOrdered()",
       "file_type": "code",
       "source_file": "apps/fe/js/dashboard/omihub-gate-boot.js",
-      "source_location": "L75",
+      "source_location": "L76",
       "_callable": true,
       "_origin": "ast"
     },
@@ -1511,7 +1511,7 @@
       "label": "showBootFailure()",
       "file_type": "code",
       "source_file": "apps/fe/js/dashboard/omihub-gate-boot.js",
-      "source_location": "L90",
+      "source_location": "L91",
       "_callable": true,
       "_origin": "ast"
     },
@@ -1520,7 +1520,7 @@
       "label": "bootDashboardGate()",
       "file_type": "code",
       "source_file": "apps/fe/js/dashboard/omihub-gate-boot.js",
-      "source_location": "L116",
+      "source_location": "L117",
       "_callable": true,
       "_origin": "ast"
     },
@@ -4748,6 +4748,104 @@
       "_origin": "ast"
     },
     {
+      "id": "apps_fe_js_orders_order_finance_detail",
+      "label": "order-finance-detail.js",
+      "file_type": "code",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L1",
+      "_origin": "ast"
+    },
+    {
+      "id": "apps_fe_js_orders_order_finance_detail_escapehtml",
+      "label": "escapeHtml()",
+      "file_type": "code",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L7",
+      "_callable": true,
+      "_origin": "ast"
+    },
+    {
+      "id": "apps_fe_js_orders_order_finance_detail_getapirequester",
+      "label": "getApiRequester()",
+      "file_type": "code",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L12",
+      "_callable": true,
+      "_origin": "ast"
+    },
+    {
+      "id": "apps_fe_js_orders_order_finance_detail_formatfinancesignedvnd",
+      "label": "formatFinanceSignedVnd()",
+      "file_type": "code",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L16",
+      "_callable": true,
+      "_origin": "ast"
+    },
+    {
+      "id": "apps_fe_js_orders_order_finance_detail_formatfinancevnd",
+      "label": "formatFinanceVnd()",
+      "file_type": "code",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L24",
+      "_callable": true,
+      "_origin": "ast"
+    },
+    {
+      "id": "apps_fe_js_orders_order_finance_detail_getorderfinancecachekey",
+      "label": "getOrderFinanceCacheKey()",
+      "file_type": "code",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L29",
+      "_callable": true,
+      "_origin": "ast"
+    },
+    {
+      "id": "apps_fe_js_orders_order_finance_detail_renderorderdetailfinancecard",
+      "label": "renderOrderDetailFinanceCard()",
+      "file_type": "code",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L36",
+      "_callable": true,
+      "_origin": "ast"
+    },
+    {
+      "id": "apps_fe_js_orders_order_finance_detail_toggleorderfinancepanel",
+      "label": "toggleOrderFinancePanel()",
+      "file_type": "code",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L67",
+      "_callable": true,
+      "_origin": "ast"
+    },
+    {
+      "id": "apps_fe_js_orders_order_finance_detail_loadorderfinancedetail",
+      "label": "loadOrderFinanceDetail()",
+      "file_type": "code",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L90",
+      "_callable": true,
+      "_origin": "ast"
+    },
+    {
+      "id": "apps_fe_js_orders_order_finance_detail_switchorderfinancetab",
+      "label": "switchOrderFinanceTab()",
+      "file_type": "code",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L174",
+      "_callable": true,
+      "_origin": "ast"
+    },
+    {
+      "id": "apps_fe_js_orders_order_finance_detail_renderorderfinancecontent",
+      "label": "renderOrderFinanceContent()",
+      "file_type": "code",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L193",
+      "_callable": true,
+      "_origin": "ast"
+    },
+    {
       "id": "apps_fe_js_orders_order_fulfillment",
       "label": "order-fulfillment.js",
       "file_type": "code",
@@ -5062,38 +5160,11 @@
       "_origin": "ast"
     },
     {
-      "id": "apps_fe_js_orders_order_fulfillment_formatfinancesignedvnd",
-      "label": "formatFinanceSignedVnd()",
-      "file_type": "code",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L924",
-      "_callable": true,
-      "_origin": "ast"
-    },
-    {
-      "id": "apps_fe_js_orders_order_fulfillment_formatfinancevnd",
-      "label": "formatFinanceVnd()",
-      "file_type": "code",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L932",
-      "_callable": true,
-      "_origin": "ast"
-    },
-    {
-      "id": "apps_fe_js_orders_order_fulfillment_getorderfinancecachekey",
-      "label": "getOrderFinanceCacheKey()",
-      "file_type": "code",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L937",
-      "_callable": true,
-      "_origin": "ast"
-    },
-    {
       "id": "apps_fe_js_orders_order_fulfillment_renderorderdetailfinancecard",
       "label": "renderOrderDetailFinanceCard()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L944",
+      "source_location": "L923",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5102,7 +5173,7 @@
       "label": "toggleOrderFinancePanel()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L975",
+      "source_location": "L928",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5111,7 +5182,7 @@
       "label": "loadOrderFinanceDetail()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L998",
+      "source_location": "L933",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5120,16 +5191,7 @@
       "label": "switchOrderFinanceTab()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1082",
-      "_callable": true,
-      "_origin": "ast"
-    },
-    {
-      "id": "apps_fe_js_orders_order_fulfillment_renderorderfinancecontent",
-      "label": "renderOrderFinanceContent()",
-      "file_type": "code",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1101",
+      "source_location": "L938",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5138,7 +5200,7 @@
       "label": "filterQuickViewItems()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1320",
+      "source_location": "L942",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5147,7 +5209,7 @@
       "label": "renderItemsInQuickView()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1328",
+      "source_location": "L950",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5156,7 +5218,7 @@
       "label": "openDrawerBatchPacking()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1454",
+      "source_location": "L1076",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5165,7 +5227,7 @@
       "label": "closeDrawerBatchPacking()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1467",
+      "source_location": "L1089",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5174,7 +5236,7 @@
       "label": "switchBatchPackMode()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1472",
+      "source_location": "L1094",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5183,7 +5245,7 @@
       "label": "switchBatchPackTab()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1478",
+      "source_location": "L1100",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5192,7 +5254,7 @@
       "label": "executeBatchPacking()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1484",
+      "source_location": "L1106",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5201,7 +5263,7 @@
       "label": "openModalThermalConfig()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1493",
+      "source_location": "L1115",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5210,7 +5272,7 @@
       "label": "updateThermalBarcodePreview()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1498",
+      "source_location": "L1120",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5219,7 +5281,7 @@
       "label": "executeThermalPrint()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1548",
+      "source_location": "L1170",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5228,7 +5290,7 @@
       "label": "toggleMoreOrderMenu()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1562",
+      "source_location": "L1184",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5237,7 +5299,7 @@
       "label": "selectPrepMethod()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1584",
+      "source_location": "L1206",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5246,7 +5308,7 @@
       "label": "switchPrepMode()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1596",
+      "source_location": "L1218",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5255,7 +5317,7 @@
       "label": "toggleFilterInstant()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1604",
+      "source_location": "L1226",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5264,7 +5326,7 @@
       "label": "makeOrderStatusBadge()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1613",
+      "source_location": "L1235",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5273,7 +5335,7 @@
       "label": "isOrderIncomplete()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1617",
+      "source_location": "L1239",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5282,7 +5344,7 @@
       "label": "formatOrderPaymentDisplay()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1669",
+      "source_location": "L1291",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5291,7 +5353,7 @@
       "label": "classifyOrderDisplayState()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1725",
+      "source_location": "L1347",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5300,7 +5362,7 @@
       "label": "mergeOrderRowsByKey()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1934",
+      "source_location": "L1556",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5309,7 +5371,7 @@
       "label": "getScopedServerSearchCacheKey()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1949",
+      "source_location": "L1571",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5318,7 +5380,7 @@
       "label": "cancelPendingServerSearch()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1961",
+      "source_location": "L1583",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5327,7 +5389,7 @@
       "label": "renderTransientServerSearchOverlay()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1968",
+      "source_location": "L1590",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5336,7 +5398,7 @@
       "label": "executeScopedOrderServerSearch()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1985",
+      "source_location": "L1607",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5345,7 +5407,7 @@
       "label": "maybeScheduleOrderServerSearch()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2044",
+      "source_location": "L1666",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5354,7 +5416,7 @@
       "label": "getPartialPageSelectionSummary()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2070",
+      "source_location": "L1692",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5363,7 +5425,7 @@
       "label": "syncSelectionScopeTransparency()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2090",
+      "source_location": "L1712",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5372,7 +5434,7 @@
       "label": "applyOrderFilters()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2136",
+      "source_location": "L1758",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5381,7 +5443,7 @@
       "label": "openSingleOrderPrint()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2259",
+      "source_location": "L1881",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5390,7 +5452,7 @@
       "label": "formatVietnamTimelineTime()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2284",
+      "source_location": "L1906",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5399,7 +5461,7 @@
       "label": "ensureOrdersTimelineColumnHeader()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2295",
+      "source_location": "L1917",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5408,7 +5470,7 @@
       "label": "renderOrderTimelinePreviewCell()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2340",
+      "source_location": "L1962",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5417,7 +5479,7 @@
       "label": "renderOrderDetailTimelineCard()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2388",
+      "source_location": "L2010",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5426,7 +5488,7 @@
       "label": "waitTimelineMs()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2470",
+      "source_location": "L2092",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5435,7 +5497,7 @@
       "label": "isOrderDetailModalStillActive()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2474",
+      "source_location": "L2096",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5444,7 +5506,7 @@
       "label": "updateDesktopOrderTimelineRow()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2505",
+      "source_location": "L2127",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5453,7 +5515,7 @@
       "label": "refreshOrderDetailTimeline()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2521",
+      "source_location": "L2143",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5462,7 +5524,7 @@
       "label": "viewOrderDetail()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2719",
+      "source_location": "L2341",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5471,7 +5533,7 @@
       "label": "formatRelativeOrderAge()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2764",
+      "source_location": "L2386",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5480,7 +5542,7 @@
       "label": "renderOrdersTable()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2773",
+      "source_location": "L2395",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5489,7 +5551,7 @@
       "label": "updateOrderTabCounters()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3073",
+      "source_location": "L2695",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5498,7 +5560,7 @@
       "label": "renderOrdersAuthNotice()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3181",
+      "source_location": "L2803",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5507,7 +5569,7 @@
       "label": "clearOrdersLoadErrorBanner()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3199",
+      "source_location": "L2821",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5516,7 +5578,7 @@
       "label": "describeOrdersLoadError()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3204",
+      "source_location": "L2826",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5525,7 +5587,7 @@
       "label": "renderOrdersLoadError()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3219",
+      "source_location": "L2841",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5534,7 +5596,7 @@
       "label": "retryLoadOrdersFromError()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3272",
+      "source_location": "L2894",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5543,7 +5605,7 @@
       "label": "mountOrderFulfillmentModals()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3286",
+      "source_location": "L2908",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5552,7 +5614,7 @@
       "label": "sanitizeOrderImageUrl()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3680",
+      "source_location": "L3302",
       "_callable": true,
       "_origin": "ast"
     },
@@ -5561,7 +5623,7 @@
       "label": "renderSafeOrderThumbHtml()",
       "file_type": "code",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3700",
+      "source_location": "L3322",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34322,8 +34384,8 @@
       "_origin": "ast"
     },
     {
-      "id": "tests_unit_r39_finance_fe_contract_test_fulfilljs",
-      "label": "fulfillJs",
+      "id": "tests_unit_r39_finance_fe_contract_test_financejs",
+      "label": "financeJs",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
       "source_location": "L9",
@@ -34334,7 +34396,7 @@
       "label": "hydrateJs",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L10",
+      "source_location": "L11",
       "_origin": "ast"
     },
     {
@@ -34342,7 +34404,7 @@
       "label": "request()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L50",
+      "source_location": "L51",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34351,7 +34413,7 @@
       "label": "setAttribute()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L347",
+      "source_location": "L348",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34360,7 +34422,7 @@
       "label": "innerHTML()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L918",
+      "source_location": "L919",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34369,7 +34431,7 @@
       "label": "replaceState()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1145",
+      "source_location": "L1146",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34378,7 +34440,7 @@
       "label": "setItem()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1146",
+      "source_location": "L1147",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34387,7 +34449,7 @@
       "label": "removeItem()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1146",
+      "source_location": "L1147",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34396,7 +34458,7 @@
       "label": "addEventListener()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1147",
+      "source_location": "L1148",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34405,7 +34467,7 @@
       "label": "scrollTo()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1148",
+      "source_location": "L1149",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34414,7 +34476,7 @@
       "label": "showToast()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1149",
+      "source_location": "L1150",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34423,7 +34485,7 @@
       "label": "clearSessionAndRedirectToLogin()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1154",
+      "source_location": "L1155",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34432,7 +34494,7 @@
       "label": "apiFetch()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1155",
+      "source_location": "L1156",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34441,7 +34503,7 @@
       "label": "add()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1169",
+      "source_location": "L1170",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34450,7 +34512,7 @@
       "label": "remove()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1169",
+      "source_location": "L1170",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34459,7 +34521,7 @@
       "label": "appendChild()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1169",
+      "source_location": "L1170",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34468,7 +34530,7 @@
       "label": "toggle()",
       "file_type": "code",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1233",
+      "source_location": "L1234",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34595,11 +34657,19 @@
       "_origin": "ast"
     },
     {
+      "id": "tests_unit_r39_m1_order_status_display_test_financejs",
+      "label": "financeJs",
+      "file_type": "code",
+      "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
+      "source_location": "L13",
+      "_origin": "ast"
+    },
+    {
       "id": "tests_unit_r39_m1_order_status_display_test_createorderdommock",
       "label": "createOrderDomMock()",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L13",
+      "source_location": "L18",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34608,7 +34678,7 @@
       "label": "MOBILE_TEST_ROOT",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L479",
+      "source_location": "L484",
       "_origin": "ast"
     },
     {
@@ -34616,7 +34686,7 @@
       "label": "fulfillmentJs",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L480",
+      "source_location": "L485",
       "_origin": "ast"
     },
     {
@@ -34624,7 +34694,7 @@
       "label": "periodHistoryJs",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L481",
+      "source_location": "L486",
       "_origin": "ast"
     },
     {
@@ -34632,7 +34702,7 @@
       "label": "gateBootJs",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L482",
+      "source_location": "L487",
       "_origin": "ast"
     },
     {
@@ -34640,7 +34710,7 @@
       "label": "mobileCss",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L483",
+      "source_location": "L488",
       "_origin": "ast"
     },
     {
@@ -34648,7 +34718,7 @@
       "label": "createMockElement()",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L485",
+      "source_location": "L490",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34657,7 +34727,7 @@
       "label": "createOrderMobileHarness()",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L607",
+      "source_location": "L612",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34666,7 +34736,7 @@
       "label": "wrapInnerHtmlObserver()",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L675",
+      "source_location": "L680",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34675,7 +34745,7 @@
       "label": "collectSubContainersFromHtml()",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L688",
+      "source_location": "L693",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34684,7 +34754,7 @@
       "label": "mockCard",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L1212",
+      "source_location": "L1218",
       "_origin": "ast"
     },
     {
@@ -34692,7 +34762,7 @@
       "label": ".getAttribute()",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L1256",
+      "source_location": "L1262",
       "_origin": "ast"
     },
     {
@@ -34700,7 +34770,7 @@
       "label": "request()",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L1597",
+      "source_location": "L1603",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34709,7 +34779,7 @@
       "label": "setupNotificationSqlite()",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L1682",
+      "source_location": "L1688",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34718,7 +34788,7 @@
       "label": "makeEl()",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L1921",
+      "source_location": "L1927",
       "_callable": true,
       "_origin": "ast"
     },
@@ -34727,7 +34797,7 @@
       "label": "createInteractiveOrdersDomHarness()",
       "file_type": "code",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L2095",
+      "source_location": "L2101",
       "_callable": true,
       "_origin": "ast"
     },
@@ -52856,7 +52926,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/dashboard/omihub-gate-boot.js",
-      "source_location": "L75",
+      "source_location": "L76",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -52866,7 +52936,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/dashboard/omihub-gate-boot.js",
-      "source_location": "L90",
+      "source_location": "L91",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -52876,7 +52946,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/dashboard/omihub-gate-boot.js",
-      "source_location": "L116",
+      "source_location": "L117",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -52899,7 +52969,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "apps/fe/js/dashboard/omihub-gate-boot.js",
-      "source_location": "L182",
+      "source_location": "L183",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -52910,7 +52980,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/dashboard/omihub-gate-boot.js",
-      "source_location": "L184",
+      "source_location": "L185",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -52921,7 +52991,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/dashboard/omihub-gate-boot.js",
-      "source_location": "L135",
+      "source_location": "L136",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -52932,7 +53002,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/dashboard/omihub-gate-boot.js",
-      "source_location": "L169",
+      "source_location": "L170",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -64996,6 +65066,320 @@
       "_origin": "ast"
     },
     {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_escapehtml",
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L7",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_getapirequester",
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L12",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_formatfinancesignedvnd",
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L16",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_formatfinancevnd",
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L24",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_getorderfinancecachekey",
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L29",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_renderorderdetailfinancecard",
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L36",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_toggleorderfinancepanel",
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L67",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_loadorderfinancedetail",
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L90",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_switchorderfinancetab",
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L174",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_renderorderfinancecontent",
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L193",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_getorderfinancecachekey",
+      "relation": "indirect_call",
+      "context": "collection",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L439",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_renderorderdetailfinancecard",
+      "relation": "indirect_call",
+      "context": "collection",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L440",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_toggleorderfinancepanel",
+      "relation": "indirect_call",
+      "context": "collection",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L441",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_loadorderfinancedetail",
+      "relation": "indirect_call",
+      "context": "collection",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L442",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_switchorderfinancetab",
+      "relation": "indirect_call",
+      "context": "collection",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L443",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail_renderorderdetailfinancecard",
+      "target": "apps_fe_js_orders_order_finance_detail_escapehtml",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L43",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail_toggleorderfinancepanel",
+      "target": "apps_fe_js_orders_order_finance_detail_getorderfinancecachekey",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L74",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail_toggleorderfinancepanel",
+      "target": "apps_fe_js_orders_order_finance_detail_loadorderfinancedetail",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L80",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail_toggleorderfinancepanel",
+      "target": "apps_fe_js_orders_order_finance_detail_renderorderfinancecontent",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L82",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail_loadorderfinancedetail",
+      "target": "apps_fe_js_orders_order_finance_detail_getorderfinancecachekey",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L94",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail_loadorderfinancedetail",
+      "target": "apps_fe_js_orders_order_finance_detail_getapirequester",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L100",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail_loadorderfinancedetail",
+      "target": "apps_fe_js_orders_order_finance_detail_renderorderfinancecontent",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L138",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail_loadorderfinancedetail",
+      "target": "apps_fe_js_orders_order_finance_detail_escapehtml",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L148",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail_renderorderfinancecontent",
+      "target": "apps_fe_js_orders_order_finance_detail_escapehtml",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L238",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail_renderorderfinancecontent",
+      "target": "apps_fe_js_orders_order_finance_detail_formatfinancevnd",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L252",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail_renderorderfinancecontent",
+      "target": "apps_fe_js_orders_order_finance_detail_formatfinancesignedvnd",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L317",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_toggleorderfinancepanel",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L425",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_loadorderfinancedetail",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L427",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "apps_fe_js_orders_order_finance_detail",
+      "target": "apps_fe_js_orders_order_finance_detail_switchorderfinancetab",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "apps/fe/js/orders/order-finance-detail.js",
+      "source_location": "L430",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
       "source": "apps_fe_js_orders_order_fulfillment",
       "target": "apps_fe_js_orders_order_fulfillment_escapehtml",
       "relation": "contains",
@@ -65337,41 +65721,11 @@
     },
     {
       "source": "apps_fe_js_orders_order_fulfillment",
-      "target": "apps_fe_js_orders_order_fulfillment_formatfinancesignedvnd",
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L924",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_js_orders_order_fulfillment",
-      "target": "apps_fe_js_orders_order_fulfillment_formatfinancevnd",
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L932",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_js_orders_order_fulfillment",
-      "target": "apps_fe_js_orders_order_fulfillment_getorderfinancecachekey",
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L937",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_js_orders_order_fulfillment",
       "target": "apps_fe_js_orders_order_fulfillment_renderorderdetailfinancecard",
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L944",
+      "source_location": "L923",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65381,7 +65735,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L975",
+      "source_location": "L928",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65391,7 +65745,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L998",
+      "source_location": "L933",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65401,17 +65755,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1082",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_js_orders_order_fulfillment",
-      "target": "apps_fe_js_orders_order_fulfillment_renderorderfinancecontent",
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1101",
+      "source_location": "L938",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65421,7 +65765,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1320",
+      "source_location": "L942",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65431,7 +65775,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1328",
+      "source_location": "L950",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65441,7 +65785,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1454",
+      "source_location": "L1076",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65451,7 +65795,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1467",
+      "source_location": "L1089",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65461,7 +65805,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1472",
+      "source_location": "L1094",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65471,7 +65815,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1478",
+      "source_location": "L1100",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65481,7 +65825,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1484",
+      "source_location": "L1106",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65491,7 +65835,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1493",
+      "source_location": "L1115",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65501,7 +65845,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1498",
+      "source_location": "L1120",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65511,7 +65855,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1548",
+      "source_location": "L1170",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65521,7 +65865,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1562",
+      "source_location": "L1184",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65531,7 +65875,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1584",
+      "source_location": "L1206",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65541,7 +65885,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1596",
+      "source_location": "L1218",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65551,7 +65895,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1604",
+      "source_location": "L1226",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65561,7 +65905,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1613",
+      "source_location": "L1235",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65571,7 +65915,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1617",
+      "source_location": "L1239",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65581,7 +65925,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1669",
+      "source_location": "L1291",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65591,7 +65935,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1725",
+      "source_location": "L1347",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65601,7 +65945,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1934",
+      "source_location": "L1556",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65611,7 +65955,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1949",
+      "source_location": "L1571",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65621,7 +65965,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1961",
+      "source_location": "L1583",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65631,7 +65975,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1968",
+      "source_location": "L1590",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65641,7 +65985,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1985",
+      "source_location": "L1607",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65651,7 +65995,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2044",
+      "source_location": "L1666",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65661,7 +66005,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2070",
+      "source_location": "L1692",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65671,7 +66015,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2090",
+      "source_location": "L1712",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65681,7 +66025,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2136",
+      "source_location": "L1758",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65691,7 +66035,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2259",
+      "source_location": "L1881",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65701,7 +66045,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2284",
+      "source_location": "L1906",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65711,7 +66055,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2295",
+      "source_location": "L1917",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65721,7 +66065,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2340",
+      "source_location": "L1962",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65731,7 +66075,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2388",
+      "source_location": "L2010",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65741,7 +66085,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2470",
+      "source_location": "L2092",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65751,7 +66095,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2474",
+      "source_location": "L2096",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65761,7 +66105,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2505",
+      "source_location": "L2127",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65771,7 +66115,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2521",
+      "source_location": "L2143",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65781,7 +66125,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2719",
+      "source_location": "L2341",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65791,7 +66135,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2764",
+      "source_location": "L2386",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65801,7 +66145,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2773",
+      "source_location": "L2395",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65811,7 +66155,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3073",
+      "source_location": "L2695",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65821,7 +66165,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3181",
+      "source_location": "L2803",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65831,7 +66175,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3199",
+      "source_location": "L2821",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65841,7 +66185,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3204",
+      "source_location": "L2826",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65851,7 +66195,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3219",
+      "source_location": "L2841",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65861,7 +66205,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3272",
+      "source_location": "L2894",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65871,7 +66215,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3286",
+      "source_location": "L2908",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65881,7 +66225,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3680",
+      "source_location": "L3302",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65891,7 +66235,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3700",
+      "source_location": "L3322",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65903,7 +66247,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3634",
+      "source_location": "L3256",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65914,7 +66258,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3636",
+      "source_location": "L3258",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65926,7 +66270,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3794",
+      "source_location": "L3390",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65938,7 +66282,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3815",
+      "source_location": "L3411",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65950,7 +66294,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3816",
+      "source_location": "L3412",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65962,7 +66306,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3817",
+      "source_location": "L3413",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65974,7 +66318,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3818",
+      "source_location": "L3414",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65986,7 +66330,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3819",
+      "source_location": "L3415",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -65998,7 +66342,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3820",
+      "source_location": "L3416",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66010,7 +66354,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3821",
+      "source_location": "L3417",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66022,7 +66366,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3822",
+      "source_location": "L3418",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66033,7 +66377,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3810",
+      "source_location": "L3406",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66044,7 +66388,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3810",
+      "source_location": "L3406",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66055,7 +66399,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3812",
+      "source_location": "L3408",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66623,122 +66967,45 @@
     },
     {
       "source": "apps_fe_js_orders_order_fulfillment_renderorderdetailfinancecard",
-      "target": "apps_fe_js_orders_order_fulfillment_escapehtml",
+      "target": "apps_fe_js_orders_order_fulfillment_renderorderdetailfinancecard",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L951",
+      "source_location": "L925",
       "weight": 1.0,
       "_origin": "ast"
     },
     {
       "source": "apps_fe_js_orders_order_fulfillment_toggleorderfinancepanel",
-      "target": "apps_fe_js_orders_order_fulfillment_getorderfinancecachekey",
+      "target": "apps_fe_js_orders_order_fulfillment_toggleorderfinancepanel",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L982",
+      "source_location": "L930",
       "weight": 1.0,
       "_origin": "ast"
     },
     {
-      "source": "apps_fe_js_orders_order_fulfillment_toggleorderfinancepanel",
+      "source": "apps_fe_js_orders_order_fulfillment_loadorderfinancedetail",
       "target": "apps_fe_js_orders_order_fulfillment_loadorderfinancedetail",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L988",
+      "source_location": "L935",
       "weight": 1.0,
       "_origin": "ast"
     },
     {
-      "source": "apps_fe_js_orders_order_fulfillment_toggleorderfinancepanel",
-      "target": "apps_fe_js_orders_order_fulfillment_renderorderfinancecontent",
+      "source": "apps_fe_js_orders_order_fulfillment_switchorderfinancetab",
+      "target": "apps_fe_js_orders_order_fulfillment_switchorderfinancetab",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L990",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_js_orders_order_fulfillment_loadorderfinancedetail",
-      "target": "apps_fe_js_orders_order_fulfillment_getorderfinancecachekey",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1002",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_js_orders_order_fulfillment_loadorderfinancedetail",
-      "target": "apps_fe_js_orders_order_fulfillment_getapirequester",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1008",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_js_orders_order_fulfillment_loadorderfinancedetail",
-      "target": "apps_fe_js_orders_order_fulfillment_renderorderfinancecontent",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1046",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_js_orders_order_fulfillment_loadorderfinancedetail",
-      "target": "apps_fe_js_orders_order_fulfillment_escapehtml",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1056",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_js_orders_order_fulfillment_renderorderfinancecontent",
-      "target": "apps_fe_js_orders_order_fulfillment_escapehtml",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1146",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_js_orders_order_fulfillment_renderorderfinancecontent",
-      "target": "apps_fe_js_orders_order_fulfillment_formatfinancevnd",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1160",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_js_orders_order_fulfillment_renderorderfinancecontent",
-      "target": "apps_fe_js_orders_order_fulfillment_formatfinancesignedvnd",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1225",
+      "source_location": "L940",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66749,7 +67016,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1373",
+      "source_location": "L995",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66760,7 +67027,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1378",
+      "source_location": "L1000",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66771,7 +67038,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1402",
+      "source_location": "L1024",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66782,7 +67049,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1403",
+      "source_location": "L1025",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66793,7 +67060,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1434",
+      "source_location": "L1056",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66804,7 +67071,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1455",
+      "source_location": "L1077",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66815,7 +67082,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1486",
+      "source_location": "L1108",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66826,7 +67093,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1488",
+      "source_location": "L1110",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66837,7 +67104,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1495",
+      "source_location": "L1117",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66848,7 +67115,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1499",
+      "source_location": "L1121",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66859,7 +67126,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1531",
+      "source_location": "L1153",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66870,7 +67137,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1549",
+      "source_location": "L1171",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66881,7 +67148,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1550",
+      "source_location": "L1172",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66892,7 +67159,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1556",
+      "source_location": "L1178",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66903,7 +67170,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1605",
+      "source_location": "L1227",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66914,7 +67181,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1704",
+      "source_location": "L1326",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66925,7 +67192,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1743",
+      "source_location": "L1365",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66936,7 +67203,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1747",
+      "source_location": "L1369",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66947,7 +67214,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1747",
+      "source_location": "L1369",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66958,7 +67225,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1972",
+      "source_location": "L1594",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66969,7 +67236,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1986",
+      "source_location": "L1608",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66980,7 +67247,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L1993",
+      "source_location": "L1615",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -66991,7 +67258,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2033",
+      "source_location": "L1655",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67002,7 +67269,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2050",
+      "source_location": "L1672",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67013,7 +67280,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2053",
+      "source_location": "L1675",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67024,7 +67291,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2058",
+      "source_location": "L1680",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67035,7 +67302,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2066",
+      "source_location": "L1688",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67046,7 +67313,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2091",
+      "source_location": "L1713",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67057,7 +67324,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2133",
+      "source_location": "L1755",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67068,7 +67335,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2139",
+      "source_location": "L1761",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67079,7 +67346,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2161",
+      "source_location": "L1783",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67090,7 +67357,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2176",
+      "source_location": "L1798",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67101,7 +67368,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2186",
+      "source_location": "L1808",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67112,7 +67379,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2255",
+      "source_location": "L1877",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67123,7 +67390,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2260",
+      "source_location": "L1882",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67134,7 +67401,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2263",
+      "source_location": "L1885",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67145,7 +67412,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2265",
+      "source_location": "L1887",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67156,7 +67423,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2279",
+      "source_location": "L1901",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67167,7 +67434,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2281",
+      "source_location": "L1903",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67178,7 +67445,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2359",
+      "source_location": "L1981",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67189,7 +67456,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2365",
+      "source_location": "L1987",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67200,7 +67467,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2412",
+      "source_location": "L2034",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67211,7 +67478,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2421",
+      "source_location": "L2043",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67222,7 +67489,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2515",
+      "source_location": "L2137",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67233,7 +67500,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2537",
+      "source_location": "L2159",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67244,7 +67511,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2567",
+      "source_location": "L2189",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67255,7 +67522,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2583",
+      "source_location": "L2205",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67266,7 +67533,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2663",
+      "source_location": "L2285",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67277,7 +67544,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2673",
+      "source_location": "L2295",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67288,7 +67555,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2679",
+      "source_location": "L2301",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67299,7 +67566,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2680",
+      "source_location": "L2302",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67310,7 +67577,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2693",
+      "source_location": "L2315",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67321,7 +67588,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2720",
+      "source_location": "L2342",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67332,7 +67599,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2723",
+      "source_location": "L2345",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67343,7 +67610,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2726",
+      "source_location": "L2348",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67354,7 +67621,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2753",
+      "source_location": "L2375",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67365,7 +67632,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2760",
+      "source_location": "L2382",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67376,7 +67643,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2788",
+      "source_location": "L2410",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67387,7 +67654,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2815",
+      "source_location": "L2437",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67398,7 +67665,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2819",
+      "source_location": "L2441",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67409,7 +67676,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2822",
+      "source_location": "L2444",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67420,7 +67687,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2831",
+      "source_location": "L2453",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67431,7 +67698,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2847",
+      "source_location": "L2469",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67442,7 +67709,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2861",
+      "source_location": "L2483",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67453,7 +67720,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2880",
+      "source_location": "L2502",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67464,7 +67731,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2941",
+      "source_location": "L2563",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67475,7 +67742,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L2996",
+      "source_location": "L2618",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67486,7 +67753,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3024",
+      "source_location": "L2646",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67497,7 +67764,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3049",
+      "source_location": "L2671",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67508,7 +67775,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3050",
+      "source_location": "L2672",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67519,7 +67786,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3094",
+      "source_location": "L2716",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67530,7 +67797,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3141",
+      "source_location": "L2763",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67541,7 +67808,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3141",
+      "source_location": "L2763",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67552,7 +67819,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3142",
+      "source_location": "L2764",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67563,7 +67830,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3178",
+      "source_location": "L2800",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67574,7 +67841,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3184",
+      "source_location": "L2806",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67585,7 +67852,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3196",
+      "source_location": "L2818",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67596,7 +67863,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3220",
+      "source_location": "L2842",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67607,7 +67874,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3241",
+      "source_location": "L2863",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67618,7 +67885,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3248",
+      "source_location": "L2870",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67629,7 +67896,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3269",
+      "source_location": "L2891",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67640,7 +67907,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3701",
+      "source_location": "L3323",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67651,7 +67918,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3709",
+      "source_location": "L3331",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -67662,40 +67929,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3724",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_js_orders_order_fulfillment",
-      "target": "apps_fe_js_orders_order_fulfillment_toggleorderfinancepanel",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3756",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_js_orders_order_fulfillment",
-      "target": "apps_fe_js_orders_order_fulfillment_loadorderfinancedetail",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3758",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_js_orders_order_fulfillment",
-      "target": "apps_fe_js_orders_order_fulfillment_switchorderfinancetab",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/js/orders/order-fulfillment.js",
-      "source_location": "L3761",
+      "source_location": "L3346",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157802,7 +158036,7 @@
     },
     {
       "source": "tests_unit_r39_finance_fe_contract_test",
-      "target": "tests_unit_r39_finance_fe_contract_test_fulfilljs",
+      "target": "tests_unit_r39_finance_fe_contract_test_financejs",
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
@@ -157816,7 +158050,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L10",
+      "source_location": "L11",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157826,7 +158060,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L50",
+      "source_location": "L51",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157836,7 +158070,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L347",
+      "source_location": "L348",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157846,7 +158080,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L918",
+      "source_location": "L919",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157856,7 +158090,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1145",
+      "source_location": "L1146",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157866,7 +158100,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1146",
+      "source_location": "L1147",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157876,7 +158110,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1146",
+      "source_location": "L1147",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157886,7 +158120,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1147",
+      "source_location": "L1148",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157896,7 +158130,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1148",
+      "source_location": "L1149",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157906,7 +158140,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1149",
+      "source_location": "L1150",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157916,7 +158150,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1154",
+      "source_location": "L1155",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157926,7 +158160,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1155",
+      "source_location": "L1156",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157936,7 +158170,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1169",
+      "source_location": "L1170",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157946,7 +158180,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1169",
+      "source_location": "L1170",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157956,7 +158190,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1169",
+      "source_location": "L1170",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157966,7 +158200,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L1233",
+      "source_location": "L1234",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -157977,7 +158211,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L905",
+      "source_location": "L906",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158356,7 +158590,7 @@
     },
     {
       "source": "tests_unit_r39_m1_order_status_display_test",
-      "target": "tests_unit_r39_m1_order_status_display_test_createorderdommock",
+      "target": "tests_unit_r39_m1_order_status_display_test_financejs",
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
@@ -158366,11 +158600,21 @@
     },
     {
       "source": "tests_unit_r39_m1_order_status_display_test",
+      "target": "tests_unit_r39_m1_order_status_display_test_createorderdommock",
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
+      "source_location": "L18",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "tests_unit_r39_m1_order_status_display_test",
       "target": "tests_unit_r39_m1_order_status_display_test_mobile_test_root",
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L479",
+      "source_location": "L484",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158380,7 +158624,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L480",
+      "source_location": "L485",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158390,7 +158634,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L481",
+      "source_location": "L486",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158400,7 +158644,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L482",
+      "source_location": "L487",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158410,7 +158654,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L483",
+      "source_location": "L488",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158420,7 +158664,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L485",
+      "source_location": "L490",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158430,7 +158674,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L607",
+      "source_location": "L612",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158440,7 +158684,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L675",
+      "source_location": "L680",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158450,7 +158694,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L688",
+      "source_location": "L693",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158460,7 +158704,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L1212",
+      "source_location": "L1218",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158470,7 +158714,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L1256",
+      "source_location": "L1262",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158480,7 +158724,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L1597",
+      "source_location": "L1603",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158490,7 +158734,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L1682",
+      "source_location": "L1688",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158500,7 +158744,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L1921",
+      "source_location": "L1927",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158510,7 +158754,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L2095",
+      "source_location": "L2101",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158521,7 +158765,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L84",
+      "source_location": "L89",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158532,7 +158776,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L613",
+      "source_location": "L618",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158543,7 +158787,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L716",
+      "source_location": "L721",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158554,7 +158798,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L751",
+      "source_location": "L756",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158565,7 +158809,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L683",
+      "source_location": "L688",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158576,7 +158820,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L695",
+      "source_location": "L700",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158587,7 +158831,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L705",
+      "source_location": "L710",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158598,7 +158842,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L903",
+      "source_location": "L909",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158609,7 +158853,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L1713",
+      "source_location": "L1719",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158620,7 +158864,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L1957",
+      "source_location": "L1963",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158631,7 +158875,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L2217",
+      "source_location": "L2223",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158642,7 +158886,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L2319",
+      "source_location": "L2325",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -158653,7 +158897,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L2708",
+      "source_location": "L2714",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188149,7 +188393,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L129",
+      "source_location": "L130",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188161,7 +188405,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "tests/unit/r39-finance-fe-contract.test.ts",
-      "source_location": "L51",
+      "source_location": "L52",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188185,7 +188429,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L815",
+      "source_location": "L820",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188197,7 +188441,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L1688",
+      "source_location": "L1694",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188209,7 +188453,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "tests/unit/r39-m1-order-status-display.test.ts",
-      "source_location": "L2377",
+      "source_location": "L2383",
       "weight": 1.0,
       "_origin": "ast"
     },

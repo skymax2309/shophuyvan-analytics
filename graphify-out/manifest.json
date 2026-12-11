@@ -954,10 +954,10 @@
     "semantic_hash": "e99c95d2b75fea466d011275ddda52a2"
   },
   "apps/fe/js/dashboard/omihub-gate-boot.js": {
-    "mtime": 1796441928.7561858,
-    "seen": 1796443746.259275,
-    "ast_hash": "0a82df8f268a881f1df7ce133067a02d",
-    "semantic_hash": "0a82df8f268a881f1df7ce133067a02d"
+    "mtime": 1797008793.98454,
+    "seen": 1797009025.750447,
+    "ast_hash": "5262d54b6ab0f626bf6636e0640bba51",
+    "semantic_hash": ""
   },
   "apps/fe/js/dashboard/omihub-live-bootstrap.js": {
     "mtime": 1796717255.4265766,
@@ -996,10 +996,10 @@
     "semantic_hash": ""
   },
   "apps/fe/js/orders/order-fulfillment.js": {
-    "mtime": 1796445369.4629383,
-    "seen": 1796445544.8944633,
-    "ast_hash": "6e6813f7597656afb2b23fe7d2f85707",
-    "semantic_hash": "6e6813f7597656afb2b23fe7d2f85707"
+    "mtime": 1797009109.1242137,
+    "seen": 1797009159.9534628,
+    "ast_hash": "d22db628d4a357672466da527f9abcbc",
+    "semantic_hash": ""
   },
   "apps/fe/js/orders/order-period-history.js": {
     "mtime": 1796702732.6186101,
@@ -2130,10 +2130,10 @@
     "semantic_hash": "277922b28e7fe0c7b5a46fe4c2a62c1b"
   },
   "tests/unit/r25-order-fulfillment-modular.test.ts": {
-    "mtime": 1796221465.4915364,
-    "seen": 1796221551.566034,
-    "ast_hash": "a17671cd759405a0cc80c3ff3b48a5d4",
-    "semantic_hash": "a17671cd759405a0cc80c3ff3b48a5d4"
+    "mtime": 1797008841.4012153,
+    "seen": 1797009025.8249693,
+    "ast_hash": "532512b323bda165137b0c96de936982",
+    "semantic_hash": ""
   },
   "tests/unit/r26-order-fulfillment-e2e.test.ts": {
     "mtime": 1796389940.269344,
@@ -2160,16 +2160,16 @@
     "semantic_hash": "614ceb265fcb0576c0244bbed17595f4"
   },
   "tests/unit/r39-finance-fe-contract.test.ts": {
-    "mtime": 1796227585.3652797,
-    "seen": 1796227909.850618,
-    "ast_hash": "59565cc61bf845524e88d7c04fcb4db4",
-    "semantic_hash": "59565cc61bf845524e88d7c04fcb4db4"
+    "mtime": 1797008803.7587736,
+    "seen": 1797009025.8270721,
+    "ast_hash": "f489fd81bd0d0519e82ce14e2a338c46",
+    "semantic_hash": ""
   },
   "tests/unit/r39-m1-order-status-display.test.ts": {
-    "mtime": 1796227479.761387,
-    "seen": 1796227909.850622,
-    "ast_hash": "56d8acb626fb83f1d8755730640b9a6b",
-    "semantic_hash": "56d8acb626fb83f1d8755730640b9a6b"
+    "mtime": 1797008873.4285011,
+    "seen": 1797009025.8273804,
+    "ast_hash": "e705ed270b5f6dc03658fcc0f688adc4",
+    "semantic_hash": ""
   },
   "tests/unit/r39-m2-warehouse-inventory-visibility.test.ts": {
     "mtime": 1796718145.7507427,
@@ -2667,6 +2667,18 @@
     "mtime": 1797007996.8686233,
     "seen": 1797008063.3299186,
     "ast_hash": "cc9af29ee485a7793407ee47f666273b",
+    "semantic_hash": ""
+  },
+  "apps/fe/js/orders/order-finance-detail.js": {
+    "mtime": 1797009045.1382477,
+    "seen": 1797009159.953459,
+    "ast_hash": "adff94a695861ebf32658ec3688916a4",
+    "semantic_hash": ""
+  },
+  "OUTPUT/evidence/r39-order-finance-module-20261212.json": {
+    "mtime": 1797009095.1694267,
+    "seen": 1797009159.9502773,
+    "ast_hash": "745638901d4640a170489f2134cb0052",
     "semantic_hash": ""
   }
 }

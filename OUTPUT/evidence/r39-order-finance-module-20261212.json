@@ -1,0 +1,51 @@
+{
+    "workId":  "SHV-OMIHUB-FULL-SOURCE-REPLACEMENT-20261119",
+    "round":  "R39",
+    "slice":  "extract-order-finance-detail-ui-module",
+    "baseCommit":  "3b7f5feffa0ceeef2cce25b979ad164f4382a9dc",
+    "changed":  [
+                    "apps/fe/js/orders/order-finance-detail.js",
+                    "apps/fe/js/orders/order-fulfillment.js",
+                    "apps/fe/js/dashboard/omihub-gate-boot.js",
+                    "tests/unit/r25-order-fulfillment-modular.test.ts",
+                    "tests/unit/r39-finance-fe-contract.test.ts",
+                    "tests/unit/r39-m1-order-status-display.test.ts"
+                ],
+    "sourceSize":  {
+                       "beforeOrderFulfillmentBytes":  203842,
+                       "afterOrderFulfillmentBytes":  181497,
+                       "newFinanceModuleBytes":  27961,
+                       "maxFirstPartySourceBytes":  204800,
+                       "sourceSizePolicy":  "PASS"
+                   },
+    "verification":  {
+                         "fullSuite":  "813/813 PASS",
+                         "focusedPostLineEndingNormalization":  "43/43 PASS after final unused-wrapper removal",
+                         "nodeSyntax":  "PASS",
+                         "uiGuard":  "PASS",
+                         "d1SourceGate":  "PASS",
+                         "d1ReleaseGate":  "PASS_READ_ONLY",
+                         "d1ReleaseSnapshot":  {
+                                                   "rowsRead":  3805131,
+                                                   "rowsReadLimit":  5000000,
+                                                   "rowsWritten":  55874,
+                                                   "rowsWrittenLimit":  100000,
+                                                   "contractPercentMax":  76.1,
+                                                   "thresholdPercent":  80,
+                                                   "checkedAt":  "2026-12-11T16:58:49.662Z"
+                                               },
+                         "graphify":  "PASS",
+                         "graphNodes":  5296,
+                         "graphEdges":  13290,
+                         "diffCheck":  "PASS",
+                         "crlf":  "PRESERVED"
+                     },
+    "production":  {
+                       "deployment":  "NOT_RUN",
+                       "release":  "HOLD",
+                       "productionD1Writes":  0,
+                       "productionMigrationApplied":  false,
+                       "restart":  false,
+                       "reason":  "Full-stack InfraGuard route and release authorization are separate gates; read-only D1 gate is not deployment authorization."
+                   }
+}

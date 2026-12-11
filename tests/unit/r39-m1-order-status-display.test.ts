@@ -10,6 +10,11 @@ import { StaffAuthService } from '../../services/app/src/modules/auth/staff-auth
 import { buildAuthenticatedAppShell } from '../../services/app/src/modules/auth/app-shell.service.ts';
 import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
 
+const financeJs = fs.readFileSync(
+  path.resolve(process.cwd(), 'apps/fe/js/orders/order-finance-detail.js'),
+  'utf8'
+);
+
 function createOrderDomMock(tbodyRowsCapture: any[] = []) {
   const counters: Record<string, { innerText: string; innerHTML: string; style: Record<string, string> }> = {
     'order-tab-cnt-all': { innerText: '0', innerHTML: '0', style: {} },
@@ -816,6 +821,7 @@ function createOrderMobileHarness(options: { innerWidth?: number; orders?: any[]
     Promise,
   });
 
+  vm.runInContext(financeJs, ctx);
   vm.runInContext(fulfillmentJs, ctx);
   vm.runInContext(periodHistoryJs, ctx);
 
@@ -1659,7 +1665,7 @@ describe('R39 Orders Mobile WebApp (Rule 0F, Zero-Table)', () => {
     };
     const { doc } = createOrderDomMock();
     doc.getElementById = (id: string) => (id === 'finance-panel-content-SP_EST_MODAL' || id === 'finance-panel-content-SP_SET_MODAL' ? contentEl : null);
-    new Function('window', 'document', fulfillmentJs)(win, doc);
+    new Function('window', 'document', `${financeJs}\n${fulfillmentJs}`)(win, doc);
 
     await win.loadOrderFinanceDetail('SP_EST_MODAL', 'shop_1', 'shopee');
     assert.equal(contentEl.innerHTML.includes('MISSING_COST_PROVENANCE'), false, 'Must NEVER display raw MISSING_COST_PROVENANCE code');
