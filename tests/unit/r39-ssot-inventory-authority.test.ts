@@ -1274,6 +1274,13 @@ describe('R39 SSOT P0: Inventory Authority, Catalog Observation Semantics & Poli
       stockQuantity: 5,
       createOnly: true,
     });
+    const openingMovement = await baseDb.prepare(
+      'SELECT movement_type, delta_physical, physical_after, note FROM stock_movements_ledger WHERE sku = ? AND idempotency_key LIKE ?'
+    ).bind('SKU_UP_ZERO', 'sku_opening:SKU_UP_ZERO:%').first<{movement_type:string;delta_physical:number;physical_after:number;note:string}>();
+    assert.equal(openingMovement?.movement_type, 'MANUAL_EDIT');
+    assert.equal(openingMovement?.delta_physical, 5);
+    assert.equal(openingMovement?.physical_after, 5);
+    assert.match(openingMovement?.note ?? '', /Opening balance/);
     // Duplicate createOnly 409 must NOT clobber existing VERIFIED_ZERO provenance
     await assert.rejects(
       () =>
@@ -1287,6 +1294,21 @@ describe('R39 SSOT P0: Inventory Authority, Catalog Observation Semantics & Poli
         }),
       (err: unknown) => err instanceof InventoryLedgerError && err.httpStatus === 409
     );
+
+    // Omitting the legacy createOnly flag must still be insert-only; never overwrite stock/provenance.
+    await assert.rejects(
+      () => ledger.upsertProduct(baseDb, {
+        sku: 'SKU_UP_ZERO',
+        productName: 'Legacy overwrite attempt',
+        costPrice: 50000,
+        sellingPrice: 99999,
+        stockQuantity: 0,
+      }),
+      (err: unknown) => err instanceof InventoryLedgerError && err.httpStatus === 409
+    );
+    const preserved = await baseDb.prepare('SELECT stock_quantity, cost_price FROM inventory WHERE sku = ?').bind('SKU_UP_ZERO').first<{stock_quantity:number;cost_price:number}>();
+    assert.equal(preserved?.stock_quantity, 5);
+    assert.equal(preserved?.cost_price, 0);
 
     let verifiedSet = await loadVerifiedZeroCostSkus(baseDb);
     assert.equal(verifiedSet.has('SKU_UP_ZERO'), true, 'Explicit upsert costPrice=0 must persist VERIFIED_ZERO');

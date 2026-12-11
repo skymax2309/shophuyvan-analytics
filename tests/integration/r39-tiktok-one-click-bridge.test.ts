@@ -757,7 +757,7 @@ describe('R39 Slice A — TikTok One-Click Dedicated Chrome Profile & Local Laun
         noDefaultDpapi: true,
         backoffScheduleMs: [15, 20],
         maxAttempts: 10,
-        commitPayloadTtlMs: 40,
+        commitPayloadTtlMs: 1500,
         chromeController: {
           async ensureShopChromeTab(entry: any) {
             return {
@@ -801,7 +801,7 @@ describe('R39 Slice A — TikTok One-Click Dedicated Chrome Profile & Local Laun
         assert.ok(readyJob.commitPayload);
 
         // Wait past commitPayloadTtlMs -> GET /state clears un-acked payload cleanly and /one-click can start fresh
-        await new Promise((r) => setTimeout(r, 70));
+        await new Promise((r) => setTimeout(r, 1550));
         const expiredState = await (await fetch(`${ttlBase}/api/local/tiktok/state?shopId=${SHOP_MAIN}`, {
           headers: { Origin: ALLOWED_ORIGIN },
         })).json() as any;

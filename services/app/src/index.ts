@@ -308,7 +308,7 @@ const adsService = new ShopeeAdsService();
 const botService = new BotOrchestratorService();
 const inventoryLedgerService = new InventoryLedgerService(skuMappingService);
 const analyticsService = new AnalyticsService(undefined, inventoryLedgerService);
-const posService = new PosService(inventoryService);
+const posService = new PosService(inventoryLedgerService);
 const tiktokBridgeService = new TikTokBridgeService();
 const financeSyncService = new FinanceSyncService({ analyticsService, tiktokBridgeService });
 const packingService = new PackingProofService();
@@ -2820,7 +2820,8 @@ app.post('/api/v1/pos/checkout', async (c) => {
     if (isForbiddenError(err)) {
       return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
     }
-    return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
+    const status = Number.isInteger(err?.httpStatus) && err.httpStatus >= 400 && err.httpStatus <= 599 ? err.httpStatus : 400;
+    return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), status);
   }
 });
 

@@ -11,7 +11,6 @@
     "gate:d1:release": "node scripts/gate-infraguard-d1-authority.mjs --release",
     "test": "node --test tests/unit/*.test.ts tests/integration/*.test.ts tests/e2e/*.test.ts",
     "test:ui-guard": "node scripts/test-ui-design-system-guard.mjs",
-    "test:omihub": "node --test tests/unit/*.test.ts tests/integration/*.test.ts tests/e2e/*.test.ts",
     "deploy:fe:static": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-fe-static.ps1",
     "deploy:fe:static:check": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-fe-static.ps1 -PreflightOnly"
   },

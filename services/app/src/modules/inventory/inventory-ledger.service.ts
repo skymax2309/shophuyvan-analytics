@@ -609,8 +609,8 @@ export class InventoryLedgerService {
     cleanIdempotencyKey: string
   ): Promise<StockMovementLedgerEntity | null> {
     try {
-      const existing = await db
-        .prepare('SELECT * FROM stock_movements_ledger WHERE idempotency_key = ? LIMIT 1')
+    const existing = await db
+      .prepare('SELECT * FROM stock_movements_ledger WHERE idempotency_key = ? LIMIT 1')
         .bind(cleanIdempotencyKey)
         .first<StockMovementLedgerEntity>();
       return existing || null;
@@ -730,7 +730,7 @@ export class InventoryLedgerService {
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
       // 1. Idempotent check
       const existing = await this.findLedgerByIdempotencyKey(db, cleanIdempotencyKey);
-      if (existing) {
+    if (existing) {
         return this.mapLedgerReplay(existing);
       }
 
@@ -1004,13 +1004,13 @@ export class InventoryLedgerService {
           reserved_delta: deltaReserved,
         };
       } catch (err: unknown) {
-        if (err instanceof InventoryLedgerError) throw err;
-        if (isMissingTableError(err)) {
-          throw new InventoryLedgerError(
-            'MIGRATION_0009_REQUIRED',
+      if (err instanceof InventoryLedgerError) throw err;
+      if (isMissingTableError(err)) {
+        throw new InventoryLedgerError(
+          'MIGRATION_0009_REQUIRED',
             503,
-            'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
-          );
+          'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
+        );
         }
         if (isCasSkuNotNullError(err) || isLedgerIdempotencyUniqueError(err)) {
           const replayed = await this.findLedgerByIdempotencyKey(db, cleanIdempotencyKey);
@@ -2171,7 +2171,7 @@ export class InventoryLedgerService {
   }
 
   /**
-   * Creates or updates product across both `inventory` and `inventory_products` tables.
+   * Creates a new physical SKU and its catalog metadata; edits use dedicated ledger-safe writers.
    */
   async upsertProduct(db: D1Database, input: UpsertProductInput): Promise<{ success: boolean; sku: string }> {
     const cleanSku = typeof input?.sku === 'string' ? input.sku.trim() : '';
@@ -2180,6 +2180,10 @@ export class InventoryLedgerService {
     }
     if (input.minStockAlert !== undefined && (!Number.isSafeInteger(input.minStockAlert) || input.minStockAlert < 0)) {
       throw new InventoryLedgerError('INVALID_STOCK_ALERT_THRESHOLD',400,'Threshold must be a nonnegative integer.');
+    }
+    const openingStock = input.stockQuantity ?? 0;
+    if (!Number.isSafeInteger(openingStock) || openingStock < 0) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'stockQuantity must be a nonnegative integer.');
     }
     const cleanName = String(input?.productName ?? (input as any)?.variantName ?? '').trim();
     if (!cleanName) {
@@ -2196,141 +2200,13 @@ export class InventoryLedgerService {
     const upsertCostStatus: 'VERIFIED_ZERO' | 'CONFIGURED' | 'UNKNOWN' =
       input.costPrice !== undefined ? (input.costPrice === 0 ? 'VERIFIED_ZERO' : 'CONFIGURED') : 'UNKNOWN';
 
-    if (input.createOnly === true) {
-      const existing = await db
-        .prepare('SELECT sku FROM inventory WHERE sku = ?')
-        .bind(cleanSku)
-        .first<{ sku: string }>();
-      if (existing) {
-        throw new InventoryLedgerError('SKU_ALREADY_EXISTS', 409, `SKU ${cleanSku} already exists in physical inventory.`);
-      }
-
-      const createInvStmt = db.prepare(`
-        INSERT INTO inventory (
+    const createInvStmt = db.prepare(`
+      INSERT INTO inventory (
           id, sku, barcode, product_name, shelf_location,
           stock_quantity, reserved_quantity, min_stock_alert,
           cost_price, selling_price, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
-      `).bind(
-        invId,
-        cleanSku,
-        input.barcode ?? null,
-        cleanName,
-        input.shelfLocation?.trim() || defaultPolicy.manualProductShelfLocation,
-        input.stockQuantity ?? 0,
-        input.minStockAlert ?? defaultPolicy.minStockAlert,
-        input.costPrice ?? 0,
-        input.sellingPrice ?? 0,
-        now
-      );
-
-      const createProdStmt = db.prepare(`
-        INSERT OR IGNORE INTO inventory_products (
-          id, sku, parent_sku, variant_name, category_tag,
-          status, unit_price, cost_price, weight_g,
-          lead_time_days, safety_buffer, updated_at
-        )
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE EXISTS (
-          SELECT 1 FROM inventory i
-          WHERE i.sku = ? AND i.id = ? AND i.cost_price = ? AND i.updated_at = ?
-        )
-      `).bind(
-        prodId,
-        cleanSku,
-        input.parentSku ?? null,
-        input.variantName ?? null,
-        input.categoryTag ?? null,
-        input.status || 'ACTIVE',
-        input.sellingPrice ?? 0,
-        input.costPrice ?? 0,
-        input.weightG ?? 0,
-        input.leadTimeDays ?? defaultPolicy.leadTimeDays,
-        input.safetyBuffer ?? defaultPolicy.safetyBuffer,
-        now,
-        cleanSku,
-        invId,
-        input.costPrice ?? 0,
-        now
-      );
-
-      const createStmts: D1PreparedStatement[] = [createInvStmt, createProdStmt];
-      if (hasSettings) {
-        const provStmt = buildConditionalCostProvenanceUpsertStatement(
-          db,
-          cleanSku,
-          upsertCostStatus,
-          now,
-          invId,
-          now,
-          input.costPrice ?? 0
-        );
-        if (provStmt) createStmts.push(provStmt);
-      }
-
-      try {
-        const results = await db.batch(createStmts);
-        const insertedInv = Number((results[0] as any)?.meta?.changes ?? 0);
-        if (insertedInv === 0) {
-          throw new InventoryLedgerError('SKU_ALREADY_EXISTS', 409, `SKU ${cleanSku} already exists in physical inventory.`);
-        }
-      } catch (err: unknown) {
-        if (err instanceof InventoryLedgerError) throw err;
-        const errMsg = `${(err as any)?.message ?? ''} ${(err as any)?.cause?.message ?? ''}`;
-        if (/UNIQUE constraint failed|SQLITE_CONSTRAINT/i.test(errMsg)) {
-          throw new InventoryLedgerError('SKU_ALREADY_EXISTS', 409, `SKU ${cleanSku} already exists in physical inventory.`);
-        }
-        if (isMissingTableError(err)) {
-          throw new InventoryLedgerError(
-            'MIGRATION_0009_REQUIRED',
-            503,
-            'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
-          );
-        }
-        throw err;
-      }
-
-      invalidateInventoryProductReadCaches(db, cleanSku);
-      return { success: true, sku: cleanSku };
-    }
-
-    const invQuery = `
-      INSERT INTO inventory (
-        id, sku, barcode, product_name, shelf_location,
-        stock_quantity, reserved_quantity, min_stock_alert,
-        cost_price, selling_price, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
-      ON CONFLICT(sku) DO UPDATE SET
-        barcode = COALESCE(excluded.barcode, inventory.barcode),
-        product_name = excluded.product_name,
-        shelf_location = COALESCE(excluded.shelf_location, inventory.shelf_location),
-        stock_quantity = COALESCE(excluded.stock_quantity, inventory.stock_quantity),
-        min_stock_alert = COALESCE(?, inventory.min_stock_alert),
-        cost_price = COALESCE(excluded.cost_price, inventory.cost_price),
-        selling_price = COALESCE(excluded.selling_price, inventory.selling_price),
-        updated_at = excluded.updated_at;
-    `;
-
-    const prodQuery = `
-      INSERT INTO inventory_products (
-        id, sku, parent_sku, variant_name, category_tag,
-        status, unit_price, cost_price, weight_g,
-        lead_time_days, safety_buffer, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(sku) DO UPDATE SET
-        parent_sku = excluded.parent_sku,
-        variant_name = excluded.variant_name,
-        category_tag = excluded.category_tag,
-        status = excluded.status,
-        unit_price = excluded.unit_price,
-        cost_price = excluded.cost_price,
-        weight_g = excluded.weight_g,
-        lead_time_days = excluded.lead_time_days,
-        safety_buffer = excluded.safety_buffer,
-        updated_at = excluded.updated_at;
-    `;
-
-    const invStmt = db.prepare(invQuery).bind(
+    `).bind(
       invId,
       cleanSku,
       input.barcode ?? null,
@@ -2340,34 +2216,82 @@ export class InventoryLedgerService {
       input.minStockAlert ?? defaultPolicy.minStockAlert,
       input.costPrice ?? 0,
       input.sellingPrice ?? 0,
-      now,
-      input.minStockAlert ?? null
-    );
-
-    const prodStmt = db.prepare(prodQuery).bind(
-      prodId,
-      cleanSku,
-      input.parentSku ?? null,
-      input.variantName ?? null,
-      input.categoryTag ?? null,
-      input.status || 'ACTIVE',
-      input.sellingPrice ?? 0,
-      input.costPrice ?? 0,
-      input.weightG ?? 0,
-      input.leadTimeDays ?? defaultPolicy.leadTimeDays,
-      input.safetyBuffer ?? defaultPolicy.safetyBuffer,
       now
     );
 
-    const upsertStmts: D1PreparedStatement[] = [invStmt, prodStmt];
+    const createProdStmt = db.prepare(`
+      INSERT INTO inventory_products (
+          id, sku, parent_sku, variant_name, category_tag,
+          status, unit_price, cost_price, weight_g,
+        lead_time_days, safety_buffer, updated_at
+      )
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE EXISTS (
+        SELECT 1 FROM inventory i
+        WHERE i.sku = ? AND i.id = ? AND i.cost_price = ? AND i.updated_at = ?
+      )
+    `).bind(
+      prodId,
+      cleanSku,
+      input.parentSku ?? null,
+        input.variantName ?? null,
+        input.categoryTag ?? null,
+        input.status || 'ACTIVE',
+        input.sellingPrice ?? 0,
+        input.costPrice ?? 0,
+      input.weightG ?? 0,
+      input.leadTimeDays ?? defaultPolicy.leadTimeDays,
+      input.safetyBuffer ?? defaultPolicy.safetyBuffer,
+      now,
+      cleanSku,
+      invId,
+      input.costPrice ?? 0,
+      now
+    );
+
+    const createStmts: D1PreparedStatement[] = [createInvStmt, createProdStmt];
+    if (openingStock > 0) {
+      createStmts.push(db.prepare(`
+        INSERT INTO stock_movements_ledger (
+          id, idempotency_key, sku, movement_type, delta_physical, delta_reserved,
+          physical_after, reserved_after, operator_id, note, created_at
+        ) VALUES (?, ?, ?, 'MANUAL_EDIT', ?, 0, ?, 0, ?, ?, ?)
+      `).bind(
+        `mov_open_${cleanSku}_${now}`,
+        `sku_opening:${cleanSku}:${now}`,
+        cleanSku,
+        openingStock,
+        openingStock,
+        input.operatorId || 'system',
+        'Opening balance recorded during SKU creation',
+        now
+      ));
+    }
     if (hasSettings) {
-      const provStmt = buildCostProvenanceUpsertStatement(db, cleanSku, upsertCostStatus, now);
-      if (provStmt) upsertStmts.push(provStmt);
+      const provStmt = buildConditionalCostProvenanceUpsertStatement(
+        db,
+        cleanSku,
+        upsertCostStatus,
+        now,
+        invId,
+        now,
+        input.costPrice ?? 0
+      );
+      if (provStmt) createStmts.push(provStmt);
     }
 
     try {
-      await db.batch(upsertStmts);
+      const results = await db.batch(createStmts);
+      const insertedInv = Number((results[0] as any)?.meta?.changes ?? 0);
+      if (insertedInv === 0) {
+        throw new InventoryLedgerError('SKU_ALREADY_EXISTS', 409, `SKU ${cleanSku} already exists in physical inventory.`);
+      }
     } catch (err: unknown) {
+      if (err instanceof InventoryLedgerError) throw err;
+      const errMsg = `${(err as any)?.message ?? ''} ${(err as any)?.cause?.message ?? ''}`;
+      if (/UNIQUE constraint failed|SQLITE_CONSTRAINT/i.test(errMsg)) {
+        throw new InventoryLedgerError('SKU_ALREADY_EXISTS', 409, `SKU ${cleanSku} already exists in physical inventory.`);
+      }
       if (isMissingTableError(err)) {
         throw new InventoryLedgerError(
           'MIGRATION_0009_REQUIRED',
@@ -4441,7 +4365,7 @@ export class InventoryLedgerService {
 
     for (const item of itemsToReceive) {
       const idempotencyKey = `po_recv:${cleanPoId}:${item.sku}`;
-      await this.adjustStockAtomic(db, {
+      const movement = await this.adjustStockAtomic(db, {
         idempotencyKey,
         sku: item.sku,
         deltaPhysical: item.receivedQuantity,
@@ -4455,8 +4379,8 @@ export class InventoryLedgerService {
 
       try {
         await db
-          .prepare('UPDATE purchase_order_items SET received_quantity = received_quantity + ? WHERE po_id = ? AND sku = ?')
-          .bind(item.receivedQuantity, cleanPoId, item.sku)
+          .prepare('UPDATE purchase_order_items SET received_quantity = MAX(received_quantity, ?) WHERE po_id = ? AND sku = ?')
+          .bind(movement.deltaPhysical, cleanPoId, item.sku)
           .run();
       } catch (err: unknown) {
         if (isMissingTableError(err)) {

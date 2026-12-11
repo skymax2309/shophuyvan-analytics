@@ -22,7 +22,6 @@ import {
 } from '../../services/app/src/modules/inventory/inventory-ledger.service.ts';
 import { createInventoryRoutes } from '../../services/app/src/modules/inventory/inventory.routes.ts';
 import { SkuMappingService } from '../../services/app/src/modules/inventory/sku-mapping.service.ts';
-import { InventoryService } from '../../services/app/src/modules/inventory/inventory.service.ts';
 import { InventoryPoolService } from '../../services/app/src/modules/inventory/inventory-pool.service.ts';
 import { LazadaOrderReconcilerService } from '../../services/app/src/modules/orders/lazada-order-reconciler.service.ts';
 import { OrderService } from '../../services/app/src/modules/orders/order.service.ts';
@@ -1392,7 +1391,7 @@ describe('R36 Data Integrity, Fail-Closed Migrations & Provenance', () => {
       const poolSvc = new InventoryPoolService();
       const skuMap = new SkuMappingService();
       const ledger = new InventoryLedgerService(skuMap);
-      const pos = new PosService(new InventoryService(skuMap), ledger);
+      const pos = new PosService(ledger);
       const orderSvc = new OrderService();
 
       const p1 = (await poolSvc.createPool(d1, { name: 'Pool Alpha', operationId: 'w-p1' }, 'admin')).pool.id;

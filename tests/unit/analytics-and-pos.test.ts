@@ -21,7 +21,14 @@ describe('Phase 6 Unit: Analytics Cache, POS Checkout & Packing Video', () => {
   });
 
   it('should calculate POS checkout total and generate atomic D1 statements', async () => {
-    const posService = new PosService();
+    let ledgerInput: any = null;
+    const ledgerStub = {
+      async deductPosCartAtomic(_db: any, input: any) {
+        ledgerInput = input;
+        return { posCode: input.posCode, poolId: input.poolId ?? null, replayed: false, deductedCount: input.items.length };
+      },
+    };
+    const posService = new PosService(ledgerStub as any);
 
     let executedBatch: any[] = [];
     const mockDb = {
@@ -59,6 +66,7 @@ describe('Phase 6 Unit: Analytics Cache, POS Checkout & Packing Video', () => {
     });
 
     assert.equal(receipt.success, true);
+    assert.equal(ledgerInput.items.length, 2, 'POS stock deduction must go through canonical ledger');
     assert.equal(receipt.totalAmount, 1900000); // 1.2M + 700k
     assert.equal(receipt.paymentMethod, 'QR_CODE');
     assert.equal(receipt.itemsCount, 2);
@@ -72,7 +80,9 @@ describe('Phase 6 Unit: Analytics Cache, POS Checkout & Packing Video', () => {
   });
 
   it('should reject POS checkout with empty item list', async () => {
-    const posService = new PosService();
+    let ledgerInput: any = null;
+    const ledgerStub = { async deductPosCartAtomic(_db: any, input: any) { ledgerInput = input; return { posCode: input.posCode, poolId: input.poolId ?? null, replayed: false, deductedCount: input.items.length }; } };
+    const posService = new PosService(ledgerStub as any);
     const mockDb = {} as any;
 
     await assert.rejects(

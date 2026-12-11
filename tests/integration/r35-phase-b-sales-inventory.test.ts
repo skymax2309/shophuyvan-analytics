@@ -51,7 +51,6 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     assert.equal(custom.from, '2026-11-01');
     assert.equal(custom.to, '2026-11-10');
   });
-
   it('B1: aggregates Sales Overview & Cashflow distinguishing verified settled from estimated', async () => {
     const rawDb = buildTestDb();
     const d1 = createD1(rawDb);
@@ -142,7 +141,6 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
       }
     }
   });
-
   it('B1 finance: never subtracts costs from an unrelated order; genuine zero stays zero', async () => {
     const rawDb = buildTestDb();
     try {
@@ -383,22 +381,20 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
       ratio: 1,
     });
 
-    // Sync with unofficial bridge mode
-    const syncRes = await invSvc.syncMasterStockToChannels(d1, registry, {
-      masterSku: 'SKU-TT',
-      availableStock: 50,
-      authContextMap: {
-        'tiktok:shop-tiktok-01': {
-          channel: 'tiktok',
-          shopId: 'shop-tiktok-01',
-          accessToken: 'placeholder',
-          appCategory: 'standard',
-        } as any,
-      },
-    });
+    // TikTok stock push is intentionally unsupported; Seller Center bridge is the only path.
+    const syncRes = await invSvc.syncChannels(d1, registry, { channel: 'tiktok', shopId: 'shop-tiktok-01' });
 
-    assert.equal(syncRes.errors.length, 1);
-    assert.match(syncRes.errors[0].error, /UNSUPPORTED: TikTok unofficial mode/);
+    assert.equal(syncRes.results.length, 1);
+    assert.equal(syncRes.results[0].status, 'UNSUPPORTED');
+    assert.equal(syncRes.results[0].reason, 'TIKTOK_UNOFFICIAL_NO_OUTBOUND_STOCK_PUSH');
+    let unscopedPushCalls = 0;
+    const unscopedRegistry = {
+      resolve: () => ({ pushInventory: async () => { unscopedPushCalls++; return { successCount: 1 }; } }),
+    } as any;
+    const unscoped = await invSvc.syncChannels(d1, unscopedRegistry, { channel: 'shopee', shopId: 'shop-shopee-01', masterSku: 'SKU-TT' });
+    assert.equal(unscoped.results[0].status, 'FAILED');
+    assert.equal(unscoped.results[0].error, 'POOL_ID_REQUIRED_FOR_OUTBOUND_STOCK_SYNC');
+    assert.equal(unscopedPushCalls, 0, 'Unscoped legacy path must never push marketplace stock');
   });
 
   it('B1 & B2: HTTP routes enforce RBAC and respond with standard envelopes', async () => {
@@ -458,7 +454,6 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     assert.equal(jsonInv.success, true);
     assert.ok(jsonInv.data.tabCounts);
   });
-
   it('B1: top products grouped by SKU and staff packing stats from audit logs', async () => {
     const rawDb = buildTestDb();
     const d1 = createD1(rawDb);
@@ -522,8 +517,14 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     });
     assert.equal(recvRes.success, true);
 
+    // Replaying a committed PO receipt must not double-count the PO line or physical stock.
+    await ledger.receivePurchaseOrder(d1, { poId: poRes.id, operatorId: 'lead' });
     const afterPo = (await ledger.listProducts(d1, { search: 'SKU-ROP' })).items[0];
-    assert.equal(afterPo.stock_quantity, 35); // 5 + 30
+    assert.equal(afterPo.stock_quantity, 35); // 5 + 30, not 5 + 30 + 30
+    const receivedLine = rawDb.prepare('SELECT received_quantity FROM purchase_order_items WHERE po_id = ? AND sku = ?').get(poRes.id, 'SKU-ROP') as { received_quantity: number };
+    assert.equal(receivedLine.received_quantity, 30);
+    const receiptMovements = rawDb.prepare('SELECT COUNT(*) AS count FROM stock_movements_ledger WHERE idempotency_key = ?').get(`po_recv:${poRes.id}:SKU-ROP`) as { count: number };
+    assert.equal(receiptMovements.count, 1);
 
     // 3. Locations CRUD
     await ledger.upsertLocation(d1, {
@@ -1382,7 +1383,7 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     const d1 = createD1(rawDb);
     const ledger = new InventoryLedgerService();
     const mappingSvc = new SkuMappingService();
-    const invSvc = new InventoryService(ledger, mappingSvc);
+    const invSvc = new InventoryService(mappingSvc);
 
     rawDb.exec(`
       INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
@@ -1481,7 +1482,7 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     const d1 = createD1(rawDb);
     const ledger = new InventoryLedgerService();
     const mappingSvc = new SkuMappingService();
-    const invSvc = new InventoryService(ledger, mappingSvc);
+    const invSvc = new InventoryService(mappingSvc);
 
     rawDb.exec(`
       INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
@@ -1564,7 +1565,7 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
   it('Catalog search, mappingState filter, draftComponents & masterSkuMeta roundtrip cleanly', async () => {
     const rawDb = buildTestDb();
     const d1 = createD1(rawDb);
-    const invSvc = new InventoryService(d1);
+    const invSvc = new InventoryService();
     const ledger = new InventoryLedgerService();
     const mappingSvc = new SkuMappingService();
     rawDb.prepare(`
@@ -1657,7 +1658,7 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
   it('POST /api/v1/inventory/recipes/unlink: ADMIN unlinks ACTIVE variant, preserves immutable history, moves to PENDING_MAPPING, and rejects non-ADMIN (403)', async () => {
     const rawDb = buildTestDb();
     const d1 = createD1(rawDb);
-    const invSvc = new InventoryService(d1);
+    const invSvc = new InventoryService();
     const ledger = new InventoryLedgerService();
     const mappingSvc = new SkuMappingService();
     rawDb.prepare(`
@@ -1758,7 +1759,7 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
   it('Unlink persists across sync-page and bulk auto-activate-exact, and allows manual or allowRelink recovery', async () => {
     const rawDb = buildTestDb();
     const d1 = createD1(rawDb);
-    const invSvc = new InventoryService(d1);
+    const invSvc = new InventoryService();
     const ledger = new InventoryLedgerService();
     const mappingSvc = new SkuMappingService();
     rawDb.prepare(`

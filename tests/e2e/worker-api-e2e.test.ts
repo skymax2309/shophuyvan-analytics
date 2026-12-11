@@ -259,7 +259,7 @@ describe('Phase 7 Full-Stack E2E: Hono Worker API Runtime', () => {
     assert.equal(json.meta.pagination.page, 1);
   });
 
-  it('7. POST /api/v1/pos/checkout should complete retail counter checkout', async () => {
+  it('7. POST /api/v1/pos/checkout fails closed without canonical stock ledger', async () => {
     const posPayload = {
       tenantId: 'tenant_default',
       cashierId: 'cashier_01',
@@ -275,12 +275,10 @@ describe('Phase 7 Full-Stack E2E: Hono Worker API Runtime', () => {
     });
 
     const res = await app.fetch(req, mockEnv as any);
-    assert.equal(res.status, 200);
+    assert.equal(res.status, 503);
 
     const json = (await res.json()) as any;
-    assert.equal(json.success, true);
-    assert.equal(json.data.totalAmount, 1250000);
-    assert.ok(json.data.posCode.startsWith('POS_'));
+    assert.equal(json.success, false);
   });
 
   it('8. DELETE /api/v1/shops/:id should delete shop record from D1', async () => {

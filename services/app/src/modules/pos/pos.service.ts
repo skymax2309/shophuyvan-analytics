@@ -3,24 +3,7 @@
  * Manages store counter orders and real-time inventory deductions.
  */
 
-import { InventoryService } from '../inventory/inventory.service.ts';
 import { InventoryLedgerService } from '../inventory/inventory-ledger.service.ts';
-
-async function hasCanonicalStockLedger(db: D1Database): Promise<boolean> {
-  if (!db || typeof db.prepare !== 'function') return false;
-  try {
-    const probe = db.prepare('SELECT 1') as any;
-    if (!probe || typeof probe.first !== 'function') return false;
-    const row = await db
-      .prepare("SELECT COUNT(*) as cnt FROM sqlite_master WHERE type = 'table' AND name = 'stock_movements_ledger'")
-      .first<{ cnt?: number }>();
-    return Number(row?.cnt ?? 0) === 1;
-  } catch (err) {
-    const msg = String((err as any)?.message ?? err ?? '');
-    if (/no such table/i.test(msg)) return false;
-    throw err;
-  }
-}
 
 export interface PosCheckoutInput {
   readonly tenantId?: string;
@@ -49,11 +32,9 @@ export interface PosCheckoutReceipt {
 }
 
 export class PosService {
-  private readonly inventoryService: InventoryService;
   private readonly ledgerService: InventoryLedgerService;
 
-  constructor(inventoryService?: InventoryService, ledgerService?: InventoryLedgerService) {
-    this.inventoryService = inventoryService ?? new InventoryService();
+  constructor(ledgerService?: InventoryLedgerService) {
     this.ledgerService = ledgerService ?? new InventoryLedgerService();
   }
 
@@ -83,34 +64,16 @@ export class PosService {
     const effectivePayment = input.paymentMethod ?? 'CASH';
     const effectiveTenant = input.tenantId ?? 'tenant_omihub_default';
 
-    // 1. Deduct Master SKU inventory in D1
-    let resolvedPoolId: string | null | undefined = input.poolId;
-    let replayed = false;
-    if (await hasCanonicalStockLedger(db)) {
-      const deduction = await this.ledgerService.deductPosCartAtomic(db, {
-        posCode,
-        poolId: input.poolId,
-        operatorId: effectiveCashier,
-        items: input.items.map((item) => ({ sku: item.sku, quantity: item.quantity })),
-        note: `POS checkout ${posCode} (${effectivePayment})`,
-      });
-      resolvedPoolId = deduction.poolId;
-      replayed = deduction.replayed;
-    } else {
-      for (const item of input.items) {
-        const existing = await db.prepare('SELECT stock_quantity FROM inventory WHERE sku = ? LIMIT 1')
-          .bind(item.sku)
-          .first<{ stock_quantity: number }>();
-
-        if (existing) {
-          const newStock = Math.max(0, existing.stock_quantity - item.quantity);
-          await this.inventoryService.updateMasterStockWithDiffCheck(db, {
-            sku: item.sku,
-            newStockQuantity: newStock,
-          });
-        }
-      }
-    }
+    // POS writes are Ledger-only. Missing migrations/ledger must fail closed; no direct inventory fallback.
+    const deduction = await this.ledgerService.deductPosCartAtomic(db, {
+      posCode,
+      poolId: input.poolId,
+      operatorId: effectiveCashier,
+      items: input.items.map((item) => ({ sku: item.sku, quantity: item.quantity })),
+      note: `POS checkout ${posCode} (${effectivePayment})`,
+    });
+    const resolvedPoolId: string | null = deduction.poolId;
+    const replayed = deduction.replayed;
 
     if (!replayed) {
       // 2. Persist pos_orders record in D1

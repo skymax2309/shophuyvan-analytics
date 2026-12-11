@@ -155,7 +155,7 @@ describe('Step 4A Unit & Contract: OmiHubApiClient against Hono Worker Runtime',
       paymentMethod: 'QR_CODE',
       items: [{ sku: 'K259', quantity: 2, price: 37400 }],
     });
-    assert.equal(pos.ok, true);
-    assert.equal(pos.data?.totalAmount, 74800);
+    assert.equal(pos.ok, false);
+    assert.equal(pos.data, undefined);
   });
 });

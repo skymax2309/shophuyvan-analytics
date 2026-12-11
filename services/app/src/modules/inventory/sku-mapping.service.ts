@@ -2497,16 +2497,6 @@ export class SkuMappingService {
   }
 
   /**
-   * Calculates channel available stock based on Master SKU stock and combo conversion ratio
-   * e.g. 50 units in warehouse with ratio 24 = 2 cartons available on marketplace
-   */
-  calculateChannelStock(masterStockAvailable: number, ratio: number = 1): number {
-    const safeRatio = Math.max(1, Math.floor(ratio));
-    const safeStock = Math.max(0, Math.floor(masterStockAvailable));
-    return Math.floor(safeStock / safeRatio);
-  }
-
-  /**
    * Upserts a channel SKU mapping linked to a Master SKU
    */
   async upsertMapping(db: D1Database, input: SkuChannelMappingInput): Promise<void> {
@@ -2540,25 +2530,6 @@ export class SkuMappingService {
       ratio,
       now
     ).run();
-  }
-
-  /**
-   * Retrieves all active channel mappings for a Master SKU using Composite Index
-   */
-  async getMappingsByMasterSku(
-    db: D1Database,
-    masterSku: string,
-    onlyAutoSync = true
-  ): Promise<ReadonlyArray<SkuChannelMappingEntity>> {
-    let query = 'SELECT * FROM sku_channel_mappings WHERE master_sku = ?';
-    const bindArgs: any[] = [masterSku];
-
-    if (onlyAutoSync) {
-      query += ' AND auto_sync_stock = 1';
-    }
-
-    const res = await db.prepare(query).bind(...bindArgs).all<SkuChannelMappingEntity>();
-    return res.results ?? [];
   }
 
   /**
@@ -2623,22 +2594,4 @@ export class SkuMappingService {
     };
   }
 
-  /**
-   * Deletes a channel SKU mapping by id
-   */
-  async deleteMapping(
-    db: D1Database,
-    id: string,
-    tenantId?: string
-  ): Promise<{ success: boolean; deleted: boolean }> {
-    let query = 'DELETE FROM sku_channel_mappings WHERE id = ?';
-    const binds: any[] = [id];
-    if (tenantId) {
-      query += ' AND tenant_id = ?';
-      binds.push(tenantId);
-    }
-    const res = await db.prepare(query).bind(...binds).run();
-    const changes = Number((res as any)?.meta?.changes ?? 0);
-    return { success: true, deleted: changes > 0 };
-  }
 }
