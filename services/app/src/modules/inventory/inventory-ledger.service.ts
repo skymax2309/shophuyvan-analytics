@@ -118,6 +118,7 @@ function normalizeScopeShopIds(scopeShopIds: unknown): ReadonlyArray<string> | n
 }
 
 const ledgerPoolColumnCache = new WeakSet<object>();
+const ledgerReceiptColumnCache = new WeakSet<object>();
 const productOwnerImageColumnCache = new WeakSet<object>();
 const orderItemsMarketplaceColCache = new WeakSet<object>();
 
@@ -289,6 +290,7 @@ export interface AdjustStockAtomicParams {
   readonly note?: string | null;
   readonly allowNegativeAvailable?: boolean;
   readonly enforceAvailableNonNegative?: boolean;
+  readonly purchaseOrderReceipt?: { readonly receiptId: string; readonly itemId: string };
 }
 
 export interface AdjustStockResult {
@@ -730,7 +732,14 @@ export class InventoryLedgerService {
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
       // 1. Idempotent check
       const existing = await this.findLedgerByIdempotencyKey(db, cleanIdempotencyKey);
-    if (existing) {
+      if (existing) {
+        if (params.purchaseOrderReceipt && (
+          Number(existing.delta_physical) !== deltaPhysical ||
+          String(existing.po_receipt_id || '') !== params.purchaseOrderReceipt.receiptId ||
+          String(existing.po_receipt_item_id || '') !== params.purchaseOrderReceipt.itemId
+        )) {
+          throw new InventoryLedgerError('RECEIPT_ID_REUSED', 409, 'The receiptId is already committed with a different receipt payload.');
+        }
         return this.mapLedgerReplay(existing);
       }
 
@@ -917,11 +926,16 @@ export class InventoryLedgerService {
       }
 
       const ledgerIdx = stmts.length;
+      const receiptColumns = params.purchaseOrderReceipt ? ', po_receipt_id, po_receipt_item_id' : '';
+      const receiptValues = params.purchaseOrderReceipt ? ', ?, ?' : '';
+      const receiptBinds = params.purchaseOrderReceipt
+        ? [params.purchaseOrderReceipt.receiptId, params.purchaseOrderReceipt.itemId]
+        : [];
       if (applyPoolLogic && hasPoolCol) {
         stmts.push(
           db
             .prepare(
-              `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at, pool_id) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+              `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at, pool_id${receiptColumns}) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${receiptValues});`
             )
             .bind(
               ledgerId,
@@ -938,14 +952,15 @@ export class InventoryLedgerService {
               params.operatorId || 'system',
               params.note ?? null,
               casUpdatedAt,
-              effectivePoolId
+              effectivePoolId,
+              ...receiptBinds
             )
         );
       } else {
         stmts.push(
           db
             .prepare(
-              `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+              `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at${receiptColumns}) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${receiptValues});`
             )
             .bind(
               ledgerId,
@@ -961,7 +976,8 @@ export class InventoryLedgerService {
               targetReserved,
               params.operatorId || 'system',
               params.note ?? null,
-              casUpdatedAt
+              casUpdatedAt,
+              ...receiptBinds
             )
         );
       }
@@ -1004,17 +1020,27 @@ export class InventoryLedgerService {
           reserved_delta: deltaReserved,
         };
       } catch (err: unknown) {
-      if (err instanceof InventoryLedgerError) throw err;
-      if (isMissingTableError(err)) {
-        throw new InventoryLedgerError(
-          'MIGRATION_0009_REQUIRED',
+        if (err instanceof InventoryLedgerError) throw err;
+        if (/PO_RECEIPT_OVER_ORDERED|PO_RECEIPT_INVALID/.test(getErrorMessage(err))) {
+          throw new InventoryLedgerError('PO_RECEIPT_CONFLICT', 409, 'Purchase order receipt exceeds the remaining ordered quantity or the PO is cancelled.');
+        }
+        if (isMissingTableError(err)) {
+          throw new InventoryLedgerError(
+            'MIGRATION_0009_REQUIRED',
             503,
-          'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
-        );
+            'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
+          );
         }
         if (isCasSkuNotNullError(err) || isLedgerIdempotencyUniqueError(err)) {
           const replayed = await this.findLedgerByIdempotencyKey(db, cleanIdempotencyKey);
           if (replayed) {
+            if (params.purchaseOrderReceipt && (
+              Number(replayed.delta_physical) !== deltaPhysical ||
+              String(replayed.po_receipt_id || '') !== params.purchaseOrderReceipt.receiptId ||
+              String(replayed.po_receipt_item_id || '') !== params.purchaseOrderReceipt.itemId
+            )) {
+              throw new InventoryLedgerError('RECEIPT_ID_REUSED', 409, 'The receiptId is already committed with a different receipt payload.');
+            }
             return this.mapLedgerReplay(replayed);
           }
           continue;
@@ -4320,94 +4346,136 @@ export class InventoryLedgerService {
       poId: string;
       operatorId: string;
       poolId?: string | null;
+      receiptId?: string;
       items?: ReadonlyArray<{ sku: string; receivedQuantity: number }>;
     }
   ): Promise<{ success: boolean; poId: string; poolId?: string | null; receivedItemsCount: number }> {
     const cleanPoId = typeof params?.poId === 'string' ? params.poId.trim() : '';
-    if (!cleanPoId) {
-      throw new InventoryLedgerError('INVALID_INPUT', 400, 'poId is required.');
-    }
+    if (!cleanPoId) throw new InventoryLedgerError('INVALID_INPUT', 400, 'poId is required.');
 
     await this.assertMigration0009Ready(db);
-
+    const hasReceiptColumns = await hasTableColumnCached(db, 'stock_movements_ledger', 'po_receipt_id', ledgerReceiptColumnCache);
+    if (!hasReceiptColumns) {
+      throw new InventoryLedgerError('MIGRATION_0022_REQUIRED', 503, 'Migration 0022 (atomic PO receipt events) is required before receiving purchase orders.');
+    }
     const targetPoolId = normalizeTargetPoolId(params.poolId);
-    const po = await db
-      .prepare('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1')
-      .bind(cleanPoId)
-      .first<any>();
-
-    if (!po) {
-      throw new InventoryLedgerError('PO_NOT_FOUND', 404, `Purchase Order ${cleanPoId} not found.`);
+    const suppliedReceiptId = typeof params.receiptId === 'string' ? params.receiptId.trim() : '';
+    if (suppliedReceiptId.length > 128 || /[\u0000-\u001f\u007f]/.test(suppliedReceiptId)) {
+      throw new InventoryLedgerError('INVALID_RECEIPT_ID', 400, 'receiptId must be a valid identifier up to 128 characters.');
+    }
+    const po = await db.prepare('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1').bind(cleanPoId).first<any>();
+    if (!po) throw new InventoryLedgerError('PO_NOT_FOUND', 404, 'Purchase Order ' + cleanPoId + ' not found.');
+    if (String(po.status || '').toUpperCase() === 'CANCELLED') {
+      throw new InventoryLedgerError('PO_CANCELLED', 409, 'Cancelled purchase orders cannot receive goods.');
     }
 
-    const now = Date.now();
-    let itemsToReceive = params.items;
+    const poItemsResult = await db.prepare(
+      'SELECT id, sku, quantity, received_quantity FROM purchase_order_items WHERE po_id = ? ORDER BY created_at ASC, id ASC'
+    ).bind(cleanPoId).all<any>();
+    const poItems = Array.isArray(poItemsResult.results) ? poItemsResult.results : [];
+    if (!poItems.length) throw new InventoryLedgerError('PO_ITEMS_NOT_FOUND', 409, 'Purchase order has no receipt lines.');
 
-    if (!itemsToReceive || itemsToReceive.length === 0) {
-      // Load PO items from DB (fail-closed if purchase_order_items missing)
-      try {
-        const poItems = await db
-          .prepare('SELECT sku, quantity FROM purchase_order_items WHERE po_id = ?')
-          .bind(cleanPoId)
-          .all<any>();
-        itemsToReceive = (poItems.results || []).map((i) => ({ sku: i.sku, receivedQuantity: i.quantity }));
-      } catch (err: unknown) {
-        if (isMissingTableError(err)) {
-          throw new InventoryLedgerError(
-            'MIGRATION_0009_REQUIRED',
-            503,
-            'Migration 0009 (purchase_order_items) is required before receiving purchase orders.'
-          );
+    const remainingByLine = new Map<string, number>();
+    for (const line of poItems) {
+      const ordered = Number(line.quantity);
+      const received = Number(line.received_quantity || 0);
+      if (!Number.isInteger(ordered) || ordered <= 0 || !Number.isInteger(received) || received < 0 || received > ordered) {
+        throw new InventoryLedgerError('PO_LINE_INVALID', 409, 'Purchase order line ' + line.id + ' has invalid quantities.');
+      }
+      remainingByLine.set(String(line.id), ordered - received);
+    }
+
+    const requests = params.items && params.items.length
+      ? params.items
+      : poItems
+          .map((line: any) => ({ sku: String(line.sku), receivedQuantity: remainingByLine.get(String(line.id)) || 0 }))
+          .filter((item) => item.receivedQuantity > 0);
+    if (!requests.length) {
+      return { success: true, poId: cleanPoId, ...(targetPoolId !== undefined ? { poolId: targetPoolId } : {}), receivedItemsCount: 0 };
+    }
+    const effectiveRequests: typeof requests[number][] = [];
+    for (const request of requests) {
+      const requestSku = typeof request?.sku === 'string' ? request.sku.trim() : '';
+      if (suppliedReceiptId) {
+        const matchingLineIds = poItems
+          .filter((line: any) => String(line.sku) === requestSku)
+          .map((line: any) => String(line.id));
+        if (matchingLineIds.length) {
+          const receiptReplay = await db.prepare(
+            'SELECT COALESCE(SUM(delta_physical), 0) AS quantity FROM stock_movements_ledger WHERE po_receipt_id = ? AND po_receipt_item_id IN (' + matchingLineIds.map(() => '?').join(', ') + ')'
+          ).bind(suppliedReceiptId, ...matchingLineIds).first<{ quantity: number }>();
+          const replayQuantity = Number(receiptReplay?.quantity || 0);
+          if (replayQuantity > 0) {
+            if (replayQuantity !== Number(request.receivedQuantity)) {
+              throw new InventoryLedgerError('RECEIPT_ID_REUSED', 409, 'receiptId was already used with a different quantity for SKU ' + requestSku + '.');
+            }
+            continue;
+          }
         }
-        throw err;
+      } else {
+        const legacyKey = 'po_recv:' + cleanPoId + ':' + requestSku;
+        if (await this.findLedgerByIdempotencyKey(db, legacyKey)) continue;
+      }
+      effectiveRequests.push(request);
+    }
+    if (!effectiveRequests.length) {
+      return { success: true, poId: cleanPoId, ...(targetPoolId !== undefined ? { poolId: targetPoolId } : {}), receivedItemsCount: 0 };
+    }
+
+    const allocations: Array<{ line: any; quantity: number }> = [];
+    for (const request of effectiveRequests) {
+      const sku = typeof request?.sku === 'string' ? request.sku.trim() : '';
+      const quantity = parseFiniteInteger(request?.receivedQuantity);
+      if (!sku || quantity === null || quantity <= 0) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'Each receipt line requires a SKU and positive integer receivedQuantity.');
+      }
+      let unallocated = quantity;
+      for (const line of poItems.filter((candidate: any) => String(candidate.sku) === sku)) {
+        const lineId = String(line.id);
+        const remaining = remainingByLine.get(lineId) || 0;
+        if (remaining <= 0) continue;
+        const take = Math.min(remaining, unallocated);
+        if (take > 0) {
+          allocations.push({ line, quantity: take });
+          remainingByLine.set(lineId, remaining - take);
+          unallocated -= take;
+        }
+        if (unallocated === 0) break;
+      }
+      if (unallocated > 0) {
+        throw new InventoryLedgerError('PO_RECEIPT_CONFLICT', 409, 'Receipt for SKU ' + sku + ' exceeds the remaining ordered quantity.');
       }
     }
 
-    for (const item of itemsToReceive) {
-      const idempotencyKey = `po_recv:${cleanPoId}:${item.sku}`;
-      const movement = await this.adjustStockAtomic(db, {
+    const receiptEventId = suppliedReceiptId || 'legacy:' + cleanPoId;
+    for (const allocation of allocations) {
+      const lineId = String(allocation.line.id);
+      const sku = String(allocation.line.sku);
+      const idempotencyKey = suppliedReceiptId
+        ? 'po_recv:' + cleanPoId + ':' + suppliedReceiptId + ':' + lineId
+        : 'po_recv:' + cleanPoId + ':' + sku;
+      await this.adjustStockAtomic(db, {
         idempotencyKey,
-        sku: item.sku,
-        deltaPhysical: item.receivedQuantity,
+        sku,
+        deltaPhysical: allocation.quantity,
         deltaReserved: 0,
         movementType: 'IMPORT_RECEIPT',
         poolId: targetPoolId,
         writeScopeOperation: 'IMPORT',
         operatorId: params.operatorId,
-        note: `PO ${po.po_code} receipt`,
+        note: 'PO ' + po.po_code + ' receipt',
+        purchaseOrderReceipt: { receiptId: receiptEventId, itemId: lineId },
       });
-
-      try {
-        await db
-          .prepare('UPDATE purchase_order_items SET received_quantity = MAX(received_quantity, ?) WHERE po_id = ? AND sku = ?')
-          .bind(movement.deltaPhysical, cleanPoId, item.sku)
-          .run();
-      } catch (err: unknown) {
-        if (isMissingTableError(err)) {
-          throw new InventoryLedgerError(
-            'MIGRATION_0009_REQUIRED',
-            503,
-            'Migration 0009 (purchase_order_items) is required before receiving purchase orders.'
-          );
-        }
-        throw err;
-      }
     }
-
-    await db
-      .prepare("UPDATE purchase_orders SET status = 'RECEIVED', updated_at = ? WHERE id = ?")
-      .bind(now, cleanPoId)
-      .run();
 
     invalidateInventoryProductReadCaches(db);
     return {
       success: true,
       poId: cleanPoId,
       ...(targetPoolId !== undefined ? { poolId: targetPoolId } : {}),
-      receivedItemsCount: itemsToReceive.length,
+      receivedItemsCount: allocations.length,
     };
   }
-
   /**
    * Direct/Quick PO receipt endpoint helper used by UI PO receipt modal (/po/receipt).
    * Ensures target SKUs exist, creates missing PO header/lines idempotently, and delegates
@@ -4420,6 +4488,7 @@ export class InventoryLedgerService {
       supplierName?: string;
       operatorId: string;
       poolId?: string | null;
+      receiptId?: string;
       items: ReadonlyArray<{ sku: string; receivedQuantity?: number; quantity?: number; unitCost?: number }>;
     }
   ): Promise<{ success: boolean; poId: string; poolId?: string | null; receivedItemsCount: number }> {
@@ -4487,6 +4556,7 @@ export class InventoryLedgerService {
       poId: resolvedPo.id,
       operatorId: params.operatorId,
       poolId: targetPoolId,
+      receiptId: params.receiptId,
       items: normalizedItems.map(({ sku, receivedQuantity }) => ({ sku, receivedQuantity })),
     });
   }

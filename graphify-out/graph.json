@@ -4743,7 +4743,7 @@
       "label": "bootWarehouseViews()",
       "file_type": "code",
       "source_file": "apps/fe/js/inventory/warehouse-inventory.js",
-      "source_location": "L2302",
+      "source_location": "L2312",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22139,11 +22139,19 @@
       "_origin": "ast"
     },
     {
+      "id": "services_app_src_modules_inventory_inventory_ledger_service_ledgerreceiptcolumncache",
+      "label": "ledgerReceiptColumnCache",
+      "file_type": "code",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L121",
+      "_origin": "ast"
+    },
+    {
       "id": "services_app_src_modules_inventory_inventory_ledger_service_productownerimagecolumncache",
       "label": "productOwnerImageColumnCache",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L121",
+      "source_location": "L122",
       "_origin": "ast"
     },
     {
@@ -22151,7 +22159,7 @@
       "label": "orderItemsMarketplaceColCache",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L122",
+      "source_location": "L123",
       "_origin": "ast"
     },
     {
@@ -22159,7 +22167,7 @@
       "label": "tabCountsCacheByDb",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L126",
+      "source_location": "L127",
       "_origin": "ast"
     },
     {
@@ -22167,7 +22175,7 @@
       "label": "thumbnailCacheByDb",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L127",
+      "source_location": "L128",
       "_origin": "ast"
     },
     {
@@ -22175,7 +22183,7 @@
       "label": "invalidateInventoryProductReadCaches()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L132",
+      "source_location": "L133",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22184,7 +22192,7 @@
       "label": "hasTableColumnCached()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L145",
+      "source_location": "L146",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22193,7 +22201,7 @@
       "label": "isPoolRuntimeEnabled()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L174",
+      "source_location": "L175",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22202,7 +22210,7 @@
       "label": "normalizeTargetPoolId()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L186",
+      "source_location": "L187",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22211,7 +22219,7 @@
       "label": "validateOwnerProductImageUrl()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L200",
+      "source_location": "L201",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22220,7 +22228,7 @@
       "label": "computeBulkPreviewToken()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L236",
+      "source_location": "L237",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22229,7 +22237,7 @@
       "label": "StockMovementLedgerEntity",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L256",
+      "source_location": "L257",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22239,7 +22247,7 @@
       "label": "AdjustStockAtomicParams",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L274",
+      "source_location": "L275",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22249,7 +22257,7 @@
       "label": "AdjustStockResult",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L294",
+      "source_location": "L296",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22259,7 +22267,7 @@
       "label": "OrderLifecycleParams",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L311",
+      "source_location": "L313",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22269,7 +22277,7 @@
       "label": "ProductImageSource",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L320",
+      "source_location": "L322",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22279,7 +22287,7 @@
       "label": "ProductPoolBalanceItem",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L339",
+      "source_location": "L341",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22289,7 +22297,7 @@
       "label": "ActivePoolOption",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L345",
+      "source_location": "L347",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22299,7 +22307,7 @@
       "label": "ProductViewItem",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L350",
+      "source_location": "L352",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22309,7 +22317,7 @@
       "label": "ListProductsParams",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L366",
+      "source_location": "L368",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22319,7 +22327,7 @@
       "label": "ListProductsResult",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L374",
+      "source_location": "L376",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22329,7 +22337,7 @@
       "label": "UpsertProductInput",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L387",
+      "source_location": "L389",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22339,7 +22347,7 @@
       "label": "BulkAdjustParams",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L407",
+      "source_location": "L409",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22349,7 +22357,7 @@
       "label": "BulkAdjustPreviewRow",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L417",
+      "source_location": "L419",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22359,7 +22367,7 @@
       "label": "RopWarningItem",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L426",
+      "source_location": "L428",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22369,7 +22377,7 @@
       "label": "PurchaseOrderItemInput",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L438",
+      "source_location": "L440",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22379,7 +22387,7 @@
       "label": "CreatePurchaseOrderInput",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L444",
+      "source_location": "L446",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22389,7 +22397,7 @@
       "label": "InventoryLedgerService",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L452",
+      "source_location": "L454",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast"
@@ -22399,7 +22407,7 @@
       "label": ".constructor()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L455",
+      "source_location": "L457",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22408,7 +22416,7 @@
       "label": ".assertMigration0009Ready()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L463",
+      "source_location": "L465",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22417,7 +22425,7 @@
       "label": ".mapLedgerReplay()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L487",
+      "source_location": "L489",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22426,7 +22434,7 @@
       "label": ".resolveWriteScopeOperation()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L506",
+      "source_location": "L508",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22435,7 +22443,7 @@
       "label": ".assertPoolWritable()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L516",
+      "source_location": "L518",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22444,7 +22452,7 @@
       "label": ".readSkuPoolAllocationState()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L537",
+      "source_location": "L539",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22453,7 +22461,7 @@
       "label": ".appendPoolBalanceStatements()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L567",
+      "source_location": "L569",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22462,7 +22470,7 @@
       "label": ".findLedgerByIdempotencyKey()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L607",
+      "source_location": "L609",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22471,7 +22479,7 @@
       "label": ".assertShopAndSkuOwnership()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L629",
+      "source_location": "L631",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22480,7 +22488,7 @@
       "label": ".adjustStockAtomic()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L673",
+      "source_location": "L675",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22489,7 +22497,7 @@
       "label": ".deductPosCartAtomic()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1036",
+      "source_location": "L1062",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22498,7 +22506,7 @@
       "label": ".poolLifecycleError()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1331",
+      "source_location": "L1357",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22507,7 +22515,7 @@
       "label": ".readPoolOrderReservation()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1345",
+      "source_location": "L1371",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22516,7 +22524,7 @@
       "label": ".validatePoolOrderCandidateInput()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1365",
+      "source_location": "L1391",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22525,7 +22533,7 @@
       "label": ".reservePoolOrderCandidate()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1373",
+      "source_location": "L1399",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22534,7 +22542,7 @@
       "label": ".transitionPoolOrderCandidate()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1398",
+      "source_location": "L1424",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22543,7 +22551,7 @@
       "label": ".receivePoolReturnCandidate()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1430",
+      "source_location": "L1456",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22552,7 +22560,7 @@
       "label": ".readPoolReturnProgress()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1477",
+      "source_location": "L1503",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22561,7 +22569,7 @@
       "label": ".resolveMasterSkuAndQty()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1497",
+      "source_location": "L1523",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22570,7 +22578,7 @@
       "label": ".reserveStockForOrder()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1515",
+      "source_location": "L1541",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22579,7 +22587,7 @@
       "label": ".commitOrderFulfillment()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1537",
+      "source_location": "L1563",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22588,7 +22596,7 @@
       "label": ".releaseOrderReservation()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1559",
+      "source_location": "L1585",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22597,7 +22605,7 @@
       "label": ".resolveReturnRestockComponents()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1581",
+      "source_location": "L1607",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22606,7 +22614,7 @@
       "label": ".restockReturnedOrder()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1591",
+      "source_location": "L1617",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22615,7 +22623,7 @@
       "label": ".listProducts()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1651",
+      "source_location": "L1677",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22624,7 +22632,7 @@
       "label": ".setProductOwnerImage()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2078",
+      "source_location": "L2104",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22633,7 +22641,7 @@
       "label": ".getProductsList()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2169",
+      "source_location": "L2195",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22642,7 +22650,7 @@
       "label": ".upsertProduct()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2176",
+      "source_location": "L2202",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22651,7 +22659,7 @@
       "label": ".validateNewSkuFormat()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2309",
+      "source_location": "L2335",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22660,7 +22668,7 @@
       "label": ".validateSkuRenamePreconditions()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2320",
+      "source_location": "L2346",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22669,7 +22677,7 @@
       "label": ".buildRenameDependentStatements()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2354",
+      "source_location": "L2380",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22678,7 +22686,7 @@
       "label": ".mapPoolEditError()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2386",
+      "source_location": "L2412",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22687,7 +22695,7 @@
       "label": ".validateMultiPoolBalances()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2402",
+      "source_location": "L2428",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22696,7 +22704,7 @@
       "label": ".applyMultiPoolStockEdit()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2429",
+      "source_location": "L2455",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22705,7 +22713,7 @@
       "label": ".quickEditSku()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2540",
+      "source_location": "L2566",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22714,7 +22722,7 @@
       "label": ".hideOrDeleteProduct()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2752",
+      "source_location": "L2778",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22723,7 +22731,7 @@
       "label": ".previewBulkAdjust()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2835",
+      "source_location": "L2861",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22732,7 +22740,7 @@
       "label": ".applyBulkAdjust()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3129",
+      "source_location": "L3155",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22741,7 +22749,7 @@
       "label": ".rollbackBulkAdjust()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3803",
+      "source_location": "L3829",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22750,7 +22758,7 @@
       "label": ".updateStockAlertThreshold()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4127",
+      "source_location": "L4153",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22759,7 +22767,7 @@
       "label": ".listStockAlerts()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4152",
+      "source_location": "L4178",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22768,7 +22776,7 @@
       "label": ".getRopWarnings()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4177",
+      "source_location": "L4203",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22777,7 +22785,7 @@
       "label": ".listPurchaseOrders()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4235",
+      "source_location": "L4261",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22786,7 +22794,7 @@
       "label": ".createPurchaseOrder()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4253",
+      "source_location": "L4279",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22795,7 +22803,7 @@
       "label": ".receivePurchaseOrder()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4317",
+      "source_location": "L4343",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22804,7 +22812,7 @@
       "label": ".receiveQuickPoReceipt()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4416",
+      "source_location": "L4484",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22813,7 +22821,7 @@
       "label": ".listLocations()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4497",
+      "source_location": "L4567",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22822,7 +22830,7 @@
       "label": ".upsertLocation()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4506",
+      "source_location": "L4576",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22831,7 +22839,7 @@
       "label": ".getWriterSupport()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4536",
+      "source_location": "L4606",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22840,7 +22848,7 @@
       "label": ".applyMarketplaceReconciliationBatch()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4549",
+      "source_location": "L4619",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22849,7 +22857,7 @@
       "label": ".batchUpdateSkuCostPrices()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4584",
+      "source_location": "L4654",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22858,7 +22866,7 @@
       "label": ".summarizeObservedPeriod()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4597",
+      "source_location": "L4667",
       "_callable": true,
       "_origin": "ast"
     },
@@ -22867,7 +22875,7 @@
       "label": ".listStockLedger()",
       "file_type": "code",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4611",
+      "source_location": "L4681",
       "_callable": true,
       "_origin": "ast"
     },
@@ -30871,7 +30879,7 @@
       "label": "prepare()",
       "file_type": "code",
       "source_file": "tests/integration/r35-phase-b-sales-inventory.test.ts",
-      "source_location": "L557",
+      "source_location": "L653",
       "_callable": true,
       "_origin": "ast"
     },
@@ -30880,7 +30888,7 @@
       "label": "batch()",
       "file_type": "code",
       "source_file": "tests/integration/r35-phase-b-sales-inventory.test.ts",
-      "source_location": "L1014",
+      "source_location": "L1110",
       "_callable": true,
       "_origin": "ast"
     },
@@ -64319,7 +64327,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/inventory/warehouse-inventory.js",
-      "source_location": "L2302",
+      "source_location": "L2312",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -64419,7 +64427,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/inventory/warehouse-inventory.js",
-      "source_location": "L2288",
+      "source_location": "L2298",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -64431,7 +64439,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "apps/fe/js/inventory/warehouse-inventory.js",
-      "source_location": "L2313",
+      "source_location": "L2323",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -64442,7 +64450,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "apps/fe/js/inventory/warehouse-inventory.js",
-      "source_location": "L2315",
+      "source_location": "L2325",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115774,7 +115782,7 @@
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_productownerimagecolumncache",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_ledgerreceiptcolumncache",
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
@@ -115784,7 +115792,7 @@
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_orderitemsmarketplacecolcache",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_productownerimagecolumncache",
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
@@ -115794,17 +115802,17 @@
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_tabcountscachebydb",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_orderitemsmarketplacecolcache",
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L126",
+      "source_location": "L123",
       "weight": 1.0,
       "_origin": "ast"
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_thumbnailcachebydb",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_tabcountscachebydb",
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
@@ -115814,11 +115822,21 @@
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_thumbnailcachebydb",
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L128",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service",
       "target": "services_app_src_modules_inventory_inventory_ledger_service_invalidateinventoryproductreadcaches",
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L132",
+      "source_location": "L133",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115828,7 +115846,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L145",
+      "source_location": "L146",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115838,7 +115856,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L174",
+      "source_location": "L175",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115848,7 +115866,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L186",
+      "source_location": "L187",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115858,7 +115876,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L200",
+      "source_location": "L201",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115868,7 +115886,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L236",
+      "source_location": "L237",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115878,7 +115896,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L256",
+      "source_location": "L257",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115888,7 +115906,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L274",
+      "source_location": "L275",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115898,7 +115916,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L294",
+      "source_location": "L296",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115908,7 +115926,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L311",
+      "source_location": "L313",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115918,7 +115936,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L320",
+      "source_location": "L322",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115928,7 +115946,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L339",
+      "source_location": "L341",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115938,7 +115956,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L345",
+      "source_location": "L347",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115948,7 +115966,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L350",
+      "source_location": "L352",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115958,7 +115976,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L366",
+      "source_location": "L368",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115968,7 +115986,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L374",
+      "source_location": "L376",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115978,7 +115996,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L387",
+      "source_location": "L389",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115988,7 +116006,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L407",
+      "source_location": "L409",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -115998,7 +116016,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L417",
+      "source_location": "L419",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116008,7 +116026,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L426",
+      "source_location": "L428",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116018,7 +116036,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L438",
+      "source_location": "L440",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116028,7 +116046,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L444",
+      "source_location": "L446",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116038,7 +116056,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L452",
+      "source_location": "L454",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116048,7 +116066,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L455",
+      "source_location": "L457",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116058,7 +116076,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L463",
+      "source_location": "L465",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116068,7 +116086,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L487",
+      "source_location": "L489",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116078,7 +116096,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L506",
+      "source_location": "L508",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116088,7 +116106,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L516",
+      "source_location": "L518",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116098,7 +116116,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L537",
+      "source_location": "L539",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116108,7 +116126,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L567",
+      "source_location": "L569",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116118,7 +116136,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L607",
+      "source_location": "L609",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116128,7 +116146,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L629",
+      "source_location": "L631",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116138,7 +116156,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L673",
+      "source_location": "L675",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116148,7 +116166,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1036",
+      "source_location": "L1062",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116158,7 +116176,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1331",
+      "source_location": "L1357",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116168,7 +116186,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1345",
+      "source_location": "L1371",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116178,7 +116196,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1365",
+      "source_location": "L1391",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116188,7 +116206,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1373",
+      "source_location": "L1399",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116198,7 +116216,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1398",
+      "source_location": "L1424",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116208,7 +116226,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1430",
+      "source_location": "L1456",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116218,7 +116236,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1477",
+      "source_location": "L1503",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116228,7 +116246,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1497",
+      "source_location": "L1523",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116238,7 +116256,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1515",
+      "source_location": "L1541",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116248,7 +116266,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1537",
+      "source_location": "L1563",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116258,7 +116276,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1559",
+      "source_location": "L1585",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116268,7 +116286,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1581",
+      "source_location": "L1607",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116278,7 +116296,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1591",
+      "source_location": "L1617",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116288,7 +116306,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1651",
+      "source_location": "L1677",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116298,7 +116316,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2078",
+      "source_location": "L2104",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116308,7 +116326,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2169",
+      "source_location": "L2195",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116318,7 +116336,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2176",
+      "source_location": "L2202",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116328,7 +116346,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2309",
+      "source_location": "L2335",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116338,7 +116356,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2320",
+      "source_location": "L2346",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116348,7 +116366,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2354",
+      "source_location": "L2380",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116358,7 +116376,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2386",
+      "source_location": "L2412",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116368,7 +116386,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2402",
+      "source_location": "L2428",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116378,7 +116396,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2429",
+      "source_location": "L2455",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116388,7 +116406,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2540",
+      "source_location": "L2566",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116398,7 +116416,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2752",
+      "source_location": "L2778",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116408,7 +116426,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2835",
+      "source_location": "L2861",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116418,7 +116436,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3129",
+      "source_location": "L3155",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116428,7 +116446,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3803",
+      "source_location": "L3829",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116438,7 +116456,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4127",
+      "source_location": "L4153",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116448,7 +116466,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4152",
+      "source_location": "L4178",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116458,7 +116476,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4177",
+      "source_location": "L4203",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116468,7 +116486,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4235",
+      "source_location": "L4261",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116478,7 +116496,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4253",
+      "source_location": "L4279",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116488,7 +116506,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4317",
+      "source_location": "L4343",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116498,7 +116516,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4416",
+      "source_location": "L4484",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116508,7 +116526,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4497",
+      "source_location": "L4567",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116518,7 +116536,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4506",
+      "source_location": "L4576",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116528,7 +116546,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4536",
+      "source_location": "L4606",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116538,7 +116556,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4549",
+      "source_location": "L4619",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116548,7 +116566,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4584",
+      "source_location": "L4654",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116558,7 +116576,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4597",
+      "source_location": "L4667",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116568,7 +116586,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4611",
+      "source_location": "L4681",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116634,7 +116652,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L169",
+      "source_location": "L170",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116645,7 +116663,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L190",
+      "source_location": "L191",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116656,7 +116674,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L203",
+      "source_location": "L204",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116667,7 +116685,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L479",
+      "source_location": "L481",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116678,7 +116696,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L523",
+      "source_location": "L525",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116689,7 +116707,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L530",
+      "source_location": "L532",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116700,7 +116718,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L530",
+      "source_location": "L532",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116711,7 +116729,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L560",
+      "source_location": "L562",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116722,7 +116740,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L561",
+      "source_location": "L563",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116733,7 +116751,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L618",
+      "source_location": "L620",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116744,7 +116762,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L619",
+      "source_location": "L621",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116755,7 +116773,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L639",
+      "source_location": "L641",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116766,7 +116784,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L679",
+      "source_location": "L681",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116777,24 +116795,13 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L689",
+      "source_location": "L691",
       "weight": 1.0,
       "_origin": "ast"
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
       "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_assertmigration0009ready",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L705",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_normalizetargetpoolid",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
@@ -116805,18 +116812,7 @@
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_ispoolruntimeenabled",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L708",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_hastablecolumncached",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_normalizetargetpoolid",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
@@ -116827,12 +116823,34 @@
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_ispoolruntimeenabled",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L710",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_hastablecolumncached",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L711",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
       "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_assertpoolwritable",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L720",
+      "source_location": "L722",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116843,24 +116861,13 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L726",
+      "source_location": "L728",
       "weight": 1.0,
       "_origin": "ast"
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
       "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_findledgerbyidempotencykey",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L732",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_mapledgerreplay",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
@@ -116871,12 +116878,23 @@
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_mapledgerreplay",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L743",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
       "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_readskupoolallocationstate",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L779",
+      "source_location": "L788",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116887,7 +116905,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L815",
+      "source_location": "L824",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116898,7 +116916,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L970",
+      "source_location": "L986",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116909,7 +116927,18 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L988",
+      "source_location": "L1004",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_geterrormessage",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L1024",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116920,7 +116949,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1008",
+      "source_location": "L1027",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116931,7 +116960,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1015",
+      "source_location": "L1034",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116942,7 +116971,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1015",
+      "source_location": "L1034",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116953,7 +116982,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1048",
+      "source_location": "L1074",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116964,7 +116993,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1057",
+      "source_location": "L1083",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116975,7 +117004,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1064",
+      "source_location": "L1090",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116986,7 +117015,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1066",
+      "source_location": "L1092",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -116997,7 +117026,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1067",
+      "source_location": "L1093",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117008,7 +117037,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1068",
+      "source_location": "L1094",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117019,7 +117048,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1079",
+      "source_location": "L1105",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117030,7 +117059,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1091",
+      "source_location": "L1117",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117041,7 +117070,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1131",
+      "source_location": "L1157",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117052,7 +117081,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1160",
+      "source_location": "L1186",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117063,7 +117092,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1287",
+      "source_location": "L1313",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117074,7 +117103,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1308",
+      "source_location": "L1334",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117085,7 +117114,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1312",
+      "source_location": "L1338",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117096,7 +117125,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1312",
+      "source_location": "L1338",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117107,7 +117136,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1333",
+      "source_location": "L1359",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117118,7 +117147,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1336",
+      "source_location": "L1362",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117129,7 +117158,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1356",
+      "source_location": "L1382",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117140,7 +117169,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1362",
+      "source_location": "L1388",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117151,68 +117180,13 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1368",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_reservepoolordercandidate",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_validatepoolordercandidateinput",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1374",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_reservepoolordercandidate",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_readpoolorderreservation",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1376",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_reservepoolordercandidate",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgererror",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1385",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_reservepoolordercandidate",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_poollifecycleerror",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
       "source_location": "L1394",
       "weight": 1.0,
       "_origin": "ast"
     },
     {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_transitionpoolordercandidate",
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_reservepoolordercandidate",
       "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_validatepoolordercandidateinput",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1399",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_transitionpoolordercandidate",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgererror",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
@@ -117222,7 +117196,7 @@
       "_origin": "ast"
     },
     {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_transitionpoolordercandidate",
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_reservepoolordercandidate",
       "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_readpoolorderreservation",
       "relation": "calls",
       "context": "call",
@@ -117233,13 +117207,68 @@
       "_origin": "ast"
     },
     {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_reservepoolordercandidate",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgererror",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L1411",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_reservepoolordercandidate",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_poollifecycleerror",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L1420",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_transitionpoolordercandidate",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_validatepoolordercandidateinput",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L1425",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_transitionpoolordercandidate",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgererror",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L1426",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_transitionpoolordercandidate",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_readpoolorderreservation",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L1428",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
       "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_transitionpoolordercandidate",
       "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_poollifecycleerror",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1423",
+      "source_location": "L1449",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117250,7 +117279,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1431",
+      "source_location": "L1457",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117261,7 +117290,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1436",
+      "source_location": "L1462",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117272,7 +117301,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1451",
+      "source_location": "L1477",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117283,7 +117312,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1473",
+      "source_location": "L1499",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117294,68 +117323,13 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1493",
+      "source_location": "L1519",
       "weight": 1.0,
       "_origin": "ast"
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_reservestockfororder",
       "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_assertmigration0009ready",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1516",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_reservestockfororder",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_resolvemasterskuandqty",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1518",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_reservestockfororder",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1520",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_commitorderfulfillment",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_assertmigration0009ready",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1538",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_commitorderfulfillment",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_resolvemasterskuandqty",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1540",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_commitorderfulfillment",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
@@ -117365,13 +117339,68 @@
       "_origin": "ast"
     },
     {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_reservestockfororder",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_resolvemasterskuandqty",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L1544",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_reservestockfororder",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L1546",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_commitorderfulfillment",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_assertmigration0009ready",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L1564",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_commitorderfulfillment",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_resolvemasterskuandqty",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L1566",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_commitorderfulfillment",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_adjuststockatomic",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L1568",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
       "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_releaseorderreservation",
       "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_assertmigration0009ready",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1560",
+      "source_location": "L1586",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117382,7 +117411,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1562",
+      "source_location": "L1588",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117393,7 +117422,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1564",
+      "source_location": "L1590",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117404,7 +117433,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1597",
+      "source_location": "L1623",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117415,7 +117444,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1613",
+      "source_location": "L1639",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117426,7 +117455,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1623",
+      "source_location": "L1649",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117437,7 +117466,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1693",
+      "source_location": "L1719",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117448,7 +117477,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1791",
+      "source_location": "L1817",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117459,7 +117488,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1878",
+      "source_location": "L1904",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117470,7 +117499,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1978",
+      "source_location": "L2004",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117481,7 +117510,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2093",
+      "source_location": "L2119",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117492,7 +117521,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2095",
+      "source_location": "L2121",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117503,7 +117532,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2096",
+      "source_location": "L2122",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117514,7 +117543,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2098",
+      "source_location": "L2124",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117525,7 +117554,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2154",
+      "source_location": "L2180",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117536,7 +117565,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2156",
+      "source_location": "L2182",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117547,7 +117576,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2170",
+      "source_location": "L2196",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117558,7 +117587,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2179",
+      "source_location": "L2205",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117569,7 +117598,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2193",
+      "source_location": "L2219",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117580,7 +117609,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2295",
+      "source_location": "L2321",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117591,7 +117620,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2305",
+      "source_location": "L2331",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117602,7 +117631,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2311",
+      "source_location": "L2337",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117613,7 +117642,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2327",
+      "source_location": "L2353",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117624,7 +117653,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2343",
+      "source_location": "L2369",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117635,7 +117664,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2388",
+      "source_location": "L2414",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117646,7 +117675,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2389",
+      "source_location": "L2415",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117657,7 +117686,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2391",
+      "source_location": "L2417",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117668,7 +117697,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2409",
+      "source_location": "L2435",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117679,7 +117708,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2414",
+      "source_location": "L2440",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117690,7 +117719,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2416",
+      "source_location": "L2442",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117701,7 +117730,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2418",
+      "source_location": "L2444",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117712,7 +117741,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2423",
+      "source_location": "L2449",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117723,7 +117752,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2452",
+      "source_location": "L2478",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117734,7 +117763,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2496",
+      "source_location": "L2522",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117745,7 +117774,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2562",
+      "source_location": "L2588",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117756,7 +117785,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2565",
+      "source_location": "L2591",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117767,7 +117796,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2578",
+      "source_location": "L2604",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117778,7 +117807,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2584",
+      "source_location": "L2610",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117789,7 +117818,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2587",
+      "source_location": "L2613",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117800,7 +117829,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2598",
+      "source_location": "L2624",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117811,7 +117840,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2616",
+      "source_location": "L2642",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117822,7 +117851,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2632",
+      "source_location": "L2658",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117833,7 +117862,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2641",
+      "source_location": "L2667",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117844,7 +117873,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2652",
+      "source_location": "L2678",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117855,7 +117884,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2705",
+      "source_location": "L2731",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117866,7 +117895,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2728",
+      "source_location": "L2754",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117877,7 +117906,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2738",
+      "source_location": "L2764",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117888,7 +117917,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2759",
+      "source_location": "L2785",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117899,7 +117928,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2762",
+      "source_location": "L2788",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117910,7 +117939,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2794",
+      "source_location": "L2820",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117921,7 +117950,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2803",
+      "source_location": "L2829",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117932,7 +117961,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2838",
+      "source_location": "L2864",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117943,7 +117972,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2839",
+      "source_location": "L2865",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117954,7 +117983,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2841",
+      "source_location": "L2867",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117965,7 +117994,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2842",
+      "source_location": "L2868",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117976,7 +118005,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2846",
+      "source_location": "L2872",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117987,7 +118016,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2852",
+      "source_location": "L2878",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -117998,7 +118027,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2863",
+      "source_location": "L2889",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118009,7 +118038,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2924",
+      "source_location": "L2950",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118020,7 +118049,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2980",
+      "source_location": "L3006",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118031,7 +118060,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2984",
+      "source_location": "L3010",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118042,7 +118071,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3007",
+      "source_location": "L3033",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118053,7 +118082,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3135",
+      "source_location": "L3161",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118064,24 +118093,13 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3142",
+      "source_location": "L3168",
       "weight": 1.0,
       "_origin": "ast"
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_applybulkadjust",
       "target": "services_app_src_modules_inventory_inventory_ledger_service_parsefiniteinteger",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3186",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_applybulkadjust",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_parsefinitenumber",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
@@ -118092,12 +118110,23 @@
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_applybulkadjust",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_parsefinitenumber",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L3238",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_applybulkadjust",
       "target": "services_app_src_modules_inventory_inventory_ledger_service_normalizescopeshopids",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3257",
+      "source_location": "L3283",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118108,7 +118137,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3258",
+      "source_location": "L3284",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118119,7 +118148,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3260",
+      "source_location": "L3286",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118130,7 +118159,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3261",
+      "source_location": "L3287",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118141,7 +118170,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3271",
+      "source_location": "L3297",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118152,7 +118181,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3277",
+      "source_location": "L3303",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118163,7 +118192,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3345",
+      "source_location": "L3371",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118174,7 +118203,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3405",
+      "source_location": "L3431",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118185,7 +118214,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3530",
+      "source_location": "L3556",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118196,7 +118225,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3674",
+      "source_location": "L3700",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118207,7 +118236,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3766",
+      "source_location": "L3792",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118218,7 +118247,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3769",
+      "source_location": "L3795",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118229,7 +118258,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3776",
+      "source_location": "L3802",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118240,7 +118269,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3776",
+      "source_location": "L3802",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118251,7 +118280,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3783",
+      "source_location": "L3809",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118262,24 +118291,13 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3811",
+      "source_location": "L3837",
       "weight": 1.0,
       "_origin": "ast"
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_rollbackbulkadjust",
       "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_assertmigration0009ready",
-      "relation": "calls",
-      "context": "call",
-      "confidence": "EXTRACTED",
-      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3814",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_rollbackbulkadjust",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_normalizescopeshopids",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
@@ -118290,12 +118308,23 @@
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_rollbackbulkadjust",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_normalizescopeshopids",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L3866",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_rollbackbulkadjust",
       "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_assertshopandskuownership",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3842",
+      "source_location": "L3868",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118306,7 +118335,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3850",
+      "source_location": "L3876",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118317,7 +118346,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3851",
+      "source_location": "L3877",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118328,7 +118357,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3869",
+      "source_location": "L3895",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118339,7 +118368,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3898",
+      "source_location": "L3924",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118350,7 +118379,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3927",
+      "source_location": "L3953",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118361,7 +118390,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4066",
+      "source_location": "L4092",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118372,7 +118401,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4083",
+      "source_location": "L4109",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118383,7 +118412,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4087",
+      "source_location": "L4113",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118394,7 +118423,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4094",
+      "source_location": "L4120",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118405,7 +118434,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4094",
+      "source_location": "L4120",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118416,7 +118445,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4133",
+      "source_location": "L4159",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118427,7 +118456,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4146",
+      "source_location": "L4172",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118438,7 +118467,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4155",
+      "source_location": "L4181",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118449,7 +118478,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4259",
+      "source_location": "L4285",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118460,7 +118489,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4265",
+      "source_location": "L4291",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118471,7 +118500,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4269",
+      "source_location": "L4295",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118482,7 +118511,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4270",
+      "source_location": "L4296",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118493,7 +118522,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4301",
+      "source_location": "L4327",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118504,7 +118533,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4328",
+      "source_location": "L4354",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118515,7 +118544,18 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4331",
+      "source_location": "L4356",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_receivepurchaseorder",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_hastablecolumncached",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L4357",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118526,18 +118566,29 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4333",
+      "source_location": "L4361",
       "weight": 1.0,
       "_origin": "ast"
     },
     {
       "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_receivepurchaseorder",
-      "target": "services_app_src_modules_inventory_inventory_ledger_service_ismissingtableerror",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_findledgerbyidempotencykey",
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4355",
+      "source_location": "L4417",
+      "weight": 1.0,
+      "_origin": "ast"
+    },
+    {
+      "source": "services_app_src_modules_inventory_inventory_ledger_service_inventoryledgerservice_receivepurchaseorder",
+      "target": "services_app_src_modules_inventory_inventory_ledger_service_parsefiniteinteger",
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
+      "source_location": "L4428",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118548,7 +118599,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4368",
+      "source_location": "L4457",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118559,7 +118610,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4402",
+      "source_location": "L4471",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118570,7 +118621,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4428",
+      "source_location": "L4497",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118581,7 +118632,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4434",
+      "source_location": "L4503",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118592,7 +118643,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4435",
+      "source_location": "L4504",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118603,7 +118654,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4440",
+      "source_location": "L4509",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118614,7 +118665,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4441",
+      "source_location": "L4510",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118625,7 +118676,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4486",
+      "source_location": "L4555",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118636,7 +118687,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4510",
+      "source_location": "L4580",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118647,7 +118698,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4524",
+      "source_location": "L4594",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118658,7 +118709,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4525",
+      "source_location": "L4595",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118669,7 +118720,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4539",
+      "source_location": "L4609",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118680,7 +118731,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4540",
+      "source_location": "L4610",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118691,7 +118742,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4541",
+      "source_location": "L4611",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118702,7 +118753,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4560",
+      "source_location": "L4630",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118713,7 +118764,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4561",
+      "source_location": "L4631",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118724,7 +118775,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4562",
+      "source_location": "L4632",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118735,7 +118786,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4579",
+      "source_location": "L4649",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118746,7 +118797,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4589",
+      "source_location": "L4659",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118757,7 +118808,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4604",
+      "source_location": "L4674",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118768,7 +118819,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4619",
+      "source_location": "L4689",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -118779,7 +118830,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4656",
+      "source_location": "L4726",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -140899,7 +140950,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/integration/r35-phase-b-sales-inventory.test.ts",
-      "source_location": "L557",
+      "source_location": "L653",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -140909,7 +140960,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "tests/integration/r35-phase-b-sales-inventory.test.ts",
-      "source_location": "L1014",
+      "source_location": "L1110",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -140942,7 +140993,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/integration/r35-phase-b-sales-inventory.test.ts",
-      "source_location": "L558",
+      "source_location": "L654",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -140953,7 +141004,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/integration/r35-phase-b-sales-inventory.test.ts",
-      "source_location": "L1017",
+      "source_location": "L1113",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -140964,7 +141015,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/integration/r35-phase-b-sales-inventory.test.ts",
-      "source_location": "L1019",
+      "source_location": "L1115",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -179045,7 +179096,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L135",
+      "source_location": "L136",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -179056,7 +179107,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L136",
+      "source_location": "L137",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -179067,7 +179118,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L213",
+      "source_location": "L214",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -179166,7 +179217,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L869",
+      "source_location": "L871",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -181806,7 +181857,7 @@
       "context": "type",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L350",
+      "source_location": "L352",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -181817,7 +181868,7 @@
       "context": "field",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L453",
+      "source_location": "L455",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -181828,7 +181879,7 @@
       "context": "parameter_type",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L455",
+      "source_location": "L457",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -181839,7 +181890,7 @@
       "context": "generic_arg",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4549",
+      "source_location": "L4619",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -181850,7 +181901,7 @@
       "context": "generic_arg",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4549",
+      "source_location": "L4619",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -181861,7 +181912,7 @@
       "context": "parameter_type",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4549",
+      "source_location": "L4619",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -181872,7 +181923,7 @@
       "context": "generic_arg",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4549",
+      "source_location": "L4619",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -181883,7 +181934,7 @@
       "context": "generic_arg",
       "confidence": "EXTRACTED",
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4584",
+      "source_location": "L4654",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185045,7 +185096,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1700",
+      "source_location": "L1726",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185057,7 +185108,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1754",
+      "source_location": "L1780",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185069,7 +185120,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L1859",
+      "source_location": "L1885",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185081,7 +185132,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2194",
+      "source_location": "L2220",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185093,7 +185144,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2199",
+      "source_location": "L2225",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185105,7 +185156,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2271",
+      "source_location": "L2297",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185117,7 +185168,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2679",
+      "source_location": "L2705",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185129,7 +185180,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2688",
+      "source_location": "L2714",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185141,7 +185192,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2692",
+      "source_location": "L2718",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185153,7 +185204,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2693",
+      "source_location": "L2719",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185165,7 +185216,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2716",
+      "source_location": "L2742",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185177,7 +185228,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2788",
+      "source_location": "L2814",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185189,7 +185240,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L2789",
+      "source_location": "L2815",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185201,7 +185252,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3697",
+      "source_location": "L3723",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185213,7 +185264,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L3729",
+      "source_location": "L3755",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185225,7 +185276,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4178",
+      "source_location": "L4204",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185237,7 +185288,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4568",
+      "source_location": "L4638",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185249,7 +185300,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4569",
+      "source_location": "L4639",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185261,7 +185312,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4589",
+      "source_location": "L4659",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185273,7 +185324,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory-ledger.service.ts",
-      "source_location": "L4601",
+      "source_location": "L4671",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185357,7 +185408,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L650",
+      "source_location": "L652",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185369,7 +185420,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L680",
+      "source_location": "L682",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -185381,7 +185432,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L991",
+      "source_location": "L993",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -187109,7 +187160,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.85,
       "source_file": "tests/integration/r35-phase-b-sales-inventory.test.ts",
-      "source_location": "L1932",
+      "source_location": "L2028",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188309,7 +188360,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L724",
+      "source_location": "L726",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188321,7 +188372,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L732",
+      "source_location": "L734",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188333,7 +188384,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L738",
+      "source_location": "L740",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188345,7 +188396,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L739",
+      "source_location": "L741",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188357,7 +188408,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L740",
+      "source_location": "L742",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188369,7 +188420,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L741",
+      "source_location": "L743",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188381,7 +188432,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L742",
+      "source_location": "L744",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188393,7 +188444,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L743",
+      "source_location": "L745",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188405,7 +188456,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L744",
+      "source_location": "L746",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188417,7 +188468,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L790",
+      "source_location": "L792",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188429,7 +188480,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L791",
+      "source_location": "L793",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188441,7 +188492,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L943",
+      "source_location": "L945",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188453,7 +188504,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L1050",
+      "source_location": "L1052",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188465,7 +188516,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L1266",
+      "source_location": "L1268",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -188477,7 +188528,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "services/app/src/modules/inventory/inventory.routes.ts",
-      "source_location": "L1294",
+      "source_location": "L1296",
       "weight": 1.0,
       "_origin": "ast"
     },

@@ -537,6 +537,102 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     assert.ok(locs.some((l) => l.code === 'KHO-A1'));
   });
 
+  it('R39 PO receipts: accumulates distinct partial batches, replays once, caps ordered quantity and derives status', async () => {
+    const rawDb = buildTestDb();
+    try {
+      const d1 = createD1(rawDb);
+      const ledger = new InventoryLedgerService();
+      rawDb.exec(`
+        INSERT INTO inventory (id, sku, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, updated_at)
+        VALUES ('po-part-a', 'SKU-PO-A', 'PO A', 'A-01', 10, 0, 0, 1000),
+               ('po-part-b', 'SKU-PO-B', 'PO B', 'A-02', 20, 0, 0, 1000);
+      `);
+      const po = await ledger.createPurchaseOrder(d1, {
+        supplierName: 'Partial supplier',
+        items: [{ sku: 'SKU-PO-A', quantity: 10, unitCost: 100 }, { sku: 'SKU-PO-B', quantity: 5, unitCost: 200 }],
+        operatorId: 'admin',
+      });
+
+      await ledger.receivePurchaseOrder(d1, {
+        poId: po.id, operatorId: 'lead', receiptId: 'batch-001',
+        items: [{ sku: 'SKU-PO-A', receivedQuantity: 4 }],
+      });
+      let line = rawDb.prepare('SELECT received_quantity FROM purchase_order_items WHERE po_id = ? AND sku = ?').get(po.id, 'SKU-PO-A') as any;
+      let header = rawDb.prepare('SELECT status FROM purchase_orders WHERE id = ?').get(po.id) as any;
+      assert.equal(line.received_quantity, 4);
+      assert.equal(header.status, 'PARTIALLY_RECEIVED');
+
+      await ledger.receivePurchaseOrder(d1, {
+        poId: po.id, operatorId: 'lead', receiptId: 'batch-001',
+        items: [{ sku: 'SKU-PO-A', receivedQuantity: 4 }],
+      });
+      line = rawDb.prepare('SELECT received_quantity FROM purchase_order_items WHERE po_id = ? AND sku = ?').get(po.id, 'SKU-PO-A') as any;
+      assert.equal(line.received_quantity, 4, 'same receipt ID must replay without incrementing');
+      await assert.rejects(
+        () => ledger.receivePurchaseOrder(d1, {
+          poId: po.id, operatorId: 'lead', receiptId: 'batch-001',
+          items: [{ sku: 'SKU-PO-A', receivedQuantity: 3 }],
+        }),
+        (err: any) => err instanceof InventoryLedgerError && err.code === 'RECEIPT_ID_REUSED'
+      );
+
+      await ledger.receivePurchaseOrder(d1, {
+        poId: po.id, operatorId: 'lead', receiptId: 'batch-002',
+        items: [{ sku: 'SKU-PO-A', receivedQuantity: 6 }, { sku: 'SKU-PO-B', receivedQuantity: 5 }],
+      });
+      await ledger.receivePurchaseOrder(d1, {
+        poId: po.id, operatorId: 'lead', receiptId: 'batch-001',
+        items: [{ sku: 'SKU-PO-A', receivedQuantity: 4 }],
+      });
+      const lines = rawDb.prepare('SELECT sku, received_quantity, quantity FROM purchase_order_items WHERE po_id = ? ORDER BY sku').all(po.id) as any[];
+      assert.deepEqual(lines.map((row) => [row.sku, row.received_quantity, row.quantity]), [['SKU-PO-A', 10, 10], ['SKU-PO-B', 5, 5]]);
+      header = rawDb.prepare('SELECT status FROM purchase_orders WHERE id = ?').get(po.id) as any;
+      assert.equal(header.status, 'RECEIVED');
+
+      const stockBefore = rawDb.prepare('SELECT stock_quantity FROM inventory WHERE sku = ?').get('SKU-PO-A') as any;
+      const ledgerBefore = rawDb.prepare("SELECT COUNT(*) AS count FROM stock_movements_ledger WHERE movement_type = 'IMPORT_RECEIPT' AND sku = 'SKU-PO-A'").get() as any;
+      await assert.rejects(
+        () => ledger.receivePurchaseOrder(d1, {
+          poId: po.id, operatorId: 'lead', receiptId: 'batch-003',
+          items: [{ sku: 'SKU-PO-A', receivedQuantity: 1 }],
+        }),
+        (err: any) => err instanceof InventoryLedgerError && err.httpStatus === 409
+      );
+      const stockAfter = rawDb.prepare('SELECT stock_quantity FROM inventory WHERE sku = ?').get('SKU-PO-A') as any;
+      const ledgerAfter = rawDb.prepare("SELECT COUNT(*) AS count FROM stock_movements_ledger WHERE movement_type = 'IMPORT_RECEIPT' AND sku = 'SKU-PO-A'").get() as any;
+      assert.equal(stockAfter.stock_quantity, stockBefore.stock_quantity);
+      assert.equal(ledgerAfter.count, ledgerBefore.count);
+
+      const concurrentPo = await ledger.createPurchaseOrder(d1, {
+        supplierName: 'Concurrent supplier', items: [{ sku: 'SKU-PO-B', quantity: 10, unitCost: 200 }], operatorId: 'admin',
+      });
+      const concurrentResults = await Promise.allSettled([
+        ledger.receivePurchaseOrder(d1, { poId: concurrentPo.id, operatorId: 'lead', receiptId: 'race-1', items: [{ sku: 'SKU-PO-B', receivedQuantity: 6 }] }),
+        ledger.receivePurchaseOrder(d1, { poId: concurrentPo.id, operatorId: 'lead', receiptId: 'race-2', items: [{ sku: 'SKU-PO-B', receivedQuantity: 6 }] }),
+      ]);
+      assert.equal(concurrentResults.filter((result) => result.status === 'fulfilled').length, 1);
+      const concurrentLine = rawDb.prepare('SELECT received_quantity FROM purchase_order_items WHERE po_id = ?').get(concurrentPo.id) as any;
+      assert.equal(concurrentLine.received_quantity, 6);
+      const concurrentLedger = rawDb.prepare("SELECT COUNT(*) AS count FROM stock_movements_ledger WHERE movement_type = 'IMPORT_RECEIPT' AND po_receipt_id IN ('race-1', 'race-2')").get() as any;
+      assert.equal(concurrentLedger.count, 1);
+    } finally {
+      rawDb.close();
+    }
+  });
+
+  it('R39 PO receipts: fails closed until migration 0022 installs receipt event columns and triggers', async () => {
+    const rawDb = buildTestDb('0021_shipping_label_print_history.sql');
+    try {
+      const ledger = new InventoryLedgerService();
+      await assert.rejects(
+        () => ledger.receivePurchaseOrder(createD1(rawDb), { poId: 'not-created', operatorId: 'admin' }),
+        (err: any) => err instanceof InventoryLedgerError && err.code === 'MIGRATION_0022_REQUIRED' && err.httpStatus === 503
+      );
+    } finally {
+      rawDb.close();
+    }
+  });
+
   it('B2-R36-F01: atomic CAS eliminates phantom ledger rows, retries cleanly, and survives timeout-after-commit idempotently', async () => {
     const rawDb = buildTestDb();
     const realD1 = createD1(rawDb);

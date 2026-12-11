@@ -575,6 +575,7 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
         poId,
         operatorId: claims.sub,
         poolId: body.poolId,
+        receiptId: body.receiptId,
         items: body.items,
       });
 
@@ -598,6 +599,7 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
         supplierName: body.supplierName,
         operatorId: claims.sub,
         poolId: body.poolId,
+        receiptId: body.receiptId,
         items: body.items,
       });
 

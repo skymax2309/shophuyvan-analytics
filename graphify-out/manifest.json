@@ -990,9 +990,9 @@
     "semantic_hash": "ad3a1553048a755f43c8f5bfb21669e4"
   },
   "apps/fe/js/inventory/warehouse-inventory.js": {
-    "mtime": 1796717255.4975743,
-    "seen": 1796718464.6982877,
-    "ast_hash": "3449373d0451c3a61297bff06377dbf5",
+    "mtime": 1797004802.5585945,
+    "seen": 1797005026.716393,
+    "ast_hash": "2e20be2e76fa275244ff9280f1b80f99",
     "semantic_hash": ""
   },
   "apps/fe/js/orders/order-fulfillment.js": {
@@ -1560,9 +1560,9 @@
     "semantic_hash": "65b4858a6434f4fc34a40a2bb43270e4"
   },
   "services/app/src/modules/inventory/inventory-ledger.service.ts": {
-    "mtime": 1796997999.9515083,
-    "seen": 1796998765.0907238,
-    "ast_hash": "a208c7acbd15e0fb355ddbbc3a7868b7",
+    "mtime": 1797004993.0045168,
+    "seen": 1797005026.7556374,
+    "ast_hash": "91c0fe68376e0c8d99667fa9430bfd83",
     "semantic_hash": ""
   },
   "services/app/src/modules/inventory/inventory-pool.service.ts": {
@@ -1572,10 +1572,10 @@
     "semantic_hash": "3b3f4b48238ea54d80dcd153966e85cb"
   },
   "services/app/src/modules/inventory/inventory.routes.ts": {
-    "mtime": 1796702911.306539,
-    "seen": 1796703456.868467,
-    "ast_hash": "28e48ce034111ea6a94f75de5931e054",
-    "semantic_hash": "28e48ce034111ea6a94f75de5931e054"
+    "mtime": 1797004309.7291193,
+    "seen": 1797005026.756239,
+    "ast_hash": "b81daf277c08562b1952798451e9fa2f",
+    "semantic_hash": ""
   },
   "services/app/src/modules/inventory/inventory.service.ts": {
     "mtime": 1796995927.5216446,
@@ -1848,9 +1848,9 @@
     "semantic_hash": "fa62a32926a82d87efbcda536e989863"
   },
   "tests/integration/r35-phase-b-sales-inventory.test.ts": {
-    "mtime": 1796998040.9477737,
-    "seen": 1796998765.1079743,
-    "ast_hash": "df34bf325a8a448bba7a3d646bd272cf",
+    "mtime": 1797005041.6792586,
+    "seen": 1797005207.0134602,
+    "ast_hash": "b9ef78c74d730c275694692847b5aef5",
     "semantic_hash": ""
   },
   "tests/integration/r35-phase-c-tiktok-chrome-bridge.test.ts": {
@@ -2028,8 +2028,8 @@
     "semantic_hash": "473f0307a624065ea85c8b83576b76c4"
   },
   "tests/unit/inventory-sync.test.ts": {
-    "mtime": 1796997622.5101726,
-    "seen": 1796998765.1163883,
+    "mtime": 1797004704.6020167,
+    "seen": 1797005026.7818925,
     "ast_hash": "b496aeb41cd2cd9785dd0c5191ee25bc",
     "semantic_hash": ""
   },

@@ -2191,7 +2191,12 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       document.getElementById('r35-po-sku').value = state.products[0]?.sku || '';
       const poPoolEl = document.getElementById('r35-po-pool-id');
       if (poPoolEl) poPoolEl.value = '';
-      document.getElementById('r35-modal-inventory-po').style.display = 'flex';
+      const poModal = document.getElementById('r35-modal-inventory-po');
+      if (poModal) {
+        if (!poModal.dataset) poModal.dataset = {};
+        poModal.dataset.receiptId = window.crypto?.randomUUID?.() || ('receipt-' + Date.now() + '-' + Math.random().toString(36).slice(2));
+        poModal.style.display = 'flex';
+      }
       focusModalElement('r35-po-id');
     },
     submitPoReceipt: async function () {
@@ -2209,7 +2214,12 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
         return;
       }
 
-      const bodyPayload = { poId, items: [{ sku, receivedQuantity, unitCost }] };
+      const receiptId = document.getElementById('r35-modal-inventory-po')?.dataset.receiptId || '';
+      if (!receiptId) {
+        notifyErr('Không tạo được mã lần nhận hàng; vui lòng đóng và mở lại phiếu nhập.');
+        return;
+      }
+      const bodyPayload = { poId, receiptId, items: [{ sku, receivedQuantity, unitCost }] };
       if (poolId) bodyPayload.poolId = poolId;
 
       const res = await apiRequest('POST', '/api/v1/inventory/po/receipt', {
