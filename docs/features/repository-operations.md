@@ -30,88 +30,25 @@ Lenh chuan:
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode before-edit -RepoPath E:\ShopHuyVan\analytics -Profile standard
 ```
 
-## 2A. FE Deploy Lane
+## 2A. Full-Stack Production Release — Owner Policy (2026-12-11)
 
-- `apps/fe` deploy len production qua static Worker `shophuyvan-analytics` bang `npx wrangler deploy`.
-- `apps/fe/wrangler.jsonc` phai giu `assets.directory = "."`; khong doi sang `pages_build_output_dir` neu chua migrate production resource.
-- Static FE phat hanh **toan bo cay `apps/fe`**, khong co khái niệm deploy cuc bo 1 vai file.
-- Khong deploy static FE tu `E:\ShopHuyVan\runtime\deploy-staging\...`, overlay, snapshot `HEAD + patch`, hoac bat ky ban sao song song nao.
-- Chi duoc deploy static FE tu repo that `E:\ShopHuyVan\analytics` bang:
-  - `npm run deploy:fe:static:check`
-  - `npm run deploy:fe:static`
-- Scope can nhin khi deploy FE:
-  - `publish scope`: `apps/fe/**`
-  - `outside publish scope`: moi file dirty ngoai `apps/fe/**`; cac file nay khong duoc phat hanh trong static FE deploy va khong phai ly do de dung overlay.
-
-### FE Deploy Status (2026-08-11)
-
-Cac lane sau da deploy va verify production:
-- `system-shell-settings`, `customer-chat`, `product-admin`, `ads-promotions`, `profit-dashboard`, `purchase-report-upload`, `video-cctv`
-- Legacy cleanup (`diagnostics/reviews`) da bi xoa sau caller audit.
-
-Con hold / chua du dieu kien deploy:
-- CCTV runtime pages (`cctv_packing`, `video_dong_goi`) chua migrate vao shared shell.
-- Non-shell utility pages con caller runtime: `import-orders`, `product-detail`, `scan-qr`, `cost-settings`.
-
-## 2B. Worker-first Deploy Khi FE Con Ban
-
-- Neu `apps/fe/**` dang dirty tren nhieu owner lane nhung worker lane da san sang, uu tien `deploy worker rieng truoc`.
-- Khong duoc deploy static FE chi de "kem theo" worker lane. FE static van publish toan bo `apps/fe`, nen se cuon theo moi lane FE con dang mo.
-- Worker-only deploy duoc xem la hop le khi cung dung:
-  - Worker change nam trong `apps/worker-api/**` va migration/test/doc lien quan truc tiep.
-  - Contract FE hien tai van doc duoc worker moi, hoac worker change la additive/backward-compatible.
-  - Khong co field/route bi xoa ma FE production hien tai dang goi.
-  - `docs/PROJECT-CURRENT-STATE.md` da ghi ro day la `worker-first deploy`, FE lane nao dang dirty va vi sao chua duoc deploy cung luc.
-  - Production verify cho worker di bang API/readback/business proof, khong doi FE moi de chung minh logic worker.
-- Khi worker lane can deploy rieng:
-  - Worktree duoc classify thanh 2 nhom toi thieu:
-    - `worker deploy scope`: worker, migration, test, docs lien quan.
-    - `fe dirty but hold`: moi file con lai trong `apps/fe/**` chua du dieu kien publish.
-  - Bao cao cuoi phai ghi ro: version worker da len, FE version production dang giu nguyen, va dieu kien de mo lai lane FE sau.
-
-## 2C. Khi Nao Moi Gom Lane FE Ve FE Chinh
-
-`Gom lane FE ve FE chinh` o day co nghia: dua cac thay doi FE dang mo thanh mot bo `apps/fe` publish-ready va deploy canonical bang `npm run deploy:fe:static`.
-
-Chi gom khi du cac dieu kien sau:
-
-- Tat ca file dirty trong `apps/fe/**` da duoc classify theo owner lane ro rang; khong con lane `hold` dang chen chung vao bundle se publish.
-- Moi file FE trong scope deu dat guard:
-  - JS/CSS/HTML owner hop le.
-  - File first-party source/canonical áp dụng giới hạn và vùng cảnh báo từ `governance/source-file-size-policy.json` (nguồn máy duy nhất); generated/minified/vendor ngoại lệ.
-  - `node --check` pass cho JS touched.
-  - `node scripts/test-ui-design-system-guard.mjs` pass neu co lien quan UI shell/copy/responsive.
-- Worker dependency ma FE can doc da ton tai tren production, hoac duoc deploy worker truoc va da readback pass.
-- Browser verify that da pass `mobile -> tablet -> desktop` tren dung page/flow se release.
-- `npm run deploy:fe:static:check` da duoc chay truoc deploy va team da xac nhan:
-  - `publish scope (apps/fe)` chi gom dung cac lane muon release.
-  - Khong con file FE khac trong `apps/fe` bi vo tinh cuon theo.
-- `docs/PROJECT-CURRENT-STATE.md` da cap nhat 3 y:
-  - Lane FE nao duoc gom trong dot nay.
-  - Lane FE nao van hold.
-  - Vi sao dot nay duoc phep publish full `apps/fe`.
-
-Khong nen gom lane FE ve FE chinh khi:
-
-- `apps/fe` van tron `OMS + Profit + Chat + Product + shell` ma chua verify het.
-- Van con candidate lane chua xong nhung nam chung trong `apps/fe` va se bi publish theo.
-- Worker contract ma FE moi can van chua len production.
-
-## 2D. Worker-only Preflight Gate
-
-- Muc tieu: xac nhan worker lane san sang ma khong vo tinh day kem static FE dirty scope.
-- Preflight toi thieu cho `apps/worker-api`:
-  - targeted test lane cua scope worker dang sua;
-  - `npx wrangler whoami --config wrangler.toml`;
-  - `npx wrangler deploy --dry-run --config wrangler.toml`.
-- Khi chay `wrangler` tu `apps/worker-api`, profile analytics phai doc token tu `..\\..\\profiles.local.json`. Neu doc sai path va `whoami` roi ve OAuth/account khac thi preflight do khong hop le.
-- Neu full `npm test` cua worker keo theo script guard doc `apps/fe/**` va fail vi FE label/contract/mojibake ngoai scope worker, phai classify ro la `fe-contract blocker` thay vi tu dong deploy FE kem worker.
-- Cach xu ly `fe-contract blocker`:
-  - Khong deploy static FE chi de mo khoa worker gate.
-  - Ghi blocker vao `docs/PROJECT-CURRENT-STATE.md` kem file/ly do/assertion fail.
-  - Chi mo full release gate khi da patch toi thieu owner FE lien quan va verify lai, hoac khi user chap nhan targeted worker preflight la du cho pha hien tai.
-- Chua co verify that cho desktop/tablet/mobile, hoac van con CORS/error doc du lieu that ma UI dang phu thuoc.
-
+- Production deployment is **one coordinated full-stack release** from the main repository and one commit. Do not publish frontend, main API, retention, chat, or ads/archive as independent production releases.
+- The canonical deployment control plane is InfraGuard project `shophuyvan-analytics`, using `.deploy/deploy.project.json` and `DEPLOYMENT_RUNBOOK.md`. Direct `wrangler deploy`, Pages deploy, and the retired local FE-only deploy command are not release paths.
+- The configured release set is all five registered Cloudflare lanes:
+  - `frontend`: `shophuyvan-analytics`
+  - `main-api`: `huyvan-worker-api`
+  - `push-retention`: `huyvan-push-retention-worker`
+  - `chat-api`: `shophuyvan-chat-api`
+  - `ads-archive`: `shv-ads-archive-api`
+- Canonical InfraGuard sequence on the authorized Admin machine:
+  1. `project-update.mjs plan shophuyvan-analytics`
+  2. `project-update.mjs backup shophuyvan-analytics --confirm`
+  3. `project-update.mjs update shophuyvan-analytics --confirm`
+- Before the single update: route and all five targets must be enabled/read back; D1 release quota must be below 80% for both reads and writes; complete tests and all-lane preflight must pass; D1 and Worker rollback checkpoints must be verified; required scoped permissions must be present.
+- If any lane, migration, backup, quota, permission, or compatibility check fails, **hold the entire release**. Do not fall back to a partial frontend-only or worker-only deploy.
+- After release, verify version/SHA and health/readback for every configured lane, then run real desktop and iPhone E2E against the same release. Revoke temporary scoped permissions after successful verification.
+- Current route status is `mapped_disabled`; production release remains HOLD until InfraGuard enables the project and every precondition passes. A passing read-only D1 gate alone is not deployment authorization.
+- Historical handoff notes may mention earlier one-lane deployments; they are retained as audit history and do not override this current policy.
 ## 3. Delete Rules
 
 Chi xoa file khi da kiem caller/import/reference bang `rg` hoac `git grep`.
