@@ -10271,30 +10271,6 @@
       "_origin": "ast"
     },
     {
-      "id": "apps_fe_package",
-      "label": "fe/package.json",
-      "file_type": "code",
-      "source_file": "apps/fe/package.json",
-      "source_location": "L1",
-      "_origin": "ast"
-    },
-    {
-      "id": "apps_fe_package_name",
-      "label": "name",
-      "file_type": "code",
-      "source_file": "apps/fe/package.json",
-      "source_location": "L1",
-      "_origin": "ast"
-    },
-    {
-      "id": "apps_fe_package_version",
-      "label": "version",
-      "file_type": "code",
-      "source_file": "apps/fe/package.json",
-      "source_location": "L1",
-      "_origin": "ast"
-    },
-    {
       "id": "apps_web_src_config_app_config",
       "label": "app.config.ts",
       "file_type": "code",
@@ -10609,14 +10585,6 @@
       "_origin": "ast"
     },
     {
-      "id": "ops_ci_deploy_cloudflare",
-      "label": "deploy-cloudflare.ps1",
-      "file_type": "code",
-      "source_file": "ops/ci/deploy-cloudflare.ps1",
-      "source_location": "L1",
-      "_origin": "ast"
-    },
-    {
       "id": "ops_dev_start_tiktok_local_bridge",
       "label": "start-tiktok-local-bridge.ps1",
       "file_type": "code",
@@ -10777,27 +10745,11 @@
       "_origin": "ast"
     },
     {
-      "id": "package_scripts_deploy_fe_static",
-      "label": "deploy:fe:static",
-      "file_type": "code",
-      "source_file": "package.json",
-      "source_location": "L14",
-      "_origin": "ast"
-    },
-    {
-      "id": "package_scripts_deploy_fe_static_check",
-      "label": "deploy:fe:static:check",
-      "file_type": "code",
-      "source_file": "package.json",
-      "source_location": "L15",
-      "_origin": "ast"
-    },
-    {
       "id": "package_repository",
       "label": "repository",
       "file_type": "code",
       "source_file": "package.json",
-      "source_location": "L17",
+      "source_location": "L15",
       "_origin": "ast"
     },
     {
@@ -10805,7 +10757,7 @@
       "label": "type",
       "file_type": "code",
       "source_file": "package.json",
-      "source_location": "L18",
+      "source_location": "L16",
       "_origin": "ast"
     },
     {
@@ -10813,7 +10765,7 @@
       "label": "url",
       "file_type": "code",
       "source_file": "package.json",
-      "source_location": "L19",
+      "source_location": "L17",
       "_origin": "ast"
     },
     {
@@ -10821,7 +10773,7 @@
       "label": "keywords",
       "file_type": "code",
       "source_file": "package.json",
-      "source_location": "L21",
+      "source_location": "L19",
       "_origin": "ast"
     },
     {
@@ -10829,7 +10781,7 @@
       "label": "author",
       "file_type": "code",
       "source_file": "package.json",
-      "source_location": "L22",
+      "source_location": "L20",
       "_origin": "ast"
     },
     {
@@ -10837,7 +10789,7 @@
       "label": "license",
       "file_type": "code",
       "source_file": "package.json",
-      "source_location": "L23",
+      "source_location": "L21",
       "_origin": "ast"
     },
     {
@@ -10845,7 +10797,7 @@
       "label": "type",
       "file_type": "code",
       "source_file": "package.json",
-      "source_location": "L24",
+      "source_location": "L22",
       "_origin": "ast"
     },
     {
@@ -10853,7 +10805,7 @@
       "label": "devDependencies",
       "file_type": "code",
       "source_file": "package.json",
-      "source_location": "L25",
+      "source_location": "L23",
       "_origin": "ast"
     },
     {
@@ -10861,7 +10813,7 @@
       "label": "playwright",
       "file_type": "code",
       "source_file": "package.json",
-      "source_location": "L26",
+      "source_location": "L24",
       "_origin": "ast"
     },
     {
@@ -10869,7 +10821,7 @@
       "label": "playwright",
       "file_type": "concept",
       "source_file": "package.json",
-      "source_location": "L26",
+      "source_location": "L24",
       "_origin": "ast"
     },
     {
@@ -10877,7 +10829,7 @@
       "label": "dependencies",
       "file_type": "code",
       "source_file": "package.json",
-      "source_location": "L28",
+      "source_location": "L26",
       "_origin": "ast"
     },
     {
@@ -10885,7 +10837,7 @@
       "label": "hono",
       "file_type": "code",
       "source_file": "package.json",
-      "source_location": "L29",
+      "source_location": "L27",
       "_origin": "ast"
     },
     {
@@ -10893,7 +10845,7 @@
       "label": "hono",
       "file_type": "concept",
       "source_file": "package.json",
-      "source_location": "L29",
+      "source_location": "L27",
       "_origin": "ast"
     },
     {
@@ -10901,7 +10853,7 @@
       "label": "pdf-lib",
       "file_type": "code",
       "source_file": "package.json",
-      "source_location": "L30",
+      "source_location": "L28",
       "_origin": "ast"
     },
     {
@@ -10909,7 +10861,7 @@
       "label": "pdf-lib",
       "file_type": "concept",
       "source_file": "package.json",
-      "source_location": "L30",
+      "source_location": "L28",
       "_origin": "ast"
     },
     {
@@ -11700,30 +11652,6 @@
       "source_file": "scripts/ci-work-scope-guard.mjs",
       "source_location": "L52",
       "_callable": true,
-      "_origin": "ast"
-    },
-    {
-      "id": "scripts_deploy_fe_static",
-      "label": "deploy-fe-static.ps1",
-      "file_type": "code",
-      "source_file": "scripts/deploy-fe-static.ps1",
-      "source_location": "L1",
-      "_origin": "ast"
-    },
-    {
-      "id": "scripts_deploy_fe_static_require_path",
-      "label": "Require-Path()",
-      "file_type": "code",
-      "source_file": "scripts/deploy-fe-static.ps1",
-      "source_location": "L7",
-      "_origin": "ast"
-    },
-    {
-      "id": "scripts_deploy_fe_static_normalize_pathvalue",
-      "label": "Normalize-PathValue()",
-      "file_type": "code",
-      "source_file": "scripts/deploy-fe-static.ps1",
-      "source_location": "L13",
       "_origin": "ast"
     },
     {
@@ -39159,48 +39087,12 @@
       "_origin": "ast"
     },
     {
-      "id": "docs_features_repository_operations_2a_fe_deploy_lane",
-      "label": "2A. FE Deploy Lane",
+      "id": "docs_features_repository_operations_2a_full_stack_production_release_owner_policy_2026_12_11",
+      "label": "2A. Full-Stack Production Release — Owner Policy (2026-12-11)",
       "file_type": "document",
       "node_kind": "heading",
       "source_file": "docs/features/repository-operations.md",
       "source_location": "L33",
-      "_origin": "ast"
-    },
-    {
-      "id": "docs_features_repository_operations_fe_deploy_status_2026_08_11",
-      "label": "FE Deploy Status (2026-08-11)",
-      "file_type": "document",
-      "node_kind": "heading",
-      "source_file": "docs/features/repository-operations.md",
-      "source_location": "L46",
-      "_origin": "ast"
-    },
-    {
-      "id": "docs_features_repository_operations_2b_worker_first_deploy_khi_fe_con_ban",
-      "label": "2B. Worker-first Deploy Khi FE Con Ban",
-      "file_type": "document",
-      "node_kind": "heading",
-      "source_file": "docs/features/repository-operations.md",
-      "source_location": "L56",
-      "_origin": "ast"
-    },
-    {
-      "id": "docs_features_repository_operations_2c_khi_nao_moi_gom_lane_fe_ve_fe_chinh",
-      "label": "2C. Khi Nao Moi Gom Lane FE Ve FE Chinh",
-      "file_type": "document",
-      "node_kind": "heading",
-      "source_file": "docs/features/repository-operations.md",
-      "source_location": "L72",
-      "_origin": "ast"
-    },
-    {
-      "id": "docs_features_repository_operations_2d_worker_only_preflight_gate",
-      "label": "2D. Worker-only Preflight Gate",
-      "file_type": "document",
-      "node_kind": "heading",
-      "source_file": "docs/features/repository-operations.md",
-      "source_location": "L100",
       "_origin": "ast"
     },
     {
@@ -39209,7 +39101,7 @@
       "file_type": "document",
       "node_kind": "heading",
       "source_file": "docs/features/repository-operations.md",
-      "source_location": "L115",
+      "source_location": "L52",
       "_origin": "ast"
     },
     {
@@ -39218,7 +39110,7 @@
       "file_type": "document",
       "node_kind": "heading",
       "source_file": "docs/features/repository-operations.md",
-      "source_location": "L125",
+      "source_location": "L62",
       "_origin": "ast"
     },
     {
@@ -39227,7 +39119,7 @@
       "file_type": "document",
       "node_kind": "heading",
       "source_file": "docs/features/repository-operations.md",
-      "source_location": "L132",
+      "source_location": "L69",
       "_origin": "ast"
     },
     {
@@ -39236,7 +39128,7 @@
       "file_type": "document",
       "node_kind": "heading",
       "source_file": "docs/features/repository-operations.md",
-      "source_location": "L139",
+      "source_location": "L76",
       "_origin": "ast"
     },
     {
@@ -85259,26 +85151,6 @@
       "_origin": "ast"
     },
     {
-      "source": "apps_fe_package",
-      "target": "apps_fe_package_name",
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/package.json",
-      "source_location": "L1",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "apps_fe_package",
-      "target": "apps_fe_package_version",
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "apps/fe/package.json",
-      "source_location": "L1",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
       "source": "apps_web_src_config_app_config",
       "target": "apps_web_src_config_app_config_webappconfig",
       "relation": "contains",
@@ -86043,32 +85915,12 @@
       "_origin": "ast"
     },
     {
-      "source": "package_scripts",
-      "target": "package_scripts_deploy_fe_static",
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "package.json",
-      "source_location": "L14",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "package_scripts",
-      "target": "package_scripts_deploy_fe_static_check",
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "package.json",
-      "source_location": "L15",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
       "source": "package",
       "target": "package_repository",
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L17",
+      "source_location": "L15",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -86078,7 +85930,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L18",
+      "source_location": "L16",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -86088,7 +85940,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L19",
+      "source_location": "L17",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -86098,7 +85950,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L21",
+      "source_location": "L19",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -86108,7 +85960,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L22",
+      "source_location": "L20",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -86118,7 +85970,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L23",
+      "source_location": "L21",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -86128,7 +85980,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L24",
+      "source_location": "L22",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -86138,7 +85990,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L25",
+      "source_location": "L23",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -86148,7 +86000,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L26",
+      "source_location": "L24",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -86158,7 +86010,7 @@
       "relation": "imports",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L26",
+      "source_location": "L24",
       "weight": 1.0,
       "context": "import",
       "_origin": "ast"
@@ -86169,7 +86021,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L28",
+      "source_location": "L26",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -86179,7 +86031,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L29",
+      "source_location": "L27",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -86189,7 +86041,7 @@
       "relation": "imports",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L29",
+      "source_location": "L27",
       "weight": 1.0,
       "context": "import",
       "_origin": "ast"
@@ -86200,7 +86052,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L30",
+      "source_location": "L28",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -86210,7 +86062,7 @@
       "relation": "imports",
       "confidence": "EXTRACTED",
       "source_file": "package.json",
-      "source_location": "L30",
+      "source_location": "L28",
       "weight": 1.0,
       "context": "import",
       "_origin": "ast"
@@ -87265,26 +87117,6 @@
       "confidence": "EXTRACTED",
       "source_file": "scripts/ci-work-scope-guard.mjs",
       "source_location": "L79",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "scripts_deploy_fe_static",
-      "target": "scripts_deploy_fe_static_require_path",
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "scripts/deploy-fe-static.ps1",
-      "source_location": "L7",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "scripts_deploy_fe_static",
-      "target": "scripts_deploy_fe_static_normalize_pathvalue",
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "scripts/deploy-fe-static.ps1",
-      "source_location": "L13",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -169701,51 +169533,11 @@
     },
     {
       "source": "docs_features_repository_operations_repository_operations",
-      "target": "docs_features_repository_operations_2a_fe_deploy_lane",
+      "target": "docs_features_repository_operations_2a_full_stack_production_release_owner_policy_2026_12_11",
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "docs/features/repository-operations.md",
       "source_location": "L33",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "docs_features_repository_operations_2a_fe_deploy_lane",
-      "target": "docs_features_repository_operations_fe_deploy_status_2026_08_11",
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "docs/features/repository-operations.md",
-      "source_location": "L46",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "docs_features_repository_operations_repository_operations",
-      "target": "docs_features_repository_operations_2b_worker_first_deploy_khi_fe_con_ban",
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "docs/features/repository-operations.md",
-      "source_location": "L56",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "docs_features_repository_operations_repository_operations",
-      "target": "docs_features_repository_operations_2c_khi_nao_moi_gom_lane_fe_ve_fe_chinh",
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "docs/features/repository-operations.md",
-      "source_location": "L72",
-      "weight": 1.0,
-      "_origin": "ast"
-    },
-    {
-      "source": "docs_features_repository_operations_repository_operations",
-      "target": "docs_features_repository_operations_2d_worker_only_preflight_gate",
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "docs/features/repository-operations.md",
-      "source_location": "L100",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -169755,7 +169547,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "docs/features/repository-operations.md",
-      "source_location": "L115",
+      "source_location": "L52",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -169765,7 +169557,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "docs/features/repository-operations.md",
-      "source_location": "L125",
+      "source_location": "L62",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -169775,7 +169567,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "docs/features/repository-operations.md",
-      "source_location": "L132",
+      "source_location": "L69",
       "weight": 1.0,
       "_origin": "ast"
     },
@@ -169785,7 +169577,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "docs/features/repository-operations.md",
-      "source_location": "L139",
+      "source_location": "L76",
       "weight": 1.0,
       "_origin": "ast"
     },

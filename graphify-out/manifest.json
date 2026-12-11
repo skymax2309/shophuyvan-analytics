@@ -5,12 +5,6 @@
     "ast_hash": "c0a2446483f91628b652e3cafc8e5cfa",
     "semantic_hash": "c0a2446483f91628b652e3cafc8e5cfa"
   },
-  "apps/fe/package.json": {
-    "mtime": 1773367176.67265,
-    "seen": 1796221551.565183,
-    "ast_hash": "1b8f385a2fb8df221e87a4fa24825ee2",
-    "semantic_hash": "1b8f385a2fb8df221e87a4fa24825ee2"
-  },
   "docs/audits/d1_data_duplicate_audit.sql": {
     "mtime": 1778759691.1341145,
     "seen": 1792831035.6454833,
@@ -174,9 +168,9 @@
     "semantic_hash": ""
   },
   "package.json": {
-    "mtime": 1796986560.375985,
-    "seen": 1796998765.0733514,
-    "ast_hash": "83b541d7caebc78725bded251bb3297b",
+    "mtime": 1796999903.0044818,
+    "seen": 1797000790.4989238,
+    "ast_hash": "815851c9f893b7cf1921db6362659d0d",
     "semantic_hash": ""
   },
   "scripts/check-code-size.mjs": {
@@ -184,12 +178,6 @@
     "seen": 1796221551.5655186,
     "ast_hash": "82622832c8ecec2c75e68ebc24a09bce",
     "semantic_hash": "82622832c8ecec2c75e68ebc24a09bce"
-  },
-  "scripts/deploy-fe-static.ps1": {
-    "mtime": 1789118443.7644806,
-    "seen": 1796221551.565539,
-    "ast_hash": "f83db51ebfe0f36fd3cba6a221bcb696",
-    "semantic_hash": "f83db51ebfe0f36fd3cba6a221bcb696"
   },
   "scripts/gate-infraguard-d1-authority.mjs": {
     "mtime": 1796221465.2559679,
@@ -348,9 +336,9 @@
     "semantic_hash": ""
   },
   "docs/features/repository-operations.md": {
-    "mtime": 1794885221.872756,
-    "seen": 1796706694.7278807,
-    "ast_hash": "da4b6442f3e298232586328be462339d",
+    "mtime": 1796999922.3304312,
+    "seen": 1797000790.553645,
+    "ast_hash": "1e6cc52bb943820c118c8d5bb1a3ef76",
     "semantic_hash": ""
   },
   "docs/features/ui-ux.md": {
@@ -1288,12 +1276,6 @@
     "seen": 1796221551.5653098,
     "ast_hash": "82782d6382faf237c8673fcaabcbfe2e",
     "semantic_hash": "82782d6382faf237c8673fcaabcbfe2e"
-  },
-  "ops/ci/deploy-cloudflare.ps1": {
-    "mtime": 1795085418.0,
-    "seen": 1796221551.565312,
-    "ast_hash": "2130264480ad7767f0717c69852cffd8",
-    "semantic_hash": "2130264480ad7767f0717c69852cffd8"
   },
   "ops/dev/start-tiktok-local-bridge.ps1": {
     "mtime": 1796397663.966189,
@@ -2625,12 +2607,6 @@
     "mtime": 1795085418.0,
     "seen": 1796706694.751452,
     "ast_hash": "a278da025da163a1a8387d7fce94b5c0",
-    "semantic_hash": ""
-  },
-  "apps/fe/assets/branding/omihub-logo-white-bg.svg": {
-    "mtime": 1795085418.0,
-    "seen": 1796706694.751456,
-    "ast_hash": "19d0adef491d35749953927cfe5ec75c",
     "semantic_hash": ""
   },
   "apps/fe/assets/branding/omihub-logo.svg": {
