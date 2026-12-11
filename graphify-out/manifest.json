@@ -1560,9 +1560,9 @@
     "semantic_hash": "65b4858a6434f4fc34a40a2bb43270e4"
   },
   "services/app/src/modules/inventory/inventory-ledger.service.ts": {
-    "mtime": 1797004993.0045168,
-    "seen": 1797005026.7556374,
-    "ast_hash": "91c0fe68376e0c8d99667fa9430bfd83",
+    "mtime": 1797006017.4097269,
+    "seen": 1797006150.3826191,
+    "ast_hash": "86722c85cad5ef58dc4145027f3ea384",
     "semantic_hash": ""
   },
   "services/app/src/modules/inventory/inventory-pool.service.ts": {
@@ -2649,6 +2649,12 @@
     "mtime": 1796718285.3527746,
     "seen": 1796718464.7405388,
     "ast_hash": "a20d2a16e2c85314329f7941f786da55",
+    "semantic_hash": ""
+  },
+  "services/app/src/modules/inventory/purchase-order-quick-receipt.ts": {
+    "mtime": 1797005989.8838265,
+    "seen": 1797006150.383898,
+    "ast_hash": "4a084d10b0f216e5824fc4ca08a1f59b",
     "semantic_hash": ""
   }
 }

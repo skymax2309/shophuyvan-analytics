@@ -39,6 +39,12 @@ import {
   type ReconciliationUpdateItem,
 } from './inventory-reconciliation-writer.ts';
 
+import {
+  executeQuickPoReceipt,
+  type QuickPoReceiptParams,
+  type QuickPoReceiptResult,
+} from './purchase-order-quick-receipt.ts';
+
 export type StockMovementType =
   | 'RESERVE'
   | 'FULFILL_DEDUCT'
@@ -4483,84 +4489,17 @@ export class InventoryLedgerService {
    */
   async receiveQuickPoReceipt(
     db: D1Database,
-    params: {
-      poId: string;
-      supplierName?: string;
-      operatorId: string;
-      poolId?: string | null;
-      receiptId?: string;
-      items: ReadonlyArray<{ sku: string; receivedQuantity?: number; quantity?: number; unitCost?: number }>;
-    }
-  ): Promise<{ success: boolean; poId: string; poolId?: string | null; receivedItemsCount: number }> {
-    const cleanPoId = typeof params?.poId === 'string' ? params.poId.trim() : '';
-    if (!cleanPoId) {
-      throw new InventoryLedgerError('INVALID_INPUT', 400, 'poId is required.');
-    }
-    if (!Array.isArray(params?.items) || params.items.length === 0) {
-      throw new InventoryLedgerError('INVALID_INPUT', 400, 'At least one purchase order item is required.');
-    }
-
-    const targetPoolId = normalizeTargetPoolId(params.poolId);
-    await this.assertMigration0009Ready(db);
-
-    const normalizedItems: Array<{ sku: string; receivedQuantity: number; unitCost: number }> = [];
-    for (const item of params.items) {
-      const sku = typeof item?.sku === 'string' ? item.sku.trim() : '';
-      const qty = parseFiniteInteger(item?.receivedQuantity ?? item?.quantity);
-      const unitCost = item?.unitCost === undefined ? 0 : parseFiniteNumber(item.unitCost);
-      if (!sku || qty === null || qty <= 0 || unitCost === null || unitCost < 0) {
-        throw new InventoryLedgerError(
-          'INVALID_INPUT',
-          400,
-          'Each PO receipt item requires a valid sku, positive integer receivedQuantity, and non-negative unitCost.'
-        );
-      }
-      const exists = await db.prepare('SELECT sku FROM inventory WHERE sku = ? LIMIT 1').bind(sku).first<{ sku: string }>();
-      if (!exists) {
-        throw new InventoryLedgerError('SKU_NOT_FOUND', 404, `SKU ${sku} not found.`);
-      }
-      normalizedItems.push({ sku, receivedQuantity: qty, unitCost });
-    }
-
-    let resolvedPo = await db
-      .prepare('SELECT id FROM purchase_orders WHERE id = ? OR po_code = ? LIMIT 1')
-      .bind(cleanPoId, cleanPoId)
-      .first<{ id: string }>();
-
-    if (!resolvedPo) {
-      const now = Date.now();
-      const supplierName =
-        typeof params.supplierName === 'string' && params.supplierName.trim()
-          ? params.supplierName.trim()
-          : 'Quick PO Receipt';
-      const totalCost = normalizedItems.reduce((sum, item) => sum + item.receivedQuantity * item.unitCost, 0);
-      const poStmt = db
-        .prepare(`
-          INSERT OR IGNORE INTO purchase_orders (id, po_code, supplier_name, total_cost, status, expected_delivery_at, created_at, updated_at)
-          VALUES (?, ?, ?, ?, 'ORDERED', NULL, ?, ?);
-        `)
-        .bind(cleanPoId, cleanPoId, supplierName, totalCost, now, now);
-      const itemStmts = normalizedItems.map((item, idx) =>
-        db
-          .prepare(`
-            INSERT OR IGNORE INTO purchase_order_items (id, po_id, sku, quantity, unit_cost, received_quantity, created_at)
-            VALUES (?, ?, ?, ?, ?, 0, ?);
-          `)
-          .bind(`poi_${cleanPoId}_${idx}_${item.sku}`, cleanPoId, item.sku, item.receivedQuantity, item.unitCost, now)
-      );
-      await db.batch([poStmt, ...itemStmts]);
-      resolvedPo = { id: cleanPoId };
-    }
-
-    return this.receivePurchaseOrder(db, {
-      poId: resolvedPo.id,
-      operatorId: params.operatorId,
-      poolId: targetPoolId,
-      receiptId: params.receiptId,
-      items: normalizedItems.map(({ sku, receivedQuantity }) => ({ sku, receivedQuantity })),
+    params: QuickPoReceiptParams
+  ): Promise<QuickPoReceiptResult> {
+    return executeQuickPoReceipt(db, params, {
+      createError: (code, httpStatus, message) => new InventoryLedgerError(code, httpStatus, message),
+      normalizeTargetPoolId,
+      parseFiniteInteger,
+      parseFiniteNumber,
+      assertMigration0009Ready: (database) => this.assertMigration0009Ready(database),
+      receivePurchaseOrder: (database, input) => this.receivePurchaseOrder(database, input),
     });
   }
-
   /**
    * Warehouse Locations CRUD.
    */
