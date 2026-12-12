@@ -1746,10 +1746,10 @@
     "semantic_hash": "abc65412d62574a96c1f62b3c31b7596"
   },
   "tests/browser/r39-owner-access-month-archive.browser.mjs": {
-    "mtime": 1796221465.4276993,
-    "seen": 1796221551.5659068,
-    "ast_hash": "dfc3dcc11374ac17dd7a306452768478",
-    "semantic_hash": "dfc3dcc11374ac17dd7a306452768478"
+    "mtime": 1797049890.2527757,
+    "seen": 1797050044.1019235,
+    "ast_hash": "91590e621b8f833437064868da7c932d",
+    "semantic_hash": ""
   },
   "tests/browser/r39-tiktok-one-click.browser.mjs": {
     "mtime": 1796264196.7030034,

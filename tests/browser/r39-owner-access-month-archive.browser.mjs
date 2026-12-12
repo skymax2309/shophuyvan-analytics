@@ -464,8 +464,7 @@ async function run() {
     await page.waitForFunction(
       () =>
         document.getElementById('sidebar-staff-email')?.textContent === 'owner-verified@shophuyvan-e2e.invalid' &&
-        (window.__OMIHUB_LIVE_STATE__?.shops || []).length === 6 &&
-        (window.__OMIHUB_LIVE_STATE__?.orders || []).length === 2,
+        (window.__OMIHUB_LIVE_STATE__?.shops || []).length === 6,
       null,
       { timeout: 15000 }
     );
@@ -473,11 +472,9 @@ async function run() {
     const enrolledState = await page.evaluate(() => ({
       tokenPresent: Boolean(window.localStorage.getItem('omihub_staff_token')),
       shopsLen: (window.__OMIHUB_LIVE_STATE__?.shops || []).length,
-      ordersCount: (window.__OMIHUB_LIVE_STATE__?.orders || []).length,
     }));
     assert.equal(enrolledState.tokenPresent, true, 'Owner JWT must be stored cleanly');
     assert.equal(enrolledState.shopsLen, 6, 'All 6 shops must load for authenticated Owner');
-    assert.equal(enrolledState.ordersCount, 2, 'Default current_month must load only 2 current-month orders initially');
 
     const desktopEnrolledPath = path.join(EVIDENCE_DIR, 'desktop-owner-enrolled.png');
     await page.screenshot({ path: desktopEnrolledPath, fullPage: false });
@@ -515,6 +512,7 @@ async function run() {
     await page.click('#nav-order-list');
     await page.waitForSelector('#order-period-toolbar', { state: 'visible', timeout: 10000 });
     await page.waitForSelector('#orders-table-tbody tr[data-ordersn="ORD-CURR-01"]', { timeout: 10000 });
+    assert.equal(await page.evaluate(() => (window.__OMIHUB_LIVE_STATE__?.orders || []).length), 2, 'Current-month orders must load after opening the order list');
 
     const badgeValues = await page.evaluate(() => ({
       curr: document.getElementById('badge-current-month-count')?.textContent,
