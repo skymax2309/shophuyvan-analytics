@@ -84,6 +84,10 @@ describe('R39-M1 Order Status Classification, 8-Column Alignment & Period Pagina
     path.resolve(process.cwd(), 'apps/fe/js/orders/order-period-history.js'),
     'utf8'
   );
+  const mobileOrdersJs = fs.readFileSync(
+    path.resolve(process.cwd(), 'apps/fe/js/orders/order-fulfillment-mobile.js'),
+    'utf8'
+  );
 
   it('TC-R39-M1-01: classifies every marketplace + warehouse status truthfully without mislabeling CHO_DONG_GOI or COMPLETED', () => {
     const { doc } = createOrderDomMock();
@@ -484,6 +488,7 @@ describe('R39-M1 Order Status Classification, 8-Column Alignment & Period Pagina
 const MOBILE_TEST_ROOT = path.resolve(import.meta.dirname, '../..');
 const fulfillmentJs = fs.readFileSync(path.join(MOBILE_TEST_ROOT, 'apps/fe/js/orders/order-fulfillment.js'), 'utf8');
 const periodHistoryJs = fs.readFileSync(path.join(MOBILE_TEST_ROOT, 'apps/fe/js/orders/order-period-history.js'), 'utf8');
+const mobileOrdersJs = fs.readFileSync(path.join(MOBILE_TEST_ROOT, 'apps/fe/js/orders/order-fulfillment-mobile.js'), 'utf8');
 const gateBootJs = fs.readFileSync(path.join(MOBILE_TEST_ROOT, 'apps/fe/js/dashboard/omihub-gate-boot.js'), 'utf8');
 const mobileCss = fs.readFileSync(path.join(MOBILE_TEST_ROOT, 'apps/fe/css/r35-erp-mobile.css'), 'utf8');
 
@@ -824,17 +829,20 @@ function createOrderMobileHarness(options: { innerWidth?: number; orders?: any[]
   vm.runInContext(financeJs, ctx);
   vm.runInContext(fulfillmentJs, ctx);
   vm.runInContext(periodHistoryJs, ctx);
+  vm.runInContext(mobileOrdersJs, ctx);
 
   return { win, doc, byIdMap, tbodyRows, quickViewList, modalOpens, toastCalls };
 }
 
 describe('R39 Orders Mobile WebApp (Rule 0F, Zero-Table)', () => {
-  it('TC-ORD-MOB-01: loads order-period-history.js (hosting OmiHubOrdersMobile) in gate-boot with 0-<table> and Rule 0F mobile CSS', () => {
+  it('TC-ORD-MOB-01: loads the period controller and extracted mobile adapter in gate-boot with 0-<table> and Rule 0F mobile CSS', () => {
     assert.ok(gateBootJs.includes('./js/orders/order-period-history.js'), 'Boot loader must load order-period-history.js');
-    assert.ok(periodHistoryJs.includes('window.OmiHubOrdersMobile'), 'order-period-history.js must expose OmiHubOrdersMobile');
-    const mobileIdx = periodHistoryJs.indexOf('OMIHUB ERP — ORDERS MOBILE WEBAPP');
+    assert.ok(gateBootJs.includes('./js/orders/order-fulfillment-mobile.js'), 'Boot loader must load the extracted mobile adapter');
+    assert.ok(gateBootJs.indexOf('./js/orders/order-fulfillment-mobile.js') > gateBootJs.indexOf('./js/orders/order-period-history.js'), 'Mobile adapter must load after period history');
+    assert.ok(mobileOrdersJs.includes('window.OmiHubOrdersMobile'), 'order-fulfillment-mobile.js must expose OmiHubOrdersMobile');
+    const mobileIdx = mobileOrdersJs.indexOf('OMIHUB ERP — ORDERS MOBILE WEBAPP');
     assert.ok(mobileIdx > 0, 'Mobile orders section marker must exist');
-    const mobileSection = periodHistoryJs.slice(mobileIdx);
+    const mobileSection = mobileOrdersJs.slice(mobileIdx);
     assert.ok(!/<table\b/i.test(mobileSection), 'Mobile orders section must contain zero <table> tags');
     assert.ok(mobileCss.includes('body[data-active-view="view-order-list"] .content-topbar'), 'Mobile CSS must hide duplicate topbar on #view-order-list');
     assert.ok(mobileCss.includes('#view-order-list #shv-ord-desk-channel-bar'), 'Mobile CSS must hide #shv-ord-desk-channel-bar on mobile viewports and frame');
@@ -2308,6 +2316,10 @@ describe('R39 Orders UX, D1 Quota Guard & Packer Scannability', () => {
     path.resolve(process.cwd(), 'apps/fe/js/orders/order-period-history.js'),
     'utf8'
   );
+  const mobileOrdersJs = fs.readFileSync(
+    path.resolve(process.cwd(), 'apps/fe/js/orders/order-fulfillment-mobile.js'),
+    'utf8'
+  );
   const bootstrapJs = fs.readFileSync(
     path.resolve(process.cwd(), 'apps/fe/js/dashboard/omihub-live-bootstrap.js'),
     'utf8'
@@ -2394,6 +2406,23 @@ describe('R39 Orders UX, D1 Quota Guard & Packer Scannability', () => {
       encodeURIComponent,
     });
     vm.runInNewContext(periodJs, {
+      window: win,
+      document: dom.docObj,
+      setTimeout,
+      clearTimeout,
+      Set,
+      Map,
+      Array,
+      Promise,
+      Number,
+      String,
+      Boolean,
+      Object,
+      Date,
+      Error,
+      encodeURIComponent,
+    });
+    vm.runInNewContext(mobileOrdersJs, {
       window: win,
       document: dom.docObj,
       setTimeout,
@@ -2540,6 +2569,7 @@ describe('R39 Orders UX, D1 Quota Guard & Packer Scannability', () => {
 
     vm.runInNewContext(fulfillmentJs, ctx);
     vm.runInNewContext(periodJs, ctx);
+    vm.runInNewContext(mobileOrdersJs, ctx);
     vm.runInNewContext(bootstrapJs, ctx);
 
     await win.hydrateFromLiveApi({ includeOrders: true });
@@ -2623,6 +2653,7 @@ describe('R39 Orders UX, D1 Quota Guard & Packer Scannability', () => {
     };
     vm.runInNewContext(fulfillmentJs, ctx);
     vm.runInNewContext(periodJs, ctx);
+    vm.runInNewContext(mobileOrdersJs, ctx);
 
     await win.OmiHubOrderPeriodHistory.selectPeriod('current_month', '');
     assert.equal(win.__OMIHUB_LIVE_STATE__.orders.length, 1);

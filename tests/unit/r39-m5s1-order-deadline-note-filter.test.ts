@@ -463,7 +463,7 @@ describe('R39 M5 Slice 1: Ship-by deadline, quick copy, internal note & expanded
 
     // Contract check: Desktop + Mobile order modules integrate enhancements cleanly
     const fulfillJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-fulfillment.js'), 'utf8');
-    const mobileJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-period-history.js'), 'utf8');
+    const mobileJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-fulfillment-mobile.js'), 'utf8');
     assert.ok(fulfillJs.includes('OmiHubOrderRowEnhancements'));
     assert.ok(fulfillJs.includes('adv-filter-item-qty'));
     assert.ok(fulfillJs.includes('adv-filter-deadline'));
@@ -699,7 +699,7 @@ describe('R39 M5 Slice 1: Ship-by deadline, quick copy, internal note & expanded
 
     // Contract checks: ViewSettings, Unpaid tab, QuickView order count, Export CSV
     const fulfillJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-fulfillment.js'), 'utf8');
-    const mobileJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-period-history.js'), 'utf8');
+    const mobileJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-fulfillment-mobile.js'), 'utf8');
     assert.ok(fulfillJs.includes('openModalOrderViewSettings'));
     assert.ok(fulfillJs.includes("currentOrderMainStatus === 'cho-thanh-toan'"));
     assert.ok(fulfillJs.includes('shv-qv-order-cnt'));

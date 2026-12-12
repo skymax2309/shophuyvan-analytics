@@ -69,6 +69,7 @@
     './js/channels/tiktok-chrome-connect.js',
     './js/auth/owner-access.js',
     './js/orders/order-period-history.js',
+    './js/orders/order-fulfillment-mobile.js',
     './js/scanner/omihub-camera-scanner.js',
     './js/dashboard/omihub-live-hydrate.js',
   ];

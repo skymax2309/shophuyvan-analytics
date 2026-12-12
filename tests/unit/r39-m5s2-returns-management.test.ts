@@ -300,8 +300,9 @@ describe('M5 Slice 2: Returns Management (Failed Delivery vs Return/Refund) + In
     assert.ok(gateBootSrc.includes('./js/orders/order-returns-manager.js'));
 
     const periodJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-period-history.js'), 'utf8');
+    const mobileJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-fulfillment-mobile.js'), 'utf8');
     assert.ok(periodJs.includes('btn-period-returns'));
-    assert.ok(periodJs.includes('shv-ord-mob-returns-btn'));
+    assert.ok(mobileJs.includes('shv-ord-mob-returns-btn'));
     assert.ok(periodJs.includes('modal-confirm-return-receipt'));
 
     const mgrSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/fe/js/orders/order-returns-manager.js'), 'utf8');
