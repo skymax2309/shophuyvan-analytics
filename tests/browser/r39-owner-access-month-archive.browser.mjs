@@ -511,8 +511,17 @@ async function run() {
     // 4. Current Month Default + Period Picker + History + Old Pending + Old Complaints
     await page.click('#nav-order-list');
     await page.waitForSelector('#order-period-toolbar', { state: 'visible', timeout: 10000 });
+    await page.waitForFunction(
+      () => {
+        const orders = window.__OMIHUB_LIVE_STATE__?.orders || [];
+        return orders.length === 2 &&
+          orders.some((order) => order.order_sn === 'ORD-CURR-01') &&
+          orders.some((order) => order.order_sn === 'ORD-CURR-02');
+      },
+      null,
+      { timeout: 10000 }
+    );
     await page.waitForSelector('#orders-table-tbody tr[data-ordersn="ORD-CURR-01"]', { timeout: 10000 });
-    assert.equal(await page.evaluate(() => (window.__OMIHUB_LIVE_STATE__?.orders || []).length), 2, 'Current-month orders must load after opening the order list');
 
     const badgeValues = await page.evaluate(() => ({
       curr: document.getElementById('badge-current-month-count')?.textContent,
