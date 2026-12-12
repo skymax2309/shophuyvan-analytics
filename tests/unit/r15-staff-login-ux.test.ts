@@ -14,14 +14,22 @@ describe('R15 / R39 Standalone Staff Login UX & Contract Validation', () => {
     assert.ok(loginJs.includes('Vui lòng nhập đầy đủ Email và Mật khẩu!'), 'Must display required validation error');
   });
 
-  it('TC-R15-UNIT-02: login-page.js parses error envelope object message without [object Object]', () => {
+  it('TC-R15-UNIT-02: session-required banner uses the same OmiHub account wording as staff and Owner login', () => {
+    assert.ok(
+      loginJs.includes("Vui lòng đăng nhập bằng tài khoản OmiHub được cấp để tiếp tục.") &&
+        !loginJs.includes('Vui lòng đăng nhập tài khoản quản trị để tiếp tục.'),
+      'Must not label every staff/Owner login as an administrator-only account'
+    );
+  });
+
+  it('TC-R15-UNIT-03: login-page.js parses error envelope object message without [object Object]', () => {
     assert.ok(
       loginJs.includes("err && typeof err === 'object'") && loginJs.includes('err.message || err.code || fallback'),
       'Must extract object message or code instead of coercing error object to [object Object]'
     );
   });
 
-  it('TC-R15-UNIT-03: stores omihub_staff_token via OmiHubAdminGate and navigates safely on success', () => {
+  it('TC-R15-UNIT-04: stores omihub_staff_token via OmiHubAdminGate and navigates safely on success', () => {
     assert.ok(
       adminGateJs.includes("STAFF_TOKEN_KEY = 'omihub_staff_token'") && adminGateJs.includes('window.localStorage.setItem(STAFF_TOKEN_KEY'),
       'Must store staff JWT token in localStorage via OmiHubAdminGate'
@@ -32,7 +40,7 @@ describe('R15 / R39 Standalone Staff Login UX & Contract Validation', () => {
     );
   });
 
-  it('TC-R15-UNIT-04: login flow does not auto-fallback to bootstrap-admin and loads verified owner-access flow post-auth', () => {
+  it('TC-R15-UNIT-05: login flow does not auto-fallback to bootstrap-admin and loads verified owner-access flow post-auth', () => {
     assert.ok(
       !loginJs.includes('/api/v1/auth/bootstrap-admin'),
       'Must NOT silently fallback to public bootstrap-admin on login failure'
@@ -50,7 +58,7 @@ describe('R15 / R39 Standalone Staff Login UX & Contract Validation', () => {
     );
   });
 
-  it('TC-R15-UNIT-05: forwards app-shell features, skips /owner-setup/status when disabled or memoized 404, and renders gated notice cleanly', () => {
+  it('TC-R15-UNIT-06: forwards app-shell features, skips /owner-setup/status when disabled or memoized 404, and renders gated notice cleanly', () => {
     assert.ok(
       gateBootJs.includes('features: payload.features || null'),
       'omihub-gate-boot.js must forward payload.features into window.__OMIHUB_AUTH_SHELL__'

@@ -72,7 +72,7 @@
     } else if (reason === 'logged_out') {
       setAlert('Bạn đã đăng xuất an toàn khỏi hệ thống OmiHub.', 'ok');
     } else if (reason === 'session_required') {
-      setAlert('Vui lòng đăng nhập tài khoản quản trị để tiếp tục.', 'info');
+      setAlert('Vui lòng đăng nhập bằng tài khoản OmiHub được cấp để tiếp tục.', 'info');
     }
   }
 

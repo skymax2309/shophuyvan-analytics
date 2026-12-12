@@ -936,10 +936,10 @@
     "semantic_hash": "f424d03247767823ca875b42726f6d39"
   },
   "apps/fe/js/auth/login-page.js": {
-    "mtime": 1796228683.4376774,
-    "seen": 1796228843.0154164,
-    "ast_hash": "82d9f2334dc8ae8d695450ad8161befb",
-    "semantic_hash": "82d9f2334dc8ae8d695450ad8161befb"
+    "mtime": 1797048540.9934998,
+    "seen": 1797048895.439008,
+    "ast_hash": "398e9ca6aa88992f98b6f89ff188b11b",
+    "semantic_hash": ""
   },
   "apps/fe/js/auth/owner-access.js": {
     "mtime": 1796226678.7406662,
@@ -2112,10 +2112,10 @@
     "semantic_hash": "a69fa9077945a1ee36788735efa1f7ba"
   },
   "tests/unit/r15-staff-login-ux.test.ts": {
-    "mtime": 1796221465.4905176,
-    "seen": 1796221551.5660284,
-    "ast_hash": "5b808e8eb2574f0e5402254ffcc25cb8",
-    "semantic_hash": "5b808e8eb2574f0e5402254ffcc25cb8"
+    "mtime": 1797048598.923482,
+    "seen": 1797048895.4999669,
+    "ast_hash": "4d6f88c666ed7d5ed19e9f2d8594fc60",
+    "semantic_hash": ""
   },
   "tests/unit/r16-shopee-oauth-fix.test.ts": {
     "mtime": 1795219535.2497194,
@@ -2562,9 +2562,9 @@
     "semantic_hash": ""
   },
   "apps/fe/login.html": {
-    "mtime": 1796225873.0795803,
-    "seen": 1796706694.7256517,
-    "ast_hash": "f43b59d63814ef6680ee101848ae4f22",
+    "mtime": 1797048536.106464,
+    "seen": 1797048895.5104513,
+    "ast_hash": "ade5c6a8f489feade219257c529544bb",
     "semantic_hash": ""
   },
   "dashboard.html": {
