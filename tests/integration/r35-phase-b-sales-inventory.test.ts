@@ -2115,7 +2115,7 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     sandbox.globalThis = sandbox;
 
     const feDir = path.resolve(import.meta.dirname, '../../apps/fe/js/inventory');
-    for (const f of ['inventory-core-state.js', 'inventory-ledger.js', 'inventory-subtabs-mobile.js', 'warehouse-inventory.js']) {
+    for (const f of ['inventory-core-state.js', 'inventory-ledger.js', 'inventory-subtabs-mobile.js', 'inventory-shop-pool-view.js', 'warehouse-inventory.js']) {
       vm.runInNewContext(readFileSync(path.join(feDir, f), 'utf8'), sandbox);
     }
 

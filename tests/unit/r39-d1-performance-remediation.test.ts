@@ -557,6 +557,10 @@ describe('R39 D1 Performance Remediation — Unit Suite', () => {
       path.resolve(process.cwd(), 'apps/fe/js/inventory/inventory-core-state.js'),
       'utf8'
     );
+    const invShopPoolViewJs = fs.readFileSync(
+      path.resolve(process.cwd(), 'apps/fe/js/inventory/inventory-shop-pool-view.js'),
+      'utf8'
+    );
     const invMainJs = fs.readFileSync(
       path.resolve(process.cwd(), 'apps/fe/js/inventory/warehouse-inventory.js'),
       'utf8'
@@ -628,6 +632,7 @@ describe('R39 D1 Performance Remediation — Unit Suite', () => {
       encodeURIComponent,
       console,
     });
+    vm.runInNewContext(invShopPoolViewJs, { window: invWin, document: documentObj, Map, Set, Array, Number, String, Boolean, Object, Date, Math });
     vm.runInNewContext(invMainJs, {
       window: invWin,
       document: documentObj,

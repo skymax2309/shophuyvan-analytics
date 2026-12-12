@@ -115,7 +115,7 @@ function createHarness(getActiveView: () => string) {
     Date,
   });
 
-  for (const file of ['inventory-core-state.js', 'inventory-ledger.js', 'inventory-subtabs-mobile.js', 'warehouse-inventory.js']) {
+  for (const file of ['inventory-core-state.js', 'inventory-ledger.js', 'inventory-subtabs-mobile.js', 'inventory-shop-pool-view.js', 'warehouse-inventory.js']) {
     vm.runInContext(fs.readFileSync(path.join(FE_INV_DIR, file), 'utf8'), context, { filename: file });
   }
 

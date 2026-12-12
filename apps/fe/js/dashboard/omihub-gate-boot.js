@@ -65,6 +65,7 @@
     './js/inventory/inventory-core-state.js',
     './js/inventory/inventory-ledger.js',
     './js/inventory/inventory-subtabs-mobile.js',
+    './js/inventory/inventory-shop-pool-view.js',
     './js/inventory/warehouse-inventory.js',
     './js/channels/tiktok-chrome-connect.js',
     './js/auth/owner-access.js',

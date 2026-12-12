@@ -1,0 +1,53 @@
+{
+    "workId":  "SHV-OMIHUB-FULL-SOURCE-REPLACEMENT-20261119",
+    "round":  "R39",
+    "phase":  "R39_INVENTORY_SHOP_POOL_VIEW_EXTRACTION",
+    "status":  "PASS",
+    "counts":  {
+                   "total":  813,
+                   "passed":  813,
+                   "failed":  0,
+                   "focusedTotal":  46,
+                   "focusedPassed":  46,
+                   "focusedFailed":  0
+               },
+    "changes":  {
+                    "extracted":  "apps/fe/js/inventory/inventory-shop-pool-view.js",
+                    "controller":  "apps/fe/js/inventory/warehouse-inventory.js",
+                    "controllerBeforeBytes":  139615,
+                    "controllerAfterBytes":  134324,
+                    "extractedModuleBytes":  6110,
+                    "reductionBytes":  5291,
+                    "responsibility":  "Render shop-to-stock-pool assignment card and shop pool badges only",
+                    "mutationAuthority":  "Remains in warehouse inventory controller",
+                    "bootOrder":  "inventory-core-state -\u003e inventory-ledger -\u003e inventory-subtabs-mobile -\u003e inventory-shop-pool-view -\u003e warehouse-inventory",
+                    "failClosedOnMissingDependency":  true,
+                    "businessLogicChanged":  false
+                },
+    "validation":  {
+                       "fullSuite":  "813/813 PASS",
+                       "focusedInventoryAndMarketplace":  "46/46 PASS",
+                       "crossHarnessRegression":  "41/41 PASS",
+                       "uiGuard":  "PASS",
+                       "d1SourceGate":  "PASS",
+                       "d1QuotaIntegration":  "10/10 PASS",
+                       "d1ReleaseGate":  "PASS_READ_ONLY_NOT_DEPLOY_AUTHORIZATION",
+                       "sourceSizePolicy":  "PASS",
+                       "syntax":  "PASS",
+                       "diffCheck":  "PASS",
+                       "graphify":  "PASS",
+                       "graphNodes":  5302,
+                       "graphEdges":  13278
+                   },
+    "graphifyWarning":  "46 SQL files omitted because optional tree_sitter_sql dependency is not installed; JS/TS graph rebuilt successfully.",
+    "deployment":  "NOT_RUN_RELEASE_HOLD_PRESERVED",
+    "productionWrites":  "NONE",
+    "migration":  "NOT_APPLIED",
+    "restart":  "NOT_RUN",
+    "notes":  [
+                  "Extracted only rendering; stage/confirm/cancel assignment mutations remain in canonical controller.",
+                  "Updated every direct VM test harness to load the new dependency before warehouse-inventory.js.",
+                  "Added fail-closed regression for missing shop-pool view module.",
+                  "No separate repo or worktree; primary main repo only."
+              ]
+}

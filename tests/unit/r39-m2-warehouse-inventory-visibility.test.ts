@@ -20,6 +20,10 @@ const WAREHOUSE_INVENTORY_PATH = path.resolve(
   process.cwd(),
   'apps/fe/js/inventory/warehouse-inventory.js'
 );
+const INVENTORY_SHOP_POOL_VIEW_PATH = path.resolve(
+  process.cwd(),
+  'apps/fe/js/inventory/inventory-shop-pool-view.js'
+);
 const R35_ERP_MOBILE_CSS_PATH = path.resolve(
   process.cwd(),
   'apps/fe/css/r35-erp-mobile.css'
@@ -143,6 +147,7 @@ function createHarness(
   const coreCode = fs.readFileSync(INVENTORY_CORE_STATE_PATH, 'utf8');
   const ledgerCode = fs.readFileSync(INVENTORY_LEDGER_PATH, 'utf8');
   const subtabsMobCode = fs.readFileSync(INVENTORY_SUBTABS_MOBILE_PATH, 'utf8');
+  const shopPoolViewCode = fs.readFileSync(INVENTORY_SHOP_POOL_VIEW_PATH, 'utf8');
   const code = fs.readFileSync(WAREHOUSE_INVENTORY_PATH, 'utf8');
   const context = vm.createContext({
     window: windowMock,
@@ -166,6 +171,7 @@ function createHarness(
   vm.runInContext(coreCode, context, { filename: 'inventory-core-state.js' });
   vm.runInContext(ledgerCode, context, { filename: 'inventory-ledger.js' });
   vm.runInContext(subtabsMobCode, context, { filename: 'inventory-subtabs-mobile.js' });
+  vm.runInContext(shopPoolViewCode, context, { filename: 'inventory-shop-pool-view.js' });
   vm.runInContext(code, context, { filename: 'warehouse-inventory.js' });
 
   return {
@@ -2734,14 +2740,15 @@ test('TC-R39-INV-UI-23: fail-closed when core or ledger dependency is missing an
   const idxCore = gateBootCode.indexOf("'./js/inventory/inventory-core-state.js'");
   const idxLedger = gateBootCode.indexOf("'./js/inventory/inventory-ledger.js'");
   const idxSubtabs = gateBootCode.indexOf("'./js/inventory/inventory-subtabs-mobile.js'");
+  const idxShopPoolView = gateBootCode.indexOf("'./js/inventory/inventory-shop-pool-view.js'");
   const idxMain = gateBootCode.indexOf("'./js/inventory/warehouse-inventory.js'");
-  assert.ok(idxCore > 0 && idxLedger > idxCore && idxSubtabs > idxLedger && idxMain > idxSubtabs, 'omihub-gate-boot.js must load core -> ledger -> subtabs-mobile -> warehouse-inventory in AUTHENTICATED_SCRIPTS');
+  assert.ok(idxCore > 0 && idxLedger > idxCore && idxSubtabs > idxLedger && idxShopPoolView > idxSubtabs && idxMain > idxShopPoolView, 'omihub-gate-boot.js must load core -> ledger -> subtabs-mobile -> shop-pool-view -> warehouse-inventory in AUTHENTICATED_SCRIPTS');
   assert.ok(!dashboardHtml.includes('warehouse-inventory.js') && !dashboardHtml.includes('inventory-core-state.js') && !dashboardHtml.includes('inventory-ledger.js') && !dashboardHtml.includes('inventory-subtabs-mobile.js'), 'Static dashboard.html must NEVER pre-load inventory modules before server auth');
 
   const coreCode = fs.readFileSync(INVENTORY_CORE_STATE_PATH, 'utf8');
   const wiCode = fs.readFileSync(WAREHOUSE_INVENTORY_PATH, 'utf8');
 
-  for (const mode of ['missingCore', 'missingLedger'] as const) {
+  for (const mode of ['missingCore', 'missingLedger', 'missingShopPoolView'] as const) {
     const elements = new Map<string, any>();
     const rootEl = { id: 'inventory-dynamic-root', innerHTML: '' };
     elements.set('inventory-dynamic-root', rootEl);
@@ -2761,7 +2768,11 @@ test('TC-R39-INV-UI-23: fail-closed when core or ledger dependency is missing an
       addEventListener() {},
     };
     const ctx = vm.createContext({ window: windowMock, document: documentMock, console, setTimeout, clearTimeout, URLSearchParams, encodeURIComponent, Number, String, Boolean, Array, Object, Set, Map, Math, Date });
-    if (mode === 'missingLedger') vm.runInContext(coreCode, ctx, { filename: 'inventory-core-state.js' });
+    if (mode !== 'missingCore') vm.runInContext(coreCode, ctx, { filename: 'inventory-core-state.js' });
+    if (mode === 'missingShopPoolView') {
+      vm.runInContext(fs.readFileSync(INVENTORY_LEDGER_PATH, 'utf8'), ctx, { filename: 'inventory-ledger.js' });
+      vm.runInContext(fs.readFileSync(INVENTORY_SUBTABS_MOBILE_PATH, 'utf8'), ctx, { filename: 'inventory-subtabs-mobile.js' });
+    }
     vm.runInContext(wiCode, ctx, { filename: 'warehouse-inventory.js' });
 
     assert.equal(windowMock.OmiHubWarehouseInventory.dependencyMissing, true, `${mode}: must expose dependencyMissing=true`);

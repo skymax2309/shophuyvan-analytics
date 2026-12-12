@@ -571,6 +571,7 @@ describe('Slice R7: Marketplace Catalog & Core 1:1 Stock Sync', () => {
     const coreSrc = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/inventory/inventory-core-state.js'), 'utf8');
     const ledgerSrc = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/inventory/inventory-ledger.js'), 'utf8');
     const subtabsMobSrc = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/inventory/inventory-subtabs-mobile.js'), 'utf8');
+    const shopPoolViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/inventory/inventory-shop-pool-view.js'), 'utf8');
     const whSrc = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/inventory/warehouse-inventory.js'), 'utf8');
 
     const rootEl: any = { id: 'inventory-dynamic-root', innerHTML: '', style: {} };
@@ -706,6 +707,7 @@ describe('Slice R7: Marketplace Catalog & Core 1:1 Stock Sync', () => {
     vm.runInNewContext(coreSrc, ctx);
     vm.runInNewContext(ledgerSrc, ctx);
     vm.runInNewContext(subtabsMobSrc, ctx);
+    vm.runInNewContext(shopPoolViewSrc, ctx);
     vm.runInNewContext(whSrc, ctx);
 
     const inv = windowObj.OmiHubInventory;

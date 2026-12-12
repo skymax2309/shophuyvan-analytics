@@ -248,6 +248,7 @@ describe('R39 SSOT P1: Cross-Domain Consistency, Core Bridge Queue & Loopback El
     const coreSrc = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/inventory/inventory-core-state.js'), 'utf8');
     const ledgerSrc = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/inventory/inventory-ledger.js'), 'utf8');
     const mobCode = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/inventory/inventory-subtabs-mobile.js'), 'utf8');
+    const shopPoolViewCode = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/inventory/inventory-shop-pool-view.js'), 'utf8');
     const whCode = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/inventory/warehouse-inventory.js'), 'utf8');
     const rootEl = { id: 'inventory-dynamic-root', innerHTML: '', style: {} };
     const panelEl = { id: 'view-product-list', innerHTML: '', style: { display: 'block' } };
@@ -294,6 +295,7 @@ describe('R39 SSOT P1: Cross-Domain Consistency, Core Bridge Queue & Loopback El
     vm.runInNewContext(coreSrc, ctx);
     vm.runInNewContext(ledgerSrc, ctx);
     vm.runInNewContext(mobCode, ctx);
+    vm.runInNewContext(shopPoolViewCode, ctx);
     vm.runInNewContext(whCode, ctx);
 
     return winObj.OmiHubInventory.openMarketplaceStockSyncPanel().then(() => {
