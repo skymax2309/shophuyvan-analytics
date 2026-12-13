@@ -1,5 +1,47 @@
 # PROJECT CURRENT STATE
 
+## 2026-12-13 — R39 takeover: production verified, push-retention restored (source)
+
+Verified live (read-only, InfraGuard vault monitor-read) 2026-12-13 11:24–11:27 UTC,
+account `efe50fab1dd644088d681fb14a4838ae`, cron total **5/5** (Free limit):
+
+- Frontend `shophuyvan-analytics`: deployment `525cf1ae…`, version `5399df5b…`
+  (2026-12-13, wrangler). Orphan crons `0 0 * * *` + `*/5 * * * *` have no
+  scheduled handler in FE source and consume 2/5 slots. `wrangler.jsonc` was
+  publicly served; fixed via `apps/fe/.assetsignore` + pinned `account_id`.
+- Main API `huyvan-worker-api`: deployment `227559f5…`, version `3cf22899…`
+  (2026-12-08; source HEAD is ahead). Bindings match `services/app/wrangler.toml`
+  exactly: D1 `shophuyvan-omihub-core-v1` (`e5a38920…`, 77.7 MB), 4 R2 buckets,
+  crons `*/10 * * * *` + `0 3 1 * *`, required secrets present (names only).
+  The old "staging / unassigned DB" header comment was stale and is replaced.
+  Applied migrations 0001–0006, 0008–0021; **0007 + 0022 pending**, gated by
+  D1-010 owner approval + backup/rollback. PO receipt fail-closes with
+  `MIGRATION_0022_REQUIRED` until 0022 is applied; other paths unaffected.
+- Push-retention `huyvan-push-retention-worker`: live version `c0671d4a…`
+  (2026-09-07), bindings DB legacy `43063e62…` + LOG_DB `c5c7c930…` +
+  LOG_R2 `huyvan-logs`, schedules `[]`. Source/config had been deleted in
+  `44b53d0e` while the Worker kept running. Restored under `apps/worker-api/`
+  (config, source, legacy migrations as historical record — do not apply,
+  tests 5/5). Hardening: archive verified → index recorded → delete;
+  100/batch, 10 batches, 1000 rows/run ceiling; candidate re-check.
+  Restoring cron `12 1 * * *` needs a free slot (account at 5/5).
+- Duplicate `huyvan-worker-api-production` (2026-11-20 code, same core D1,
+  cron `*/10`) is not a listed lane; recorded, not touched.
+- Chat API live on `39cf0fe9…` (source removed, out of scope, untouched).
+  `shv-ads-archive-api` not found on mapped account `0af62f8e…`; contract
+  lanes for chat/ads point at nonexistent configs — InfraGuard registry
+  correction needed, not a silent repo edit.
+- D1 quota gate PASS 2026-12-13: rowsRead 2,036,456/5,000,000,
+  rowsWritten 69,462/100,000 (69.46%, threshold 80%).
+- Tests: baseline `npm test` 814/814 PASS; retention 5/5; `gate:d1:source`,
+  `gate:d1:release`, `test:ui-guard`, code-size PASS. Cleanup freed
+  2,866,491 bytes / 282 ignored cache+temp files.
+- Deploy route: InfraGuard scoped-release plan currently BLOCKED
+  (`SCOPED_RELEASE_PRECHECK_FAILED`, also for the 2026-12-08 scope);
+  no deploy performed in this checkpoint. Rollback versions above.
+
+---
+
 Cap nhat: `2026-10-22` — CP-A05 local, Cloudflare production vẫn chưa phát hành
 
 File nay chi giu trang thai dang song. Lich su chi tiet nam trong
