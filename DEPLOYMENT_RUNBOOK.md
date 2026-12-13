@@ -123,3 +123,15 @@ Sequential deploy with pre/post readback (evidence in session dir
   untouched, no production data changed, no destructive cleanup.
 
 ---
+
+## 2026-12-13 20:10 +07 — R39 post-deployment real recheck
+
+- Re-ran on the actual workspace: `npm test` 814/814 PASS (139 suites); `npm test --prefix apps/worker-api` syntax + retention 5/5 PASS; `gate:d1:source` 7/7 + 10/10 PASS; `gate:d1:release` read-only PASS; UI Guard PASS; code-size PASS; `git diff --check` PASS.
+- Fresh read-only D1 snapshot: 2,114,031 rowsRead (42.28%), 70,913 rowsWritten (70.91%), contract NORMAL. This does not authorize D1-010.
+- Live HTTP: FE `/` 200, `/login.html` 200, `/wrangler.jsonc` 404; Main API `/health` 200; Push-retention `/health` 200.
+- Read-only `monitor-read` query of legacy retention D1 confirms `marketplace_push_sync_queue` and retention index exist. Counts: done 5,120; log_only 224; processing 1,272; quarantined 3,590; all rows in these groups are older than 14 days. Worker selects only done/log_only/skipped; processing/quarantined remain excluded. Eligible terminal backlog snapshot: 5,344 rows, capped at 1,000 per run. No retention job was manually invoked and no rows changed.
+- Current HEAD source search finds no active producer for the legacy queue; treat this as a legacy backlog retention lane, not evidence of a current Main API producer.
+- InfraGuard `project-update plan shophuyvan-analytics` was run read-only: backup plan ready, but `release=null` because Cloudflare route remains `mapped_disabled`. InfraGuard repo has unrelated dirty/untracked work; it was not modified or cleaned.
+- ShopHuyVan main worktree remains clean and synced. Existing cleanup: 282 ignored cache/temp files removed, 2,866,491 bytes reclaimed. Temporary read-only query script removed.
+- Evidence: `docs/handoff/R39_POSTDEPLOY_RECHECK_20261213.md`.
+- Open: observe natural Push-retention run 2026-12-14 08:12 +07; fix InfraGuard scoped-release route before next release; D1-010 still required for migrations 0007/0022. R39 ACTIVE; no R40.

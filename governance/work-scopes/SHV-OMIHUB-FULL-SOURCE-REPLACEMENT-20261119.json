@@ -1,0 +1,15 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-OMIHUB-FULL-SOURCE-REPLACEMENT-20261119",
+  "repo": "analytics",
+  "owner": "GPT-6",
+  "baseCommit": "98d00a0cfdb73bead5b70f6518ef102758d53b44",
+  "paths": [
+    "DEPLOYMENT_RUNBOOK.md",
+    "docs/PROJECT-CURRENT-STATE.md",
+    "docs/handoff/LATEST.md",
+    "docs/handoff/R39_POSTDEPLOY_RECHECK_20261213.md",
+    "governance/work-scopes/SHV-OMIHUB-FULL-SOURCE-REPLACEMENT-20261119.json"
+  ],
+  "purpose": "Portable CI path-ownership snapshot for the R39 post-deployment verification documentation commit. Canonical ACTIVE lifecycle and external test evidence remain in E:\\ShopHuyVan state/output."
+}
