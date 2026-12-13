@@ -509,6 +509,7 @@ export class CronReconcilerService {
           ) => {
             const collected: typeof ordersToProcess = [];
             let cursor: string | undefined;
+            let continuationPending = false;
             const seenCursors = new Set<string>();
             for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
               if (pageIdx > 0 && (subrequestBudgetExhausted || estimatedSubrequests >= MAX_CRON_ESTIMATED_SUBREQUESTS - 6)) {
@@ -531,11 +532,22 @@ export class CronReconcilerService {
               const nextCursor = typeof page.nextCursor === 'string' && page.nextCursor.trim().length > 0
                 ? page.nextCursor.trim()
                 : undefined;
-              if (!page.hasMore || !nextCursor || seenCursors.has(nextCursor)) {
+              if (!page.hasMore) {
+                continuationPending = false;
                 break;
               }
+              if (!nextCursor || seenCursors.has(nextCursor)) {
+                // Provider indicates more data but gives no safe continuation; retain watermark.
+                continuationPending = true;
+                break;
+              }
+              continuationPending = true;
               seenCursors.add(nextCursor);
               cursor = nextCursor;
+            }
+            if (continuationPending) {
+              // Also catches the exact maxPages boundary when the last page still has more.
+              orderFetchTruncated = true;
             }
             return collected;
           };
