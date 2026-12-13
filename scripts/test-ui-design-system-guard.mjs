@@ -60,9 +60,13 @@ for (const coreAsset of [
   assert(existsSync(coreAsset), `Missing canonical OmiHub Core FE asset: ${coreAsset}`)
 }
 
-// 3. Deleted legacy Worker & FE directories/files stay deleted (Rule 0T)
+// 3. Deleted legacy Worker & FE directories/files stay deleted (Rule 0T).
+// Exception (R39 2026-12-13): apps/worker-api is restored ONLY as the
+// push-retention lane (live Worker verified, contract config path); the
+// chat/ads legacy workers below stay deleted.
+assert(existsSync('apps/worker-api/wrangler.push-retention.toml'), 'Push-retention config must exist')
+assert(existsSync('apps/worker-api/src/maintenance/push-retention-worker.js'), 'Push-retention source must exist')
 for (const deletedLegacy of [
-  'apps/worker-api',
   'apps/chat-worker-api',
   'apps/ads-archive-worker',
   'apps/fe/pages',

@@ -1,0 +1,31 @@
+# Push-retention lane (R39, phương án A) — restored 2026-12-13.
+# Live worker huyvan-push-retention-worker on account efe50fab… verified
+# 2026-12-13: bindings below match production exactly; schedules were []
+# because the account was at the Free-plan limit of 5 cron triggers.
+# DB is the LEGACY database that owns marketplace_push_sync_queue; it is
+# NOT the OmiHub core D1 (shophuyvan-omihub-core-v1) and must not be
+# repointed there — that table does not exist in the core schema.
+# Do not apply apps/worker-api/migrations/* anywhere: historical record only.
+name = "huyvan-push-retention-worker"
+main = "src/maintenance/push-retention-worker.js"
+compatibility_date = "2024-03-12"
+compatibility_flags = ["nodejs_compat"]
+account_id = "efe50fab1dd644088d681fb14a4838ae"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "huyvan-analytics-db-cleanrepack-20260705"
+database_id = "43063e62-f7f6-441a-80f9-c9d154ce75c2"
+
+[[d1_databases]]
+binding = "LOG_DB"
+database_name = "huyvan-logs-db"
+database_id = "c5c7c930-f562-4f8a-83b7-9f68aef2034a"
+
+[[r2_buckets]]
+binding = "LOG_R2"
+bucket_name = "huyvan-logs"
+
+[triggers]
+crons = ["12 1 * * *"]
