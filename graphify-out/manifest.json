@@ -234,9 +234,9 @@
     "semantic_hash": "1c42b05a9e760d7a96d554e80130233d"
   },
   ".github/workflows/code-size-guard.yml": {
-    "mtime": 1796221465.0109775,
-    "seen": 1796706694.7253811,
-    "ast_hash": "11ffcf4600355d55c13647ec2f5395b5",
+    "mtime": 1797155118.4247968,
+    "seen": 1797155323.3005376,
+    "ast_hash": "670c9cab071c6a3003d7ee8487c67f0f",
     "semantic_hash": ""
   },
   "AGENTS.md": {
@@ -2703,6 +2703,12 @@
     "mtime": 1797037416.1363177,
     "seen": 1797038030.8218815,
     "ast_hash": "10af4af716a434cad7d8cbcca8a119a1",
+    "semantic_hash": ""
+  },
+  "OUTPUT/evidence/rule-adoption/latest.json": {
+    "mtime": 1797155670.365826,
+    "seen": 1797155717.1948063,
+    "ast_hash": "c729157928d21e719061a0296bd109ef",
     "semantic_hash": ""
   }
 }

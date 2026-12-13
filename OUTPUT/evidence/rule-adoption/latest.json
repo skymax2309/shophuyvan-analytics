@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "1.0",
+  "sessionId": "a18951fbbec54da9a315705c91e7a1b4",
+  "checkedAt": "2026-12-13T16:29:01.9173151+07:00",
+  "status": "PASS",
+  "projectRoot": "E:\\ShopHuyVan",
+  "canonicalRulesetVersion": "8.33",
+  "canonicalRulesetDigest": "7BD8C5FE80D82A56AC02BC319B37693BA161C59AEBD96EF09FFE0F4C3A4451E3",
+  "canonicalEntryPoint": "D:\\rule\\AGENT_START_HERE.md",
+  "canonicalEntryPointSha256": "69FEBC608B07FF31A429377DE9E16AEFBF17C1374828608948E9E1B2CF9F77DE",
+  "projectAgentsSha256": "CB0209DA17411A4367678C1EC41813A69E156EC0C07631602C0FF466E3982D0D",
+  "projectProfileSha256": "E8CB02AA15DEFA3066FCC5097F9CC3EA5D54AB5D4E673E167369B1F8905D1A86",
+  "adoptionMode": "canonical-reference",
+  "localAdoptedVersion": "8.33",
+  "adoptedCanonicalDigest": "7BD8C5FE80D82A56AC02BC319B37693BA161C59AEBD96EF09FFE0F4C3A4451E3",
+  "updateRequired": false,
+  "source": "D:\\rule\\ruleset.manifest.json"
+}
