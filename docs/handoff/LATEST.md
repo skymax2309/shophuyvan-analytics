@@ -1,5 +1,43 @@
 # MAIN Phase 2 D1 hotpath production rollout
 
+## 2026-12-13 — R39 break-glass release DEPLOYED (owner decision, 3 lanes A)
+
+Owner authorized a one-time managed break-glass release via AKIONE + Wrangler
+for exactly the three A lanes on account `efe50fab…`, vault `deploy-write`
+credential injected via env only (never printed). InfraGuard scoped-release
+remains BLOCKED (`SCOPED_RELEASE_PRECHECK_FAILED`, also for the 2026-12-08
+scope) — finding: fix the official route before the next release; registry
+chat/ads lanes still point at nonexistent configs.
+
+Sequential deploy with pre/post readback (evidence in session dir
+`r39-takeover-20261213-46851a38`, pre SHA `5CB12CFE…`, post SHA `93A1EB54…`):
+
+- Frontend `shophuyvan-analytics`: `triggers.crons=[]` in config, deployed
+  version `443d2a8b-e425-418b-9176-b305c919f2de` (deployment `5c09f25e…`).
+  Orphan crons `0 0 * * *` + `*/5 * * * *` removed, live cron list empty,
+  `/`, `/login.html`, `/dashboard.html` 200, `/wrangler.jsonc` now 404.
+  Rollback version `89d21349…`.
+- Main API `huyvan-worker-api`: compatibility gate PASS without migrations —
+  0007 is additive indexes only, no `INDEXED BY` in code, analytics fallback
+  for no-0007 schema present; 0022 PO receipt stays fail-closed
+  `MIGRATION_0022_REQUIRED`. Deployed version
+  `4aa6e27d-c816-4f14-9a03-9ec26eb1aea0` (deployment `0976ddb1…`), crons
+  `*/10 * * * *` + `0 3 1 * *` preserved, secrets preserved, plain
+  `OMIHUB_ARCHIVE_PASSPHRASE` var removed, `/health` 200 ONLINE,
+  unauth orders/auth-me 401. Rollback version `3cf22899…`.
+  **No migration 0007/0022 applied; D1-010 still not approved.**
+- Push-retention `huyvan-push-retention-worker`: deployed version
+  `ac35ba2b-d701-4bbc-8568-0e16a9a736ec` (deployment `05229a88…`), cron
+  `12 1 * * *` (08:12 Asia/Ho_Chi_Minh), bindings DB legacy + LOG_DB +
+  LOG_R2, `/health` 200, `/` 404. Rollback version `c0671d4a…`.
+  Retention was NOT force-run; first natural scheduled run is
+  2026-12-14 08:12 +07 — observe idempotency/batch cap/record-before-delete.
+- Account cron total **4/5**. Duplicate `huyvan-worker-api-production`
+  unchanged (deployment `649a0570…`, cron `*/10`), Chat API / ADS Archive
+  untouched, no production data changed, no destructive cleanup.
+
+---
+
 ## 2026-12-13 — R39 takeover: production verified, push-retention restored (source)
 
 Verified live (read-only, InfraGuard vault monitor-read) 2026-12-13 11:24–11:27 UTC,

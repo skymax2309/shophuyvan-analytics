@@ -3,12 +3,17 @@
   "name": "shophuyvan-analytics",
   "account_id": "efe50fab1dd644088d681fb14a4838ae",
   // Canonical FE deploy lane is Worker Assets via `npx wrangler deploy`, not Pages.
+  // No scheduled handler in FE source: crons explicitly empty (owner decision
+  // 2026-12-13, removes orphan 0 0 * * * and */5 * * * * from production).
   "compatibility_date": "2025-09-27",
   "observability": {
     "enabled": true
   },
   "assets": {
     "directory": "."
+  },
+  "triggers": {
+    "crons": []
   },
   "compatibility_flags": [
     "nodejs_compat"
