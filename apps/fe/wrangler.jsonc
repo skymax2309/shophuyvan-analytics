@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "shophuyvan-analytics",
+  "account_id": "efe50fab1dd644088d681fb14a4838ae",
   // Canonical FE deploy lane is Worker Assets via `npx wrangler deploy`, not Pages.
   "compatibility_date": "2025-09-27",
   "observability": {

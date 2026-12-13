@@ -1,7 +1,9 @@
-# ShopHuyVan replacement staging config generated from OmiHub source.
-# FAIL-CLOSED: database UUID is deliberately unassigned; never deploy until a NEW
-# D1 owned by ShopHuyVan is provisioned, migrated and explicitly verified.
-# Do not bind OmiHub production D1/R2 or legacy ShopHuyVan D1 here.
+# Main API production config (R39 lane A). Verified against live Cloudflare
+# 2026-12-13: account efe50fab..., Worker huyvan-worker-api bindings match
+# this file exactly (D1 shophuyvan-omihub-core-v1 e5a38920..., 4 R2 buckets,
+# crons */10 + 0 3 1). Applied D1 migrations: 0001-0006, 0008-0021;
+# 0007 + 0022 pending and gated by D1-010 owner approval + backup/rollback.
+# Never repoint DB at the legacy huyvan-analytics-db-cleanrepack-20260705.
 name = "huyvan-worker-api"
 main = "src/index.ts"
 compatibility_date = "2024-11-01"
@@ -44,7 +46,7 @@ OMIHUB_WEB_BASE_URL = "https://shophuyvan-analytics.nghiemchihuy.workers.dev"
 OMIHUB_OWNER_EMAIL = "nghiemchihuy@gmail.com"
 OMIHUB_ENABLE_OWNER_SETUP = "false"
 OMIHUB_ENABLE_MONTHLY_ARCHIVE = "false"
-OMIHUB_ARCHIVE_PASSPHRASE = ""
+# OMIHUB_ARCHIVE_PASSPHRASE is a secret name only; never a plain var.
 
 # Required secret names (no values in source):
 # OMIHUB_MASTER_ENCRYPTION_KEY; OMIHUB_JWT_SECRET.
