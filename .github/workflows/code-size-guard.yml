@@ -20,3 +20,9 @@ jobs:
         run: node scripts/check-code-size.mjs
       - name: D1 ownership and trusted-quota security gate
         run: npm run gate:d1:source
+      - name: Project-owned operations metadata guard (no deploy)
+        run: |
+          node scripts/check-project-operations.mjs
+          node --test tests/unit/r39-project-operations-contract.test.ts tests/unit/r39-main-api-build-validation.test.ts
+      - name: R39 cron watermark behavior regression (local SQLite only)
+        run: node --test tests/unit/r39-cron-pagination-watermark.test.ts

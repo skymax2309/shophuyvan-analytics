@@ -9,7 +9,16 @@
     "docs/PROJECT-CURRENT-STATE.md",
     "docs/handoff/LATEST.md",
     "docs/handoff/R39_POSTDEPLOY_RECHECK_20261213.md",
-    "governance/work-scopes/SHV-OMIHUB-FULL-SOURCE-REPLACEMENT-20261119.json"
+    "governance/work-scopes/SHV-OMIHUB-FULL-SOURCE-REPLACEMENT-20261119.json",
+    ".project/operations.json",
+    "scripts/check-project-operations.mjs",
+    "tests/unit/r39-project-operations-contract.test.ts",
+    ".github/workflows/code-size-guard.yml",
+    "docs/features/repository-operations.md",
+    "scripts/build-main-api-dry-run.mjs",
+    "tests/unit/r39-main-api-build-validation.test.ts",
+    ".github/workflows/main-api-build-verify.yml",
+    "tests/unit/r39-cron-pagination-watermark.test.ts"
   ],
-  "purpose": "Portable CI path-ownership snapshot for the R39 post-deployment verification documentation commit. Canonical ACTIVE lifecycle and external test evidence remain in E:\\ShopHuyVan state/output."
+  "purpose": "Portable CI path-ownership snapshot for R39 post-deployment verification and project-owned main-api build/regression tooling. Canonical ACTIVE lifecycle and external test evidence remain in E:\\ShopHuyVan state/output."
 }

@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "projectId": "shophuyvan-analytics",
+  "name": "ShopHuyVan Analytics",
+  "repository": {
+    "host": "github.com",
+    "slug": "skymax2309/shophuyvan-analytics",
+    "defaultBranch": "main"
+  },
+  "workflows": {
+    "ci": ".github/workflows/code-size-guard.yml"
+  },
+  "cloudflare": {
+    "accounts": [
+      {
+        "ref": "shophuyvan-main",
+        "accountId": "efe50fab1dd644088d681fb14a4838ae",
+        "lanes": [
+          {
+            "id": "main-api",
+            "type": "worker",
+            "target": "huyvan-worker-api",
+            "configFile": "services/app/wrangler.toml"
+          }
+        ]
+      }
+    ]
+  },
+  "operations": {
+    "ci": {
+      "enabled": true,
+      "workflow": "ci"
+    },
+    "deploy": {
+      "enabled": false
+    },
+    "backup": {
+      "enabled": false
+    },
+    "restore": {
+      "enabled": false
+    },
+    "rollback": {
+      "enabled": false
+    }
+  },
+  "requiredSecretNames": []
+}

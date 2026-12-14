@@ -30,25 +30,16 @@ Lenh chuan:
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode before-edit -RepoPath E:\ShopHuyVan\analytics -Profile standard
 ```
 
-## 2A. Full-Stack Production Release — Owner Policy (2026-12-11)
+## 2A. Project-Owned Operations — R39 Option C (2026-12-14)
 
-- Production deployment is **one coordinated full-stack release** from the main repository and one commit. Do not publish frontend, main API, retention, chat, or ads/archive as independent production releases.
-- The canonical deployment control plane is InfraGuard project `shophuyvan-analytics`, using `.deploy/deploy.project.json` and `DEPLOYMENT_RUNBOOK.md`. Direct `wrangler deploy`, Pages deploy, and the retired local FE-only deploy command are not release paths.
-- The configured release set is all five registered Cloudflare lanes:
-  - `frontend`: `shophuyvan-analytics`
-  - `main-api`: `huyvan-worker-api`
-  - `push-retention`: `huyvan-push-retention-worker`
-  - `chat-api`: `shophuyvan-chat-api`
-  - `ads-archive`: `shv-ads-archive-api`
-- Canonical InfraGuard sequence on the authorized Admin machine:
-  1. `project-update.mjs plan shophuyvan-analytics`
-  2. `project-update.mjs backup shophuyvan-analytics --confirm`
-  3. `project-update.mjs update shophuyvan-analytics --confirm`
-- Before the single update: route and all five targets must be enabled/read back; D1 release quota must be below 80% for both reads and writes; complete tests and all-lane preflight must pass; D1 and Worker rollback checkpoints must be verified; required scoped permissions must be present.
-- If any lane, migration, backup, quota, permission, or compatibility check fails, **hold the entire release**. Do not fall back to a partial frontend-only or worker-only deploy.
-- After release, verify version/SHA and health/readback for every configured lane, then run real desktop and iPhone E2E against the same release. Revoke temporary scoped permissions after successful verification.
-- Current route status is `mapped_disabled`; production release remains HOLD until InfraGuard enables the project and every precondition passes. A passing read-only D1 gate alone is not deployment authorization.
-- Historical handoff notes may mention earlier one-lane deployments; they are retained as audit history and do not override this current policy.
+- Owner decision: InfraGuard owns centralized account/connection lifecycle and secure provisioning of authorized project-scoped connections. ShopHuyVan owns execution, CI/CD, backup, rollback and scoped release approval. A valid provisioned connection must not require a new Agent login or per-deploy InfraGuard permission. Current provisioning is not yet verified. See the project-root `SHV_PROJECT_OWNED_OPERATIONS` governance rules.
+- The project-owned inventory contract is `.project/operations.json`; validate it locally with `node scripts/check-project-operations.mjs`. InfraGuard may consume the contract read-only but must not act as executor.
+- This R39 pilot is limited to `main-api` (`huyvan-worker-api`, `services/app/wrangler.toml`) in the mapped ShopHuyVan account. All other lanes are outside this cutover.
+- Build validation is project-owned: `scripts/build-main-api-dry-run.mjs --source-sha <full-commit>` (run through Node with a project lifecycle-created `SHV_TEST_RUN_ROOT`). It checks ancestry of the local origin/main ref, extracts the exact committed tree, verifies config and source blob hashes, installs locked dependencies, uses Wrangler 4.71.0 dry-run only, hashes outputs and cleans scratch. GitHub workflow `.github/workflows/main-api-build-verify.yml` is manual, read-only, and does not upload or deploy. A real release must separately verify remote source, retention, approval and rollback.
+- Current contract state: CI metadata enabled; deploy, backup, restore and rollback disabled. A valid metadata contract is not production approval. Do not use the historical InfraGuard executor or direct Wrangler as a fallback.
+- Before enabling the project-owned release executor, verify provider-authorized project-scoped connection provisioning and actual capabilities (not a separate Agent login), repository and Worker identity, exact approved source and reproducible artifact, fresh D1 quota below 80% for reads and writes, tests, verified backup/rollback checkpoint, scoped owner approval, and production version/health readback.
+- D1 migrations (including D1-010/0007/0022) are out of scope. No unrelated lane, account, trigger, binding or production data mutation.
+- Preserve the old generated contract and handoff as historical evidence during cutover. Do not overwrite project-owned configuration by running legacy contract synchronization.
 ## 2B. Source Size Policy
 
 - First-party source size limits and warning thresholds have one canonical definition in `governance/source-file-size-policy.json`; checks must import that policy rather than duplicate numeric limits.

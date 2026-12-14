@@ -1,8 +1,8 @@
 # DEPLOYMENT RUNBOOK - ShopHuyVan Analytics
 
-> File này do InfraGuard sinh từ registry chuẩn. Không đặt token, cookie, mật khẩu hoặc secret vào file này. Customer chỉ đọc phần `route` trong `.deploy/deploy.project.json`; phần `adminExecutor` chỉ dành cho máy Admin.
+> **R39 / Option C (14/12/2026):** ShopHuyVan sở hữu quyền thực thi. InfraGuard quản lý tập trung tài khoản, vòng đời xác thực và provision kết nối đúng phạm vi, không điều phối hoặc phê duyệt từng lần triển khai. Contract hiện hành: `.project/operations.json`; kiểm tra bằng `node scripts/check-project-operations.mjs`. Release vẫn HOLD; chưa có executor, backup/rollback và kết nối thực thi đã provision được nghiệm thu. Không yêu cầu Agent đăng nhập riêng nếu đã có kết nối hợp lệ. Không đặt secret vào tài liệu. Mapping và các lệnh InfraGuard cũ bên dưới chỉ là lịch sử, không được thực thi hoặc đồng bộ lại trong cutover này.
 
-## Route portable
+## Route portable — mapping lịch sử, không phải quyền thực thi
 
 - Project ID: `shophuyvan-analytics`
 - Trạng thái source: `ready`
@@ -18,7 +18,7 @@
 - chat-api: worker `shophuyvan-chat-api` trên account `39cf0fe9b3eda88bda53e369770cabeb` (config `apps/chat-worker-api/wrangler.toml`)
 - ads-archive: worker `shv-ads-archive-api` trên account `0af62f8ed73f84c95453102139345d6f` (config `apps/ads-archive-worker/wrangler.toml`)
 
-## Quy trình cập nhật bắt buộc trên máy Admin
+## Quy trình Admin cũ — RETIRED FOR R39 PILOT (KHÔNG CHẠY)
 
 1. Xem plan: `"D:\InfraGuard\runtime\node.exe" "D:\InfraGuard\scripts\project-update.mjs" plan shophuyvan-analytics`
 2. Tạo checkpoint + push GitHub + R2 rollback: `"D:\InfraGuard\runtime\node.exe" "D:\InfraGuard\scripts\project-update.mjs" backup shophuyvan-analytics --confirm`
@@ -29,15 +29,15 @@ Luồng `update` luôn tạo checkpoint trước. Release chỉ chạy khi route
 
 ## Luật cho chat/agent sau
 
-- Bắt buộc đọc file này và `.deploy/deploy.project.json` trước khi push/deploy.
+- Đọc `.project/operations.json`, `docs/features/repository-operations.md` và WorkId R39 trước mọi release. Không dùng legacy adminExecutor làm đường thay thế. Chỉ main-api thuộc pilot; không chạy migration hoặc tác động lane khác.
 - Customer/CorePilot Customer chỉ được dùng `route`; không phụ thuộc `adminExecutor` hoặc đường dẫn `D:\InfraGuard`.
 - Không tự đổi Git remote, Cloudflare account, Pages/Worker target, runtime hoặc local artifact path.
 - Không đọc/chép secret từ browser profile, env hoặc vault vào source. Credential chỉ lấy qua vault được quản lý.
 - Sau release phải có readback version/SHA/health. Không gọi DONE chỉ vì command trả exit 0.
 
-## Đồng bộ contract
+## Đồng bộ contract cũ — chỉ lưu vết, KHÔNG CHẠY
 
-Sau khi InfraGuard registry thay đổi, chạy trên máy Admin:
+Lệnh lịch sử trên máy Admin (đã ngừng áp dụng cho cutover R39; tránh ghi đè contract và tài liệu thuộc dự án):
 
 `"D:\InfraGuard\runtime\node.exe" "D:\InfraGuard\scripts\sync-deployment-contracts.mjs" --write`
 

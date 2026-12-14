@@ -1,0 +1,33 @@
+name: Main API build verification (dry-run only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact 40-character main-branch commit to validate
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate-main-api:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.0'
+      - name: Install version-pinned Wrangler for dry-run
+        run: npm install --global wrangler@4.71.0 --no-audit --no-fund
+      - name: Validate isolated build from requested commit
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          node scripts/build-main-api-dry-run.mjs --source-sha "$SOURCE_SHA" --online-deps
